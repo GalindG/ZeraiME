@@ -472,9 +472,6 @@ def ejecutar_comando_os(accion: str, params: str, mensaje_original: str = "") ->
                 resultado_scan = indexador.reindexar([ruta_segura])
                 print(f"[BUSCAR-ARCHIVO] Índice creado: {resultado_scan}")
 
-            # Qwen por defecto para esta ruta (desde el chat, sin selector):
-            # es más confiable devolviendo JSON estructurado que Gemma. El
-            # selector Chat/Código completo vive en la ventana del buscador.
             filtro = interpretar_consulta(params, modelo=MODELO_CODIGO_DEFAULT)
             if not filtro or not filtro.get("tipo"):
                 return "DIRECT_RESPONSE: No entendí bien qué archivo buscas. Intenta ser más específico (nombre, fecha o tamaño)."
