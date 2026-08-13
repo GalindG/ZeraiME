@@ -1,0 +1,12 @@
+services:
+  piston:
+    image: ghcr.io/engineer-man/piston
+    container_name: piston_engine
+    restart: always
+    privileged: true
+    ports:
+      - "2000:2000"
+    volumes:
+      - ${PISTON_PACKAGES_DIR}:/piston/packages
+    tmpfs:
+      - /tmp:exec

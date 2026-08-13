@@ -1,0 +1,215 @@
+import tempfile
+import time
+from pathlib import Path
+from unittest import TestCase
+from unittest.mock import patch
+
+from .helpers import importar
+
+
+class ConfigManagerTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("model.config_manager", cls)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.old_perfiles = self.mod.PERFILES_DIR
+        self.old_activo = self.mod.ACTIVO_PATH
+        self.mod.PERFILES_DIR = str(Path(self.tmp.name) / "perfiles")
+        self.mod.ACTIVO_PATH = str(Path(self.tmp.name) / "perfil_activo.txt")
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        self.mod.PERFILES_DIR = self.old_perfiles
+        self.mod.ACTIVO_PATH = self.old_activo
+
+    def test_sanitizar_nombre(self):
+        self.assertEqual(
+            self.mod._sanitizar_nombre("  Mi Perfil!! 2026 "),
+            "Mi_Perfil_2026",
+        )
+        self.assertEqual(self.mod._sanitizar_nombre("   "), "perfil")
+
+    def test_ruta_perfil_usa_json_y_nombre_sanitizado(self):
+        ruta = self.mod._ruta_perfil(" Mi Perfil ")
+        self.assertTrue(ruta.endswith("Mi_Perfil.json"))
+
+    def test_crear_y_cargar_perfil(self):
+        config = self.mod.crear_perfil(
+            "Pruebas",
+            {"nombre_ia": "Zerai", "programas": {}},
+        )
+        self.assertEqual(config["nombre_ia"], "Zerai")
+        self.assertIn("Pruebas", self.mod.listar_perfiles())
+
+        cargada = self.mod.cargar_configuracion("Pruebas")
+        self.assertEqual(cargada["_perfil"], "Pruebas")
+        self.assertEqual(cargada["nombre_ia"], "Zerai")
+
+    def test_guardar_configuracion_no_persiste_perfil_interno(self):
+        self.mod.guardar_configuracion(
+            {"nombre_ia": "Zerai", "_perfil": "prueba"},
+            "prueba",
+        )
+        texto = (
+            Path(self.mod.PERFILES_DIR) / "prueba.json"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn('"_perfil"', texto)
+        self.assertIn("Zerai", texto)
+
+    def test_perfil_activo_se_guarda_y_recupera(self):
+        self.mod.crear_perfil("Uno")
+        self.mod.crear_perfil("Dos")
+        self.mod.establecer_perfil_activo("Dos")
+        self.assertEqual(self.mod.obtener_perfil_activo(), "Dos")
+
+    def test_agregar_y_eliminar_programa(self):
+        config = {"_perfil": "test", "programas": {}}
+
+        with patch.object(self.mod, "guardar_configuracion"):
+            resultado = self.mod.agregar_programa(
+                config,
+                "  Chrome  ",
+                "  C:/Chrome/chrome.exe  ",
+            )
+
+        self.assertEqual(
+            resultado["programas"]["chrome"],
+            "C:/Chrome/chrome.exe",
+        )
+
+        with patch.object(self.mod, "guardar_configuracion"):
+            resultado = self.mod.eliminar_programa(config, "CHROME")
+
+        self.assertNotIn("chrome", resultado["programas"])
+
+
+class MemoryManagerTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("model.memory_manager", cls)
+
+    def test_limitar_lista_no_hace_nada_si_cabe(self):
+        valores = ["a", "b"]
+        self.assertFalse(self.mod._limitar_lista(valores, 2))
+        self.assertEqual(valores, ["a", "b"])
+
+    def test_limitar_lista_elimina_los_mas_antiguos(self):
+        valores = ["a", "b", "c"]
+        self.assertTrue(self.mod._limitar_lista(valores, 2))
+        self.assertEqual(valores, ["b", "c"])
+
+    def test_agregar_a_lista_no_duplica(self):
+        memoria = {}
+        self.assertTrue(
+            self.mod._agregar_a_lista_con_tope(
+                memoria, "gustos", "uno", 3
+            )
+        )
+        self.assertFalse(
+            self.mod._agregar_a_lista_con_tope(
+                memoria, "gustos", "uno", 3
+            )
+        )
+        self.assertEqual(memoria["gustos"], ["uno"])
+
+    def test_agregar_a_lista_aplica_tope(self):
+        memoria = {}
+        for valor in ("uno", "dos", "tres"):
+            self.mod._agregar_a_lista_con_tope(
+                memoria, "gustos", valor, 2
+            )
+        self.assertEqual(memoria["gustos"], ["dos", "tres"])
+
+    def test_marcar_uso_mueve_clave_al_final(self):
+        memoria = {"_orden_uso": ["a", "b"]}
+        self.mod._marcar_uso(memoria, "a")
+        self.assertEqual(memoria["_orden_uso"], ["b", "a"])
+
+    def test_podar_memoria_respeta_claves_prioritarias(self):
+        memoria = {
+            "confesiones": ["importante"],
+            "secretos": ["también"],
+            "_orden_uso": [],
+        }
+        for i in range(self.mod.MAX_CLAVES_MEMORIA + 5):
+            memoria[f"clave_{i}"] = i
+
+        self.assertTrue(self.mod._podar_memoria_si_excede(memoria))
+        claves = [k for k in memoria if k != "_orden_uso"]
+        self.assertLessEqual(len(claves), self.mod.MAX_CLAVES_MEMORIA)
+        self.assertIn("confesiones", memoria)
+        self.assertIn("secretos", memoria)
+
+    def test_formatear_memoria_vacia(self):
+        self.assertEqual(
+            self.mod.formatear_memoria_para_prompt({}),
+            "",
+        )
+
+    def test_cargar_y_guardar_memoria_usa_ruta_temporal(self):
+        with tempfile.TemporaryDirectory() as td:
+            original = self.mod.MEMORIA_PATH
+            self.mod.MEMORIA_PATH = str(Path(td) / "memoria.json")
+            try:
+                datos = {"ciudad": "Torreón"}
+                self.mod.guardar_memoria(datos)
+                self.assertEqual(self.mod.cargar_memoria(), datos)
+            finally:
+                self.mod.MEMORIA_PATH = original
+
+
+class TaskManagerTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("model.task_manager", cls)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.old_path = self.mod.TAREAS_PATH
+        self.mod.TAREAS_PATH = str(Path(self.tmp.name) / "tareas.json")
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        self.mod.TAREAS_PATH = self.old_path
+
+    def test_cargar_tareas_sin_archivo_devuelve_lista_vacia(self):
+        self.assertEqual(self.mod.cargar_tareas(), [])
+
+    def test_guardar_y_cargar_tareas(self):
+        datos = [{"id": 1, "descripcion": "Prueba", "timestamp": 0, "notificada": False}]
+        self.mod.guardar_tareas(datos)
+        self.assertEqual(self.mod.cargar_tareas(), datos)
+
+    def test_agregar_tarea_crea_id_y_queda_sin_notificar(self):
+        self.mod.agregar_tarea("Probar", time.time() + 3600)
+        tareas = self.mod.cargar_tareas()
+        self.assertEqual(len(tareas), 1)
+        self.assertIsInstance(tareas[0]["id"], int)
+        self.assertFalse(tareas[0]["notificada"])
+
+    def test_obtener_tareas_vencidas_ignora_las_ya_notificadas(self):
+        ahora = time.time()
+        self.mod.guardar_tareas([
+            {"id": 1, "descripcion": "Vencida", "timestamp": ahora - 10, "notificada": False},
+            {"id": 2, "descripcion": "Ya avisada", "timestamp": ahora - 10, "notificada": True},
+            {"id": 3, "descripcion": "Futura", "timestamp": ahora + 3600, "notificada": False},
+        ])
+        vencidas = self.mod.obtener_tareas_vencidas()
+        self.assertEqual([x["id"] for x in vencidas], [1])
+
+    def test_marcar_notificada(self):
+        self.mod.guardar_tareas([
+            {"id": 5, "descripcion": "Prueba", "timestamp": 0, "notificada": False}
+        ])
+        self.mod.marcar_notificada(5)
+        self.assertTrue(self.mod.cargar_tareas()[0]["notificada"])
+
+    def test_formatear_pendientes_sin_tareas(self):
+        self.assertEqual(
+            self.mod.formatear_pendientes_texto(),
+            "No hay tareas pendientes.",
+        )

@@ -1,0 +1,12 @@
+# Entornos virtuales
+.venv/
+venv/
+env/
+
+# Archivos cacheados de Python
+__pycache__/
+*.pyc
+
+# Variables de entorno y datos locales
+.env
+appdata/

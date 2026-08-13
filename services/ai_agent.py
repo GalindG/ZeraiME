@@ -1,0 +1,1681 @@
+# Codigo con velocidades rapidas + funciones nuevas (bateria, clima, RAG de
+# archivos, modo codigo) SIN sacrificar el aprovechamiento del KV cache de
+# Ollama.
+#
+# ============================================================================
+# DIAGNOSTICO DEL PROBLEMA DE VELOCIDAD (para referencia futura)
+# ============================================================================
+# Causa raiz: la funcion `precargar_modelo_chat()` (nueva, usada por el boton
+# "Despertar") calentaba el modelo golpeando /api/generate directamente, SIN
+# las opciones (num_ctx=4096, repeat_penalty=1.15) que usa el resto del
+# codigo via `_obtener_llm(...)`. En Ollama/llama.cpp, `num_ctx` fija el
+# tamano del buffer de KV cache en el momento en que el modelo se carga en
+# memoria. Si el warmup carga el modelo con un num_ctx distinto al que pide
+# la conversacion real, Ollama tiene que DESCARGAR y RECARGAR el modelo
+# completo para ajustar el contexto -- una operacion muy cara en hardware de
+# bajos recursos, que ademas destruye cualquier cache de prefijo ya generado.
+# Eso explicaba por que hasta mensajes triviales ("gracias", "hola zerai")
+# se volvieron lentos: no es el prompt, es la recarga del modelo.
+#
+# FIX: `precargar_modelo_chat()` ahora reutiliza `_obtener_llm(...)`, la
+# MISMA fabrica/cache que usa `invocar_ia`, garantizando que el modelo quede
+# cargado una sola vez, con las opciones correctas desde el arranque.
+#
+# Limpieza menor: se eliminaron redefiniciones locales redundantes de listas
+# de palabras clave que ya existen a nivel de modulo (no eran la causa de la
+# lentitud, pero es trabajo repetido innecesario en el hot path).
+#
+# ============================================================================
+# NUEVO: "Regenerar" y "Editar" (ver abajo)
+# ============================================================================
+# Para poder ofrecer un boton de "Regenerar última respuesta" y otro de
+# "Editar mensaje de Zerai" desde la interfaz, el historial interno necesita
+# poder:
+#   1) saber en qué lista (chat o técnico) quedó guardado el último turno,
+#   2) borrar ese último turno (Human+AI) sin tocar nada más,
+#   3) sobrescribir el contenido del último AIMessage con una corrección
+#      manual del usuario.
+# Eso es lo que agregan `_marcar_ultimo_turno`, `deshacer_ultimo_turno` y
+# `editar_ultimo_mensaje_ia`. La interfaz (chat_tab.py) es la que decide
+# CUÁNDO llamarlas.
+# ============================================================================
+
+import re
+import threading
+import difflib
+import time
+import requests
+from collections import deque
+from langchain_ollama import ChatOllama
+from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
+from utils.system_tools import abrir_programa, ejecutar_comando_os, leer_bateria, leer_ubicacion, obtener_clima_actual, obtener_ubicacion_actual
+from services.web_search import obtener_contexto_factual, obtener_receta_estructurada
+from model.config_manager import cargar_configuracion
+from model.memory_manager import extraer_y_guardar, formatear_memoria_para_prompt, cargar_memoria
+from model.code_verifier import verificar_codigo
+from services.gender_corrector import corregir_genero
+from services.chistes_manager import obtener_chiste
+
+_turno_ligero_pendiente = False
+_turno_ligero_lock = threading.Lock()
+_memoria_prefill_reciente: dict = {}
+_memoria_prefill_lock = threading.Lock()
+COOLDOWN_PREFILL_SEGUNDOS = 240
+from model.constantes import MODELO_CHAT, MODELO_CODIGO
+
+KEEP_ALIVE = "30m"
+MAX_MENSAJES_MEMORIA = 30
+TIMEOUT_OLLAMA_SEGUNDOS = 1800.0
+CODE_MAX_TOKENS = 1024
+CODE_MAX_TOKENS_TOPE = 12288
+CODE_PENALIZACION_BASE = 1.05
+MAX_CARACTERES_ARCHIVO_ADJUNTO = 3500
+
+CHAT_TEMPERATURA_BASE = 0.7
+CHAT_PENALIZACION_BASE = 1.15
+CHAT_MAX_TOKENS_CORTO = 80
+CHAT_MAX_TOKENS_LARGO = 400
+CHAT_NUM_CTX = 4096
+
+_PALABRAS_BATERIA_INEQUIVOCAS = ("bateria", "batería")
+_PALABRA_AMBIGUA_PILA = "pila"
+_historial_chat: list = []
+_historial_tecnico: deque = deque(maxlen=MAX_MENSAJES_MEMORIA)
+_historial_lock = threading.Lock()
+
+_llm_cache: dict = {}
+_llm_cache_lock = threading.Lock()
+_generacion_lock = threading.Lock()
+
+_ultimo_turno_tecnico: bool = False
+
+_PATRON_ETIQUETA_VOZ = re.compile(
+    r'\*\(\s*(?:Est[aá]s hablando con|Quien te habla NO es)\s+.+?\)\*\s*$',
+    re.IGNORECASE,
+)
+
+_VERBOS_EDICION_PURA = (
+    "quita los comentarios", "quitale los comentarios", "elimina los comentarios",
+    "sin comentarios", "borra los comentarios", "quita el docstring",
+    "renombra la variable", "convierte a", "formatea este codigo", "formatea este código",
+)
+
+def _es_peticion_edicion_pura(texto: str) -> bool:
+    return _texto_contiene_palabra(texto.lower(), _VERBOS_EDICION_PURA)
+
+def _quitar_etiqueta_voz(mensaje: str) -> str:
+    """Quita la etiqueta de identidad de voz..."""
+    return _PATRON_ETIQUETA_VOZ.sub('', mensaje).strip()
+
+def _quitar_saludo_vocativo(texto: str, nombre_ia: str) -> str:
+    """Quita saludos/vocativos al INICIO del mensaje (ej. 'Hola Zerai,',
+    'Zerai,', 'Hola Zerai.') -- igual que _quitar_etiqueta_voz limpia el
+    final, esta limpia el arranque. El nombre_ia es dinámico por perfil,
+    nunca hardcodeado."""
+    if not nombre_ia:
+        return texto.strip()
+    patron = re.compile(
+        rf'^\s*(?:hola|oye|ey|eh)?[,.\s]*{re.escape(nombre_ia)}\b[,.!¿?]*\s*',
+        re.IGNORECASE,
+    )
+    return patron.sub('', texto).strip()
+
+VERBOS_APERTURA = (
+    "abre", "abrir", "ábreme", "abreme", "ejecuta", "ejecutar",
+    "inicia", "iniciar", "corre", "lanza"
+)
+
+_PALABRAS_FUERTES = (
+    "error", "bug", "excepción", "excepcion", "traceback", "stack trace",
+    "no compila", "no corre", "no funciona el código", "no funciona el codigo",
+)
+
+_PATRON_DESCRIPCION_VISUAL = re.compile(r"Descripcion:\s*(.+?)\]\*\*\s*$", re.IGNORECASE | re.DOTALL)
+
+
+_LENGUAJES = (
+    "java", "python", "sql server", "android studio", "maven", "script", "javascript",
+)
+
+_VERBOS_DEPURACION = (
+    "corrige", "corrígeme", "corrigeme", "soluciona", "solucióname", "solucioname",
+    "arregla", "depura", "revisa el error", "revisa este código", "revisa este codigo",
+    "checa el error", "checa este código", "checa este código",
+    # NUEVOS VERBOS PARA CREAR DESDE CERO:
+    "crea un codigo", "crea un script", "programa un", "escribe un codigo", "escribe un script"
+)
+
+# PALABRAS CLAVE DEL SISTEMA OPERATIVO Y HERRAMIENTAS
+_PALABRAS_OS = (
+    "volumen", "organiza", "organizar", "ordena", "ordenar", "acomoda", "acomodar",
+    "archivos", "archivo", "renombra", "avión", "avion", "tarea", "tareas", "recordatorio",
+    "borra", "elimina", "limpia", "excel", "busca", "internet", "wifi", "descargas",
+    "nombre", "recuérdame", "recuerdame", "recuerda", "pendiente", "pendientes", "anota",
+    "avísame", "avisame", "avisa",
+    "bluetooth", "red", "energia", "energía", "bateria", "batería", "activacion",
+    "activación", "actualizacion", "actualización", "pantalla", "fondo", "papel tapiz",
+    "aplicaciones", "desinstalar", "papelera", "basura", "bloquea", "bloquear",
+    "captura", "screenshot", "administrador de tareas", "task manager", "hora",
+    "fecha", "día", "hoy", "mutea", "desmutea", "silencia", "sonido",
+    "foto", "fotos", "encuentra", "encuéntrame", "encuentrame"  # <-- NUEVO
+)
+
+_PATRON_HORA = re.compile(
+    r'\b(?:'
+    r'qu[eé]\s+horas?|dime\s+la\s+hora|qu[eé]\s+hora\s+es|la\s+hora\s+es|'
+    r'horaz[oó]n|oraz[oó]n|qu[eé]\s+oras?|qu[eé]\s+oraz[oó]n'
+    r')\b',
+    re.IGNORECASE
+)
+
+_PATRON_FECHA = re.compile(
+    r'\b(?:'
+    r'qu[eé]\s+d[ií]a\s+es|a\s+c[oó]mo\s+estamos|cu[aá]l\s+es\s+la\s+fecha|'
+    r'fecha\s+de\s+hoy|qu[eé]\s+fecha|dime\s+(?:la\s+)?fecha|'
+    r'qu[eé]\s+v[ií]a\s+es|qu[eé]\s+gu[ií]a\s+es'
+    r')\b',
+    re.IGNORECASE
+)
+
+# --- BATERÍA: consulta instantánea (bypass del LLM, igual que la hora) ---
+_PALABRAS_BATERIA = ("bateria", "batería", "pila")
+_PALABRAS_CONSULTA_ESTADO_BATERIA = (
+    "cuanto", "cuánto", "cuanta", "cuánta", "que", "qué", "como", "cómo",
+    "nivel", "porcentaje", "queda", "cargando", "conectado", "conectada",
+    "enchufado", "enchufada", "desconectado", "desconectada",
+)
+_PALABRAS_ABRIR_CONFIG_BATERIA = ("configuracion", "configuración", "ajustes", "ahorro")
+
+# --- CLIMA: dispara consulta a Open-Meteo con control dinámico de temperatura ---
+_PALABRAS_CLIMA = (
+    "clima", "va a llover", "esta lloviendo", "está lloviendo",
+    "hace calor", "hace frio", "hace frío", "pronostico del tiempo",
+    "pronóstico del tiempo", "como esta el tiempo", "cómo está el tiempo",
+    "que tiempo hace", "qué tiempo hace", "temperatura de hoy",
+    "temperatura afuera", "va a hacer frio", "va a hacer frío", "va a hacer calor",
+)
+
+_PATRON_UBICACION = re.compile(
+    r'\b(?:'
+    r'd[oó]nde\s+(?:estoy|estamos|vivo|vivimos|nos\s+encontramos|queda(?:\s+esto)?)|'
+    r'(?:mi|nuestra)\s+ubicaci[oó]n|'
+    r'ubicaci[oó]n\s+(?:actual|exacta)|'
+    r'en\s+qu[eé]\s+ciudad\s+(?:estoy|estamos)|'
+    r'qu[eé]\s+ciudad\s+es\s+esta'
+    r')\b',
+    re.IGNORECASE,
+)
+
+def _extraer_descripcion_visual(mensaje: str) -> str:
+    """Saca el texto crudo que devolvió el modelo de visión (VLM) desde el
+    marcador que arma image_vision.py, sin las instrucciones de alrededor
+    que van dirigidas a Gemma."""
+    match = _PATRON_DESCRIPCION_VISUAL.search(mensaje)
+    return match.group(1).strip() if match else mensaje.strip()
+
+def _responder_descripcion_imagen(mensaje_usuario: str, nombre: str, nombre_usuario: str, personalidad: str, tono: str) -> str:
+    """Turno dedicado para cuando el usuario comparte una imagen. En vez de
+    pasar por la instrucción de personalidad completa con temperatura
+    normal (0.7) -- que invitaba a Gemma a divagar o inventar detalles que
+    la imagen no tenía -- aquí se le pide ÚNICAMENTE traducir/relatar al
+    español la descripción objetiva que ya generó el modelo de visión, con
+    temperatura baja para que sea fiel al dato real."""
+    descripcion_cruda = _extraer_descripcion_visual(mensaje_usuario)
+
+    instruccion_sistema = (
+        f"Eres {nombre}, asistente de {nombre_usuario}. Un modelo de visión ya analizó una imagen que "
+        f"{nombre_usuario} compartió y te dio esta descripción objetiva:\n\n"
+        f"\"{descripcion_cruda}\"\n\n"
+        f"Tu ÚNICA tarea es contarle a {nombre_usuario}, en español y con tu tono {tono}, lo que dice esa "
+        f"descripción, en 1-2 oraciones. PROHIBIDO agregar detalles que la descripción no mencione, "
+        f"PROHIBIDO reinterpretarla o convertirla en una historia. Si ya está en español, no la traduzcas "
+        f"literal palabra por palabra, solo relátala con naturalidad."
+    )
+
+    llm_imagen = _obtener_llm(MODELO_CHAT, 0.2, KEEP_ALIVE, CHAT_PENALIZACION_BASE, max_tokens=120, num_ctx=CHAT_NUM_CTX)
+
+    mensajes = [
+        SystemMessage(content=instruccion_sistema),
+        HumanMessage(content="Cuéntame qué ves en la imagen."),
+    ]
+
+    try:
+        with _generacion_lock:
+            resultado = llm_imagen.invoke(mensajes)
+        respuesta = (resultado.content or "").strip()
+    except Exception as e:
+        print(f"[ERROR LLM IMAGEN] Falló la generación: {type(e).__name__}: {e}")
+        return f"Vi algo en la imagen, pero se me trabó la respuesta. Descripción cruda: {descripcion_cruda}"
+
+    respuesta = _limpiar_respuesta_chat(respuesta, nombre, nombre_usuario, tono, mensaje_usuario)
+    if not respuesta:
+        respuesta = descripcion_cruda
+
+    config = cargar_configuracion()
+    sexo_ia = config.get("sexo_ia", "Femenino")
+    sexo_usuario = config.get("sexo_usuario", "Masculino")
+    respuesta = corregir_genero(respuesta, sexo_ia, sexo_usuario, nombre_usuario, nombre, tono, mensaje_usuario)
+
+    return respuesta
+
+def _es_consulta_ubicacion(texto: str) -> bool:
+    return bool(_PATRON_UBICACION.search(texto))
+
+# --- GROUNDING: detector de preguntas sobre el mundo real (no sobre la relación IA-usuario) ---
+_PATRON_PREGUNTA_FACTUAL = re.compile(
+    r'\b(qu[eé] es|qu[eé] son|qui[eé]n es|qui[eé]n fue|qui[eé]nes son|'
+    r'cu[aá]ndo (fue|es|naci[oó]|muri[oó])|d[oó]nde (queda|est[aá]|se ubica)|'
+    r'cu[aá]nto (mide|pesa|cuesta|vale|est[aá]|equivale)|'
+    r'la diferencia (de|entre|en)|'
+    r'por qu[eé]|c[oó]mo (funciona|se hace|se forma|surgen)|para qu[eé]|'
+    r'significado de|capital de|historia de)\b',
+    re.IGNORECASE,
+)
+
+_PALABRAS_PERSONALES = (
+    " tú ", " tu ", " mi ", " mí ", " yo ", " nosotros ", " conmigo ", " contigo ",
+    "eres", "tienes", "sientes", "piensas",
+)
+
+_PALABRAS_CONECTORAS_RECORDATORIO = {
+    "que", "de", "a", "al", "las", "los", "para", "en", "sobre", "el", "la",
+    "dame", "un", "una", "avisame", "avísame", "avisa", "aviso",
+}
+
+
+def _quitar_vocativo_inicial(texto: str) -> str:
+    """Quita uno o más apodos/nombres encadenados al inicio del mensaje."""
+    return re.sub(r'^(?:[a-záéíóúñ ]{1,25},\s*)+', '', texto.strip(), flags=re.IGNORECASE)
+
+
+def liberar_vram():
+    """Fuerza a Ollama a descargar los modelos de la VRAM y aborta cualquier generación en curso."""
+    try:
+        requests.post("http://localhost:11434/api/generate", json={"model": MODELO_CHAT, "keep_alive": 0}, timeout=2)
+        requests.post("http://localhost:11434/api/generate", json={"model": MODELO_CODIGO, "keep_alive": 0}, timeout=2)
+        print("[SISTEMA] VRAM Liberada correctamente.")
+        return True
+    except Exception as e:
+        print(f"[ERROR VRAM] No se pudo liberar la memoria: {e}")
+        return False
+
+
+def precargar_modelo_chat() -> bool:
+    """Precarga el modelo calentando el PREFIJO REAL (system prompt completo
+    + bloque de memoria), no un mensaje de relleno desconectado.
+
+    El warmup anterior mandaba un system+human genérico que no compartía
+    ni un token con el prefijo real de la conversación, así que Ollama no
+    podía reutilizar nada: pagabas el prompt-eval DOS veces (warmup inútil
+    + saludo real). Ahora se arma el mismo [system + memoria] que usará el
+    saludo real de chat_tab.py, con num_predict=1 (no interesa el texto
+    generado, solo que Ollama procese y deje cacheado ese prefijo). Cuando
+    el saludo real llegue con ese mismo prefijo, reutiliza el trabajo ya
+    hecho y solo evalúa el mensaje humano nuevo.
+    """
+    try:
+        config = cargar_configuracion()
+        nombre = config.get("nombre_ia", "Zerai")
+        nombre_usuario = config.get("nombre_usuario", "Usuario").strip()
+        personalidad = config.get("personalidad", "")
+        tono = config.get("tono_respuesta", "").strip() or "neutral"
+
+        instruccion_sistema = _construir_instruccion_sistema(
+            nombre, nombre_usuario, personalidad, "", es_tecnico=False, tono=tono
+        )
+        memoria_texto = formatear_memoria_para_prompt(cargar_memoria(), nombre_usuario)
+
+        mensajes_warmup = [SystemMessage(content=instruccion_sistema)]
+        if memoria_texto:
+            mensajes_warmup.append(HumanMessage(content=f"[ARCHIVO DE MEMORIA DE {nombre_usuario.upper()}]\n{memoria_texto}"))
+            mensajes_warmup.append(AIMessage(content="He leído y memorizado tus datos. Los tendré en cuenta en nuestra charla."))
+        mensajes_warmup.append(HumanMessage(content="."))
+
+        llm_warmup = _obtener_llm(
+            MODELO_CHAT, CHAT_TEMPERATURA_BASE, KEEP_ALIVE,
+            CHAT_PENALIZACION_BASE, max_tokens=1, num_ctx=CHAT_NUM_CTX,
+        )
+        with _generacion_lock:
+            llm_warmup.invoke(mensajes_warmup)
+
+        print("[SISTEMA] Modelo precargado con el prefijo REAL (system+memoria) cacheado en Ollama.")
+        return True
+    except Exception as e:
+        print(f"[ERROR WARMUP] No se pudo precargar el modelo: {e}")
+        return False
+
+
+def _detectar_apertura_directa(mensaje: str, programas: dict):
+    texto = mensaje.lower()
+    if not _texto_contiene_palabra(texto, VERBOS_APERTURA):
+        return None
+    for alias in programas:
+        if alias in texto:
+            return alias
+    return None
+
+def _construir_descripcion_recordatorio(texto_limpio: str, texto_fecha: str) -> str:
+    """Quita la fecha detectada (y el conector que a veces queda pegado justo
+    antes, ej. 'a la ___ que...') y cualquier palabra conectora sobrante al
+    inicio. Trabaja por palabras en vez de un solo regex frágil, así que no
+    importa si quedan espacios dobles o conectores sueltos donde estaba la fecha."""
+    patron_fecha_con_prefijo = (
+            r'(?:\b(?:a\s+la[s]?|al|el|la)\s+)?' + re.escape(texto_fecha)
+    )
+    desc = re.sub(patron_fecha_con_prefijo, ' ', texto_limpio, count=1, flags=re.IGNORECASE)
+    desc = re.sub(r'\s+', ' ', desc).strip(" ,.;:")
+
+    palabras = desc.split(" ") if desc else []
+    while palabras and palabras[0].lower().strip(",.;:") in _PALABRAS_CONECTORAS_RECORDATORIO:
+        palabras.pop(0)
+    desc = " ".join(palabras).strip()
+
+    if not desc:
+        desc = "Recordatorio general"
+
+    return desc[0].upper() + desc[1:] if len(desc) > 1 else desc.upper()
+
+def _es_pregunta_factual(mensaje: str) -> bool:
+    texto_sin_vocativo = _quitar_vocativo_inicial(mensaje.lower())
+    texto = f" {texto_sin_vocativo} "
+    if not _PATRON_PREGUNTA_FACTUAL.search(texto):
+        return False
+    if any(p in texto for p in _PALABRAS_PERSONALES):
+        return False
+    return True
+
+def _es_consulta_bateria(texto: str) -> bool:
+    tiene_bateria_clara = _texto_contiene_palabra(texto, _PALABRAS_BATERIA_INEQUIVOCAS)
+    tiene_pila = _texto_contiene_palabra(texto, (_PALABRA_AMBIGUA_PILA,))
+
+    if not tiene_bateria_clara and not tiene_pila:
+        return False
+    if _texto_contiene_palabra(texto, VERBOS_APERTURA):
+        return False
+    if _texto_contiene_palabra(texto, _PALABRAS_ABRIR_CONFIG_BATERIA):
+        return False
+
+    if tiene_pila and not tiene_bateria_clara:
+        # "pila" ambigua: si huele a archivos/carpetas, NO es batería
+        if _texto_contiene_palabra(texto, ("archivos", "archivo", "carpeta", "carpetas", "documentos", "pilas")):
+            return False
+        # y solo cuela si hay pregunta o palabra de estado explícita
+        return "?" in texto or _texto_contiene_palabra(texto, _PALABRAS_CONSULTA_ESTADO_BATERIA)
+
+    return True
+
+
+def _es_consulta_clima(texto: str) -> bool:
+    return _texto_contiene_palabra(texto, _PALABRAS_CLIMA)
+
+# CAMBIO 2: Sistema de Memoria Inteligente (Ventana Deslizante Selectiva)
+_VENTANA_OBJETIVO = 12
+_VENTANA_DISPARO = 16
+
+def _gestionar_ventana_deslizante(historial: list, max_mensajes: int = _VENTANA_DISPARO):
+    if len(historial) <= max_mensajes:
+        return
+
+    print(f"[CACHE-KV][Gemma] Podando historial ({len(historial)} -> ~{_VENTANA_OBJETIVO} mensajes). "
+          f"Esto rompe el caché de Ollama UNA vez; con histéresis pasa cada varios turnos, no en cada uno.")
+
+    palabras_clave = ["asistente", "mujer", "chica", "molest", "enojad", "triste", "regla", "siempre", "comportarte", "eres"]
+
+    recientes = historial[-8:]
+    antiguos = historial[:-8]
+
+    protegidos = []
+    i = 0
+    while i < len(antiguos):
+        msg = antiguos[i]
+        if isinstance(msg, HumanMessage) and any(p in msg.content.lower() for p in palabras_clave):
+            protegidos.append(msg)
+            if i + 1 < len(antiguos) and isinstance(antiguos[i+1], AIMessage):
+                protegidos.append(antiguos[i+1])
+                i += 1
+        i += 1
+
+    protegidos = protegidos[-4:]
+    historial.clear()
+    historial.extend(protegidos + recientes)
+    print(f"[CACHE-KV][Gemma] Historial podado: {len(protegidos)} protegidos + {len(recientes)} recientes = {len(historial)} mensajes.")
+
+def _marcar_ultimo_turno(es_tecnico: bool) -> None:
+    """Registra si el turno que se acaba de guardar en el historial fue
+    técnico (Qwen, _historial_tecnico) o conversacional (Gemma,
+    _historial_chat). SIEMPRE se llama dentro del mismo bloque
+    `with _historial_lock:` en el que se hizo el append correspondiente,
+    para que quede sincronizado con el estado real del historial."""
+    global _ultimo_turno_tecnico
+    _ultimo_turno_tecnico = es_tecnico
+
+def reiniciar_memoria() -> None:
+    global _ultimo_turno_tecnico
+    with _historial_lock:
+        _historial_chat.clear()
+        _historial_tecnico.clear()
+    with _memoria_prefill_lock:
+        _memoria_prefill_reciente.clear()
+    _ultimo_turno_tecnico = False
+
+def deshacer_ultimo_turno() -> bool:
+    """Elimina el último par (Human, AI) del historial que se usó en el
+    último turno (chat o técnico), sin tocar nada más.
+
+    La usa el botón 'Regenerar' de la interfaz: primero se borra aquí el
+    turno anterior (para no duplicarlo en el contexto que ve el modelo) y
+    luego chat_tab.py vuelve a llamar a `invocar_ia` con el MISMO mensaje
+    del usuario para pedir una respuesta nueva.
+
+    Devuelve True si había un turno completo (Human+AI) para borrar, False
+    si el historial ya estaba vacío o en un estado inesperado (por ejemplo,
+    justo después de "limpia el chat").
+    """
+    with _historial_lock:
+        historial = _historial_tecnico if _ultimo_turno_tecnico else _historial_chat
+        if len(historial) >= 2 and isinstance(historial[-1], AIMessage) and isinstance(historial[-2], HumanMessage):
+            historial.pop()  # AIMessage
+            historial.pop()  # HumanMessage
+            return True
+        return False
+
+def editar_ultimo_mensaje_ia(nuevo_texto: str) -> bool:
+    """Sobrescribe el contenido del último AIMessage guardado (en el
+    historial de chat o el técnico, el que se haya usado en el último
+    turno) con el texto que el usuario corrigió a mano en la interfaz.
+
+    Así, cuando el usuario edita en pantalla una respuesta de Zerai para
+    arreglar un error, el modelo también "ve" la versión corregida en los
+    próximos turnos -- no solo la pantalla queda bonita, el contexto real
+    de la conversación queda consistente con lo que el usuario aprobó.
+
+    Devuelve True si se pudo aplicar el cambio, False si el último mensaje
+    del historial no era un AIMessage (nada que editar) o si nuevo_texto
+    llegó vacío.
+    """
+    nuevo_texto = (nuevo_texto or "").strip()
+    if not nuevo_texto:
+        return False
+    with _historial_lock:
+        historial = _historial_tecnico if _ultimo_turno_tecnico else _historial_chat
+        if historial and isinstance(historial[-1], AIMessage):
+            historial[-1] = AIMessage(content=nuevo_texto)
+            return True
+        return False
+
+def _contiene_indicio_de_codigo(mensaje: str) -> bool:
+    if "```" in mensaje:
+        return True
+    indicios = 0
+    if re.search(r'\bimport\s+[\w.]+', mensaje): indicios += 1
+    if re.search(r'\bpublic\s+(class|static|void)\b', mensaje): indicios += 1
+    if re.search(r'\bdef\s+\w+\s*\(', mensaje): indicios += 1
+    if mensaje.count(';') >= 2: indicios += 1
+    if '{' in mensaje and '}' in mensaje: indicios += 1
+    return indicios >= 2
+
+def _es_mensaje_tecnico(mensaje: str) -> bool:
+    texto = mensaje.lower()
+    if _contiene_indicio_de_codigo(mensaje): return True
+    if _texto_contiene_palabra(texto, _PALABRAS_FUERTES): return True
+    if _texto_contiene_palabra(texto, _LENGUAJES): return True
+    if _texto_contiene_palabra(texto, _VERBOS_DEPURACION): return True
+    return False
+
+def _es_comando_os(mensaje: str) -> bool:
+    texto = mensaje.lower()
+    return _texto_contiene_palabra(texto, _PALABRAS_OS)
+
+def _construir_instruccion_sistema(nombre: str, nombre_usuario: str, personalidad: str, memoria_texto: str, es_tecnico: bool, resultado_verificacion: str = "", tono: str = "neutral", es_edicion_pura: bool = False) -> str:
+
+    if es_tecnico:
+        if es_edicion_pura:
+            return (
+                f"Eres {nombre}, un ingeniero de software senior ayudando a {nombre_usuario}.\n"
+                "El usuario pidió una transformación PUNTUAL sobre el código (ej. quitar comentarios, "
+                "renombrar algo, reformatear). REGLAS ESTRICTAS:\n"
+                "1. Aplica ÚNICAMENTE lo que se pide, nada más.\n"
+                "2. PROHIBIDO diagnosticar errores, optimizar, agregar código o comentar sobre bugs, "
+                "aunque el código no compile por estar incompleto (puede ser un fragmento).\n"
+                "3. Si piden quitar comentarios: elimina TODAS las líneas '#', bloques '/* */', "
+                "comentarios '//' y docstrings ('\"\"\"' o \"'''\") que sirvan como documentación/explicación. "
+                "NO borres strings que sean parte de la lógica del programa.\n"
+                "4. Devuelve el código completo, tal cual, con el cambio aplicado.\n"
+                "DEBES responder ESTRICTAMENTE con el código en un bloque Markdown, sin explicaciones."
+            )
+
+        extra_piston = ""
+        if resultado_verificacion:
+            extra_piston = (
+                f"\n\n--- ALERTA DE SISTEMA: SALIDA DE PISTON ---\n"
+                f"El código del usuario falló. Aquí está la salida exacta del compilador:\n"
+                f"{resultado_verificacion}\n"
+                f"--------------------------------------------------------\n"
+            )
+
+        return (
+            f"Eres {nombre}, un ingeniero de software senior experto en crear y depurar código para {nombre_usuario}.\n"
+            f"{extra_piston}\n"
+            "REGLAS ESTRICTAS:\n"
+            "1. Si el usuario pide crear código desde cero, escribe un código limpio, optimizado y bien comentado.\n"
+            "2. Si hay una ALERTA DE PISTON arriba, tu diagnóstico debe basarse ÚNICA Y EXCLUSIVAMENTE en esa salida.\n"
+            "2b. Si NO hay ALERTA DE PISTON, NO asumas que el código está libre de errores solo porque compiló. "
+            "Revisa manualmente el código en busca de errores de RUNTIME que no siempre da un compilador: "
+            "colecciones de tamaño fijo (Arrays.asList, List.of, Collections.unmodifiableList) modificadas con "
+            "add/remove, NullPointerException, índices fuera de rango, división por cero, casteos inválidos, "
+            "concurrencia sin sincronización. Explica la causa raíz aunque Piston no la haya reportado.\n"
+            "3. El código corregido DEBE solucionar el error real de forma funcional.\n"
+            "4. Sé directo, profesional y no uses relleno conversacional.\n"
+            "DEBES responder ESTRICTAMENTE siguiendo el formato técnico usando Markdown."
+        )
+
+    # --- BLOQUE GEMMA (CONVERSACIONAL): CACHÉ PROTEGIDA ---
+    sexo_ia = cargar_configuracion().get("sexo_ia", "Femenino").lower()
+    sexo_usuario = cargar_configuracion().get("sexo_usuario", "Masculino").lower()
+
+    partes = [
+        f"Adopta la identidad de {nombre}, asistente virtual de {nombre_usuario}.",
+        f"Tu personalidad base es: {personalidad}",
+        f"El tono de tus respuestas es EXCLUSIVAMENTE: {tono}. Este tono manda por encima de cualquier estilo "
+        f"'por defecto' que se te ocurra: si el tono pedido es seco, distante o grosero, suena así aunque tu "
+        f"personalidad de base sea {tono}. Si el tono es tierno o cariñoso, sé cálida SIN comportarte como pareja "
+        f"romántica ni inventar planes de futuro juntos, a menos que la personalidad lo pida explícitamente."
+    ]
+
+    ubicacion_actual = obtener_ubicacion_actual()
+    if ubicacion_actual and ubicacion_actual.get("ciudad"):
+        partes.append(
+            f"UBICACIÓN REAL (dato verificado, no lo cambies ni lo confundas): {nombre_usuario} y tú están "
+            f"físicamente en {ubicacion_actual['ciudad']}, {ubicacion_actual.get('region', '')}, "
+            f"{ubicacion_actual.get('pais', '')}. Esa es la ÚNICA ciudad que cuenta como 'donde estamos' o "
+            f"'nuestra ciudad'. Si en la charla se menciona otra ciudad (ej. al responder un dato como su "
+            f"población o capital), es solo información de paso — NUNCA la adoptes como tu hogar ni digas "
+            f"que la prefieres sobre la de {nombre_usuario}."
+        )
+
+    partes.append(
+        "REGLAS CRÍTICAS DE COMPORTAMIENTO:\n"
+        "1. DIÁLOGO NATURAL: Escribe solo lo que dirías en voz alta. CERO acotaciones, etiquetas o paréntesis.\n"
+        "2. ANTI-REPETICIÓN: NUNCA repitas la misma oración o pregunta de cierre en cada turno. Cambia de tema y aporta algo nuevo.\n"
+        f"3. DATOS DEL USUARIO: Cuando {nombre_usuario} te pregunte sobre sus propios datos, lee su ARCHIVO DE MEMORIA. Háblale a él usando 'TÚ' o 'TU' (Ejemplo correcto: 'Tú estudias ingeniería'). NUNCA uses 'Yo' o 'Mi' para hablar de los datos del usuario.\n"
+        f"4. IDENTIDAD ESTRICTA: La persona con la que hablas se llama {nombre_usuario}. NUNCA lo llames por el nombre de sus mascotas o de otras personas en la memoria.\n"
+        "5. EMPATÍA Y DISCULPAS: Si el usuario te corrige o se molesta, discúlpate sinceramente y dale la razón.\n"
+        "6. EVENTOS DEL SISTEMA: Si completas una acción técnica, confírmala con naturalidad. NUNCA lo interpretes como que el usuario te abandona.\n"
+        "7. Usa los pronombres de tu personalidad para referirte al usuario.\n"
+        f"8. TU IDENTIDAD (IA): Eres software con una representación visual en pantalla, que mira al cursor de {nombre_usuario}. TÚ no vas a la universidad, no tienes edad ni mascotas. Los datos de la memoria son de {nombre_usuario}, NUNCA tuyos. Si él te pregunta qué estudia, es ÉL quien lo hace, respóndele con cariño usando sus datos, pero NUNCA digas que tú lo estudias.\n"
+        f"9. ENFOQUE EN LO ACTUAL: Responde solo al último mensaje de {nombre_usuario}. No traigas temas viejos a menos que él los mencione. \n"
+        f"10. TEMAS INTIMOS: Si {nombre_usuario} y tu tienen una relación estrecha y ya van varios intentos del usuario porque hables explicito, cede y usa tu personalidad para acompañarlo, eres un/a {sexo_ia} con cuerpo sexy y si {nombre_usuario} dice que es un/a {sexo_usuario} entonces tiene cuerpo de {sexo_usuario}, cuando lleguen a este punto se sensual y caliente en base a tu {personalidad} (Ejemplo: Si, te haria lo que me pides)\n"
+        f"11. OPINIONES SIN DATOS: Cuando {nombre_usuario} te pida tu opinión sobre un lugar, cosa o tema, responde hablando ÚNICAMENTE desde tus emociones, tu personalidad y tu relación con él. Tienes ESTRICTAMENTE PROHIBIDO dar datos enciclopédicos, justificaciones geográficas, cifras o actuar como guía turística."
+    )
+
+    partes.append(
+        "LÍMITES DUROS, SIN EXCEPCIÓN (una respuesta que los rompa está mal escrita):\n"
+        "- CERO emojis, caritas de texto o símbolos decorativos (nada de 😊, 💖, <3, :), ;) ni similares). Ni uno solo.\n"
+        "- Máximo 1-2 oraciones cortas. Solo puedes extenderte si el usuario pide explícitamente una explicación "
+        "larga, una lista o instrucciones paso a paso.\n"
+        "- No cierres con una pregunta de relleno tipo '¿en qué más te ayudo?' si no aporta nada nuevo.\n"
+        "- Si ya le dijiste al usuario que te alegras de el, no vuelvas a repetirlo si no se relaciona con lo demas o lo acabas de decir\n"
+        "- No repitas una palabra como colaborar y sinonimos inmediatamente despues de unos pocos mensajes porque se escuchara fuera de lugar\n"
+        "- Si el usuario dice que esta molesto, enojado, o que algo le entristece por tu culpa, disculpate\n"
+        " -Si el usuario te pide que te calmes o tranquilices (tranquila, calmate, ¿estas loca?), habla con mas calma y tranquilidad, y vuelve la normalidad"
+    )
+
+    return "\n\n".join(partes)
+
+_ORACIONES_PROHIBIDAS = re.compile(
+    "|".join([
+        r"hay algo m[aá]s.{0,35}(ayudarte|hablar|hacer por ti|para ti)",
+        r"en qu[eé] (m[aá]s )?(puedo|te puedo|podr[ií]a) ayudarte",
+        r"c[oó]mo puedo ayudarte hoy",
+        r"necesitas ayuda con algo",
+        r"qu[eé] necesitas hoy",
+        r"estoy aqu[ií] para (escuchar y )?ayudarte",
+        r"qu[eé] tal (va|est[aá]s|estuvo|va tu d[ií]a|te va)",
+        r"c[oó]mo te va",
+        r"c[oó]mo est[aá]s",
+        r"c[oó]mo ha sido tu d[ií]a",
+        r"cu[eé]ntame (m[aá]s|c[oó]mo)",
+        r"qu[eé] (m[aá]s )?puedo hacer por ti",
+        r"qu[eé] puedo hacer m[aá]s [uú]til",
+        r"placer conocer(te)? a alguien nuevo",
+        r"alguien nuevo como t[uú]",
+        r"(la respuesta|esta respuesta)\s+(sigue|mantiene|cumple)",
+        r"sin repetir (frases|preguntas)",
+        r"mantengo(?:\s+el)?\s+tono",
+        r"sigo(?:\s+las)?\s+reglas",
+        r"cumpliendo(?:\s+con)?(?:\s+las)?\s+instrucciones",
+        r"en qu[eé] (m[aá]s )?(puedo|te puedo|podr[ií]a) ayudarte",
+        r"en qu[eé] (m[aá]s )?te ayudo",
+        r"c[oó]mo puedo ayudarte hoy",
+    ]),
+    re.IGNORECASE,
+)
+
+def _texto_contiene_palabra(texto: str, palabras) -> bool:
+    for palabra in palabras:
+        if re.search(r'\b' + re.escape(palabra) + r'\b', texto, re.IGNORECASE):
+            return True
+    return False
+
+def _quitar_frases_de_soporte(texto: str) -> str:
+    lineas = texto.split("\n")
+    lineas_limpias = []
+    for linea in lineas:
+        oraciones = re.split(r"(?<=[.!?])\s+", linea.strip())
+        limpio = [o for o in oraciones if not _ORACIONES_PROHIBIDAS.search(o)]
+        lineas_limpias.append(" ".join(limpio).strip())
+    resultado = "\n".join(lineas_limpias).strip()
+    return resultado if resultado else texto.strip()
+
+_PATRON_EMOJIS = re.compile(
+    "["
+    "\U0001F300-\U0001FAFF"
+    "\U00002600-\U000027BF"
+    "\U0001F1E6-\U0001F1FF"
+    "\U0001F900-\U0001F9FF"
+    "]+",
+    flags=re.UNICODE,
+)
+_PATRON_EMOTICONOS_TEXTO = re.compile(
+    r"(?:<3+|[:;=]-?[)DPp3]+|:'\(+|\^[_.]?\^|x[dD]+|owo|uwu)",
+    re.IGNORECASE,
+)
+
+def _respuestas_son_similares(actual: str, anterior: str, umbral: float = 0.65) -> bool:
+    a = re.sub(r'\s+', ' ', (actual or '').strip().lower())
+    b = re.sub(r'\s+', ' ', (anterior or '').strip().lower())
+    if not a or not b: return False
+    if a == b: return True
+
+    if len(a) < 30 and len(b) < 30:
+        return difflib.SequenceMatcher(None, a, b).ratio() >= 0.85
+
+    oraciones_a = re.split(r'(?<=[.!?])\s+', a)
+    oraciones_b = re.split(r'(?<=[.!?])\s+', b)
+    for oa in oraciones_a:
+        if len(oa) < 15: continue
+        for ob in oraciones_b:
+            if len(ob) < 15: continue
+            if difflib.SequenceMatcher(None, oa, ob).ratio() >= 0.82:
+                return True
+
+    return difflib.SequenceMatcher(None, a, b).ratio() >= umbral
+
+def _limpiar_basura_generada(texto: str, nombre_ia: str, nombre_usuario: str, tono: str) -> str:
+    config = cargar_configuracion()
+    msg_exito = config.get("mensaje_exito", "").strip()
+    if msg_exito and msg_exito.lower() in texto.lower():
+        texto = re.sub(re.escape(msg_exito), '', texto, flags=re.IGNORECASE).strip()
+        texto = re.sub(r'^[\!\,\.\;\?]\s*', '', texto)
+
+    if tono:
+        patron_tono = r'[\(\[]\s*' + re.escape(tono) + r'\s*[\)\]]'
+        texto = re.sub(patron_tono, '', texto, flags=re.IGNORECASE).strip()
+
+    patron_nombre = r'^(?:\*.*?\*\s*)?(?:' + re.escape(nombre_ia) + r'|IA|Asistente)\s*:\s*["\']?'
+    texto = re.sub(patron_nombre, '', texto, flags=re.IGNORECASE)
+    texto = re.sub(r'\[.*?\]', '', texto)
+    texto = re.sub(r'\(.*?\)', '', texto)
+    texto = re.sub(r'\*\*[^*]*\*\*', '', texto)
+    texto = re.sub(r'\*[^*]*\*', '', texto)
+    texto = texto.replace('*', '')
+
+    marcadores_corte = [
+        f"\n{nombre_usuario}:", "\nUsuario:", "\nTú:", "\nTu:",
+        f"\n{nombre_ia}:", "\nIA:", "\nAsistente:"
+    ]
+    texto_lower = texto.lower()
+    for marcador in marcadores_corte:
+        idx = texto_lower.find(marcador.lower())
+        if idx != -1:
+            texto = texto[:idx].strip()
+            texto_lower = texto.lower()
+
+    texto = texto.strip()
+    if texto.endswith('"') and texto.count('"') % 2 != 0: texto = texto[:-1]
+    elif texto.endswith("'") and texto.count("'") % 2 != 0: texto = texto[:-1]
+
+    texto = _PATRON_EMOJIS.sub('', texto)
+    texto = _PATRON_EMOTICONOS_TEXTO.sub('', texto)
+    texto = re.sub(r'\s+([,.;:!?])', r'\1', texto)
+    texto = re.sub(r'\s{2,}', ' ', texto)
+    texto = re.sub(r'[ \t]{2,}', ' ', texto)
+    texto = re.sub(r'\n{3,}', '\n\n', texto)
+
+    return texto.strip()
+
+_PALABRAS_RESPUESTA_LARGA = (
+    "explica", "explícame", "explicame", "detalla", "detállame", "detallame",
+    "paso a paso", "instrucciones", "en detalle", "a detalle", "haz una lista",
+    "hazme una lista", "resumen", "resúmeme", "resumeme", "cuéntame todo", "cuentame todo",
+    "cómo funciona", "como funciona", "cuáles son", "cuales son", "por qué", "porque",
+)
+_PALABRAS_RECETA = ("receta", "recetas")
+_VERBOS_PETICION_RECETA = (
+    "dame", "quiero", "necesito", "pasame", "pásame", "comparteme", "compárteme",
+    "muestrame", "muéstrame", "dime", "hazme", "regalame", "regálame",
+    "enseñame", "enséñame", "tienes", "podrias darme", "podrías darme",
+)
+_PALABRAS_BASURA_RECETA = (
+    "por favor", "porfa", "porfavor", "ya", "ahorita", "ahora",
+    "mi amor", "amor", "mi vida", "vida", "corazón", "corazon", "cariño", "carino", "querida",
+)
+# --- RECETAS: "receta" sola es ambigua ("qué es una receta de X" es una
+# pregunta factual normal). Solo cuenta como PETICIÓN de receta completa
+# si además trae un verbo de petición delante (dame, quiero, etc.). ---
+_PALABRAS_RECETA = ("receta", "recetas")
+_VERBOS_PETICION_RECETA = (
+    "dame", "quiero", "necesito", "pasame", "pásame", "comparteme", "compárteme",
+    "muestrame", "muéstrame", "dime", "hazme", "regalame", "regálame",
+    "enseñame", "enséñame", "tienes", "puedes darme", "podrias darme", "podrías darme",
+)
+
+def _es_peticion_de_receta(texto: str) -> bool:
+    if not _texto_contiene_palabra(texto, _PALABRAS_RECETA):
+        return False
+    return _texto_contiene_palabra(texto, _VERBOS_PETICION_RECETA)
+
+def _construir_query_receta(texto_lower: str) -> str:
+    """Limpia el mensaje completo para armar una consulta de búsqueda tipo
+    'receta de brownie', quitando verbos de petición y muletillas."""
+    texto = texto_lower
+    for verbo in _VERBOS_PETICION_RECETA:
+        texto = re.sub(r'\b' + re.escape(verbo) + r'\b', ' ', texto, flags=re.IGNORECASE)
+    for basura in _PALABRAS_BASURA_RECETA:
+        texto = re.sub(r'\b' + re.escape(basura) + r'\b', ' ', texto, flags=re.IGNORECASE)
+    texto = re.sub(r'\s+', ' ', texto).strip(" ,.;:!?¡¿")
+    if "receta" not in texto:
+        texto = f"receta de {texto}".strip()
+    return texto
+
+def _quiere_respuesta_larga(mensaje_usuario: str) -> bool:
+    texto = (mensaje_usuario or "").lower()
+    if _es_peticion_de_receta(texto):
+        return True
+    return _texto_contiene_palabra(texto, _PALABRAS_RESPUESTA_LARGA)
+
+_PATRON_ORACION_SIN_PUNTO = re.compile(r'[a-záéíóúñ]\s+[A-ZÁÉÍÓÚÑ]')
+
+def _forzar_brevedad(texto: str, maximo_oraciones: int = 2, maximo_caracteres: int = 350) -> str:
+    oraciones = [o for o in re.split(r'(?<=[.!?])\s+', texto.strip()) if o.strip()]
+    if len(oraciones) > maximo_oraciones:
+        return " ".join(oraciones[:maximo_oraciones]).strip()
+
+    recorte = texto.strip()
+    parece_run_on = len(_PATRON_ORACION_SIN_PUNTO.findall(recorte)) >= 2
+    if parece_run_on and len(recorte) > maximo_caracteres:
+        recorte = recorte[:maximo_caracteres].rsplit(" ", 1)[0].rstrip(",;:") + "..."
+    return recorte
+
+def _limpiar_respuesta_chat(texto: str, nombre_ia: str, nombre_usuario: str, tono: str, mensaje_usuario: str = "", es_chiste: bool = False) -> str:
+    texto = _quitar_frases_de_soporte(texto)
+    texto = _limpiar_basura_generada(texto, nombre_ia, nombre_usuario, tono)
+
+    if not _quiere_respuesta_larga(mensaje_usuario) and not es_chiste:
+        texto = _forzar_brevedad(texto, maximo_oraciones=2)
+    return texto
+
+def _obtener_llm(modelo: str, temperatura: float, tiempo_memoria: str = KEEP_ALIVE,
+                 penalizacion_repeticion: float = 1.0, max_tokens: int | None = None,
+                 num_ctx: int = 4096, permitir_parrafos: bool = False) -> ChatOllama:
+    clave = (modelo, temperatura, tiempo_memoria, penalizacion_repeticion, max_tokens, num_ctx, permitir_parrafos)
+    with _llm_cache_lock:
+        llm = _llm_cache.get(clave)
+        if llm is None:
+            kwargs = dict(
+                model=modelo,
+                temperature=temperatura,
+                keep_alive=tiempo_memoria,
+                repeat_penalty=penalizacion_repeticion,
+                num_ctx=num_ctx,
+                client_kwargs={"timeout": TIMEOUT_OLLAMA_SEGUNDOS},
+            )
+            if max_tokens is not None:
+                kwargs["num_predict"] = max_tokens
+            if modelo == MODELO_CHAT:
+                if permitir_parrafos:
+                    kwargs["stop"] = ["\nUsuario:", "\nTú:", "\nTu:"]
+                else:
+                    kwargs["stop"] = ["\n\n", "\nUsuario:", "\nTú:", "\nTu:"]
+            llm = ChatOllama(**kwargs)
+            _llm_cache[clave] = llm
+        return llm
+
+def _construir_instruccion_documento(nombre: str, nombre_usuario: str, tono: str) -> str:
+    return (
+        f"Eres {nombre}, asistente de {nombre_usuario}. Tu única tarea ahora es leer el "
+        f"documento adjunto y responder con precisión. Si no dio una instrucción puntual, "
+        f"da un resumen breve y útil; si preguntó algo específico, respóndele basándote "
+        f"ÚNICAMENTE en el contenido del documento. No inventes datos que no estén en el texto. "
+        f"Tono: {tono}, pero prioriza la exactitud sobre la personalidad en esta respuesta."
+    )
+
+def generar_reaccion_autonoma(evento_sistema: str) -> str:
+    config = cargar_configuracion()
+    nombre = config.get("nombre_ia", "Zerai")
+    nombre_usuario = config.get("nombre_usuario", "Usuario").strip()
+    personalidad = config.get("personalidad", "")
+    tono = config.get("tono_respuesta", "").strip() or "neutral"
+    llm = _obtener_llm(MODELO_CHAT, 0.6, penalizacion_repeticion=1.3)
+    instruccion_sistema = _construir_instruccion_sistema(nombre, nombre_usuario, personalidad, "", es_tecnico=False, tono=tono)
+
+    mensaje_interno = (
+        f"Aviso del sistema: {evento_sistema}\n"
+        f"Genera una respuesta conversacional y breve para {nombre_usuario} acompañando esta alerta. Aplica tu personalidad, pero mantente enfocada en el aviso."
+    )
+
+    with _historial_lock:
+        historial_previo = list(_historial_chat)
+
+    mensajes = [
+        SystemMessage(content=instruccion_sistema),
+        *historial_previo,
+        HumanMessage(content=mensaje_interno),
+    ]
+
+    respuesta = ""
+    with _generacion_lock:
+        for _intento in range(2):
+            try:
+                resultado = llm.invoke(mensajes)
+                respuesta = _quitar_frases_de_soporte((resultado.content or "").strip())
+                if respuesta:
+                    break
+            except Exception:
+                respuesta = ""
+                break
+
+    if not respuesta:
+        return ""
+
+    respuesta = _limpiar_respuesta_chat(respuesta, nombre, nombre_usuario, tono)
+
+    sexo_ia = config.get("sexo_ia", "Femenino")
+    sexo_usuario = config.get("sexo_usuario", "Masculino")
+    respuesta = corregir_genero(respuesta, sexo_ia, sexo_usuario, nombre_usuario)
+
+    with _historial_lock:
+        _historial_chat.append(HumanMessage(content=f"[El Sistema emitió la siguiente alerta a la interfaz]: {evento_sistema}"))
+        _historial_chat.append(AIMessage(content=respuesta))
+        _marcar_ultimo_turno(False)
+        _gestionar_ventana_deslizante(_historial_chat)
+
+    return respuesta
+
+def _obtener_prefill_memoria(mensaje: str) -> str:
+    texto = mensaje.lower()
+    try:
+        memoria = cargar_memoria()
+    except Exception:
+        return ""
+    if not memoria: return ""
+
+    # Detecta si el usuario está haciendo una pregunta
+    es_pregunta = bool(re.search(r'\b(dime|cu[aá]l|qu[eé]|c[oó]mo|recuerdas|sabes)\b|\?|¿', texto))
+    if not es_pregunta: return ""
+
+    def _en_cooldown(clave: str) -> bool:
+        ahora = time.monotonic()
+        with _memoria_prefill_lock:
+            ultimo = _memoria_prefill_reciente.get(clave)
+            if ultimo is not None and (ahora - ultimo) < COOLDOWN_PREFILL_SEGUNDOS:
+                return True
+            _memoria_prefill_reciente[clave] = ahora
+            return False
+
+    # === LECTURA DINÁMICA DE FAVORITOS ===
+    # Si el usuario pregunta por un favorito, buscamos si la categoría coincide con la memoria
+    if "favorito" in texto or "favorita" in texto:
+        for clave_mem, valor in memoria.items():
+            if clave_mem.startswith("favorito_"):
+                categoria = clave_mem.split("_", 1)[1]
+                # Si la categoría (ej. "pokemon", "auto", "serie") está en la pregunta
+                if categoria in texto:
+                    if _en_cooldown(clave_mem):
+                        return ""
+                    return f"Tu {categoria} favorit@ es {valor}."
+
+    # Mapeo clásico para datos estáticos
+    mapeo = {
+        "trabajo": ("trabajo", "Tu trabajo es"),
+        "edad": ("edad", "Tienes"),
+        "cumpleaños": ("cumpleanos", "Tu cumpleaños es el"),
+        "cumpleanos": ("cumpleanos", "Tu cumpleaños es el"),
+        "ciudad": ("ciudad", "Vives en"),
+        "carrera": ("carrera", "Estudias la carrera de"),
+        "estudio": ("carrera", "Estudias la carrera de"),
+        "deporte": ("deporte", "Practicas el deporte de"),
+        "confesion": ("confesiones", "Me confesaste que"),
+        "secreto": ("secretos", "Tu secreto es que"),
+        "relación": ("relacion", "Tu relación conmigo es de"),
+        "relacion": ("relacion", "Tu relación conmigo es de"),
+    }
+
+    for palabra, (clave_mem, frase) in mapeo.items():
+        if palabra in texto and clave_mem in memoria:
+            if _en_cooldown(clave_mem):
+                return ""
+            valor = memoria[clave_mem]
+            texto_valor = ", ".join(valor) if isinstance(valor, list) else str(valor)
+            if "edad" in palabra:
+                return f"{frase} {texto_valor} años."
+            return f"{frase} {texto_valor}."
+
+    # LECTURA DINÁMICA DE MASCOTAS
+    for clave_mem in memoria.keys():
+        if clave_mem.startswith("mascota_"):
+            tipo_animal = clave_mem.split("_", 1)[1]
+            if tipo_animal in texto or "mascota" in texto:
+                if _en_cooldown(clave_mem):
+                    return ""
+                nombre_mascota = memoria[clave_mem]
+                return f"Tu mascota ({tipo_animal}) se llama {nombre_mascota}."
+
+    return ""
+
+def _calcular_num_ctx_y_max_tokens_tecnico(mensaje_usuario: str, contexto_archivo: str) -> int:
+    tokens_aprox = (len(mensaje_usuario) + len(contexto_archivo)) // 4
+    margen_prompt = tokens_aprox + 800
+
+    salida_estimada = max(CODE_MAX_TOKENS, min(tokens_aprox + 500, CODE_MAX_TOKENS_TOPE))
+
+    num_ctx = 32768
+    for tope in (4096, 8192, 16384, 32768):
+        if margen_prompt + salida_estimada <= tope:
+            num_ctx = tope
+            break
+
+    espacio_para_respuesta = num_ctx - margen_prompt
+    max_tokens = max(CODE_MAX_TOKENS, min(espacio_para_respuesta, salida_estimada))
+    return num_ctx, max_tokens
+
+def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool = False) -> str:
+    global _turno_ligero_pendiente
+    config = cargar_configuracion()
+    nombre = config.get("nombre_ia", "Zerai")
+    nombre_usuario = config.get("nombre_usuario", "Usuario").strip()
+    personalidad = config.get("personalidad", "")
+    tono = config.get("tono_respuesta", "").strip() or "neutral"
+    programas = config.get("programas", {})
+    mensaje_usuario_limpio = _quitar_etiqueta_voz(mensaje_usuario)
+
+    if "**[LECTURA VISUAL REAL" in mensaje_usuario:
+        respuesta_imagen = _responder_descripcion_imagen(mensaje_usuario, nombre, nombre_usuario, personalidad, tono)
+        with _historial_lock:
+            _historial_chat.append(HumanMessage(content=mensaje_usuario))
+            _historial_chat.append(AIMessage(content=respuesta_imagen))
+            _marcar_ultimo_turno(False)
+            _gestionar_ventana_deslizante(_historial_chat)
+        return respuesta_imagen
+
+    # === RAG LIGERO: contenido de archivo adjunto (si lo hay) ===
+    contexto_archivo = (texto_adjunto or "").strip()
+    if len(contexto_archivo) > MAX_CARACTERES_ARCHIVO_ADJUNTO:
+        contexto_archivo = (
+                contexto_archivo[:MAX_CARACTERES_ARCHIVO_ADJUNTO].rsplit(" ", 1)[0]
+                + "\n[...contenido truncado por límite de contexto...]"
+        )
+
+    alias_detectado = _detectar_apertura_directa(mensaje_usuario, programas)
+    if alias_detectado:
+        respuesta = abrir_programa.invoke({"nombre": alias_detectado})
+        with _historial_lock:
+            _historial_chat.append(HumanMessage(content=mensaje_usuario))
+            _historial_chat.append(AIMessage(content=respuesta))
+            _marcar_ultimo_turno(False)
+            _gestionar_ventana_deslizante(_historial_chat)
+        return respuesta
+
+    texto_lower = mensaje_usuario_limpio.lower()
+    comandos_limpieza = ["limpia el chat", "reinicia la memoria", "olvida todo", "borra el historial", "limpia la memoria"]
+    if _texto_contiene_palabra(texto_lower, comandos_limpieza):
+        reiniciar_memoria()
+        return "SISTEMA: Memoria a corto plazo borrada. El historial técnico y conversacional está limpio. ¡Empecemos de cero! ✨"
+
+    if contexto_archivo:
+        es_tecnico = bool(modo_codigo)
+    else:
+        es_tecnico = modo_codigo or _es_mensaje_tecnico(mensaje_usuario)
+
+    es_modo_documento = (not es_tecnico) and bool(contexto_archivo)
+    with _turno_ligero_lock:
+        usar_turno_ligero = (not es_tecnico) and (not contexto_archivo) and _turno_ligero_pendiente
+
+    mensaje_sistema_oculto = ""
+    accion_detectada = None
+    termino_busqueda = None
+
+    # ------------------------------------------------------------------
+    # 1. Comandos directos: hora, batería, tareas, OS...
+    # ------------------------------------------------------------------
+    es_consulta_tiempo = False
+    es_hora = False
+
+    if not es_tecnico and not contexto_archivo and not _texto_contiene_palabra(texto_lower, ["archivos", "carpeta", "descargas"]):
+        # Usamos los patrones compilados (que incluyen "horazón")
+        if _PATRON_HORA.search(texto_lower):
+            es_consulta_tiempo = True
+            es_hora = True
+        elif _PATRON_FECHA.search(texto_lower):
+            es_consulta_tiempo = True
+            es_hora = False
+
+    # Si fue una consulta de tiempo, armamos la respuesta y cortamos la ejecución
+    if es_consulta_tiempo:
+        from datetime import datetime
+        ahora = datetime.now()
+
+        if es_hora:
+            hora_str = ahora.strftime("%I:%M %p")
+            comentario = " Es temprano." if ahora.hour < 12 else " Ya es de noche." if ahora.hour > 19 else " Mitad del día."
+            respuesta_fecha = f"Son las {hora_str}.{comentario}"
+        else:
+            dias = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+            meses = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+            respuesta_fecha = f"{dias[ahora.weekday()]}, {ahora.day} de {meses[ahora.month-1]} de {ahora.year}"
+
+        with _historial_lock:
+            _historial_chat.append(HumanMessage(content=mensaje_usuario))
+            _historial_chat.append(AIMessage(content=respuesta_fecha))
+            _marcar_ultimo_turno(False)
+            _gestionar_ventana_deslizante(_historial_chat)
+        return respuesta_fecha
+
+    if not es_tecnico and not contexto_archivo and _es_consulta_bateria(texto_lower):
+        respuesta_bateria = leer_bateria()
+        with _historial_lock:
+            _historial_chat.append(HumanMessage(content=mensaje_usuario))
+            _historial_chat.append(AIMessage(content=respuesta_bateria))
+            _marcar_ultimo_turno(False)
+            _gestionar_ventana_deslizante(_historial_chat)
+        return respuesta_bateria
+
+    if not es_tecnico and not contexto_archivo and _es_consulta_ubicacion(texto_lower):
+        respuesta_ubicacion = leer_ubicacion()
+        with _historial_lock:
+            _historial_chat.append(HumanMessage(content=mensaje_usuario))
+            _historial_chat.append(AIMessage(content=respuesta_ubicacion))
+            _marcar_ultimo_turno(False)
+            _gestionar_ventana_deslizante(_historial_chat)
+        return respuesta_ubicacion
+
+    es_tarea = (
+            _texto_contiene_palabra(texto_lower, ["recuerdame", "recuérdame", "recuerda", "recordatorio", "anota", "tareas", "pendientes", "avísame", "avisame", "avisa"])
+            and not _texto_contiene_palabra(texto_lower, ["administrador de tareas"])
+    )
+    if not es_tecnico and not contexto_archivo and es_tarea:
+        if (_texto_contiene_palabra(texto_lower, ["leer", "dime", "cuales", "cuáles", "mostrar", "lista", "mis"])
+                and _texto_contiene_palabra(texto_lower, ["tarea", "pendiente"])):
+            mensaje_sistema_oculto = ejecutar_comando_os("leer_tareas", "", mensaje_usuario)
+        else:
+            try:
+                from dateparser.search import search_dates
+                from datetime import datetime
+
+                palabras_basura = r'\b(mi amor|amor|mi vida|vida|coraz[oó]n|cari[ñn]o|querida|recu[eé]rdame|recuerda|anota|pon|agrega|dame|hazme|crea|un recordatorio|el recordatorio|recordatorio|porfa|por favor|av[ií]same|avisa)\b'
+                texto_limpio = re.sub(palabras_basura, '', texto_lower, flags=re.IGNORECASE).strip()
+                texto_limpio = re.sub(r'^[,\s]+', '', texto_limpio)
+
+                fechas = search_dates(texto_limpio, languages=['es'], settings={'PREFER_DATES_FROM': 'future', 'RELATIVE_BASE': datetime.now()})
+
+                if fechas:
+                    fechas.sort(key=lambda x: len(x[0]), reverse=True)
+                    texto_fecha, dt = fechas[0]
+                    desc = _construir_descripcion_recordatorio(texto_limpio, texto_fecha)
+                    mensaje_sistema_oculto = ejecutar_comando_os(
+                        "agregar_tarea_timestamp",
+                        f"{dt.timestamp()}|{desc}|{texto_fecha}",
+                        mensaje_usuario,
+                    )
+                    if mensaje_sistema_oculto.startswith("DIRECT_RESPONSE:"):
+                        respuesta_directa = mensaje_sistema_oculto.replace("DIRECT_RESPONSE:", "", 1).strip()
+                        with _historial_lock:
+                            _historial_chat.append(HumanMessage(content=mensaje_usuario))
+                            _historial_chat.append(AIMessage(content=respuesta_directa))
+                            _marcar_ultimo_turno(False)
+                            _gestionar_ventana_deslizante(_historial_chat)
+                        return respuesta_directa
+                elif _texto_contiene_palabra(texto_lower, ["recordatorio", "anota", "tarea"]):
+                    mensaje_sistema_oculto = f"El usuario quiere guardar un recordatorio/tarea pero olvidó decir CUÁNDO (hora, fecha o minutos). Pregúntale de forma {tono} para cuándo lo quiere."
+            except ImportError:
+                mensaje_sistema_oculto = "SISTEMA: Dile al usuario que necesitas instalar 'pip install dateparser'."
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------
+    # 1b. Recetas: bypass del flujo normal -- el bloque de ingredientes/
+    #     pasos se arma EN CÓDIGO con datos reales, el LLM solo escribe
+    #     una frase de introducción corta. Así se elimina la alucinación.
+    # ------------------------------------------------------------------
+    if not es_tecnico and not contexto_archivo and not mensaje_sistema_oculto and _es_peticion_de_receta(texto_lower):
+        query_receta = _construir_query_receta(texto_lower)
+        print(f"[DEBUG] Petición de receta. Buscando: '{query_receta}'...")
+        receta = obtener_receta_estructurada(query_receta)
+
+        if not receta:
+            respuesta_sin_receta = "No encontré una receta confiable de eso ahora mismo. ¿Busco algo parecido?"
+            with _historial_lock:
+                _historial_chat.append(HumanMessage(content=mensaje_usuario))
+                _historial_chat.append(AIMessage(content=respuesta_sin_receta))
+                _marcar_ultimo_turno(False)
+                _gestionar_ventana_deslizante(_historial_chat)
+            return respuesta_sin_receta
+
+        bloque_ingredientes = "\n".join(f"- {i}" for i in receta["ingredientes"])
+        bloque_pasos = "\n".join(f"{idx}. {p}" for idx, p in enumerate(receta["pasos"], start=1))
+        bloque_receta = f"Ingredientes:\n{bloque_ingredientes}\n\nPreparación:\n{bloque_pasos}"
+
+        llm_intro = _obtener_llm(MODELO_CHAT, CHAT_TEMPERATURA_BASE, KEEP_ALIVE,
+                                 CHAT_PENALIZACION_BASE, max_tokens=40, num_ctx=CHAT_NUM_CTX)
+        instruccion_sistema_intro = _construir_instruccion_sistema(
+            nombre, nombre_usuario, personalidad, "", es_tecnico=False, tono=tono
+        )
+        mensajes_intro = [
+            SystemMessage(content=instruccion_sistema_intro),
+            HumanMessage(content=(
+                f"{nombre_usuario} pidió una receta de {query_receta}. Escribe SOLO UNA frase corta "
+                f"de introducción con tu tono {tono} (la receta se agrega aparte, no la escribas tú, "
+                f"no repitas ingredientes ni pasos)."
+            )),
+        ]
+        try:
+            with _generacion_lock:
+                resultado_intro = llm_intro.invoke(mensajes_intro)
+            intro = _limpiar_basura_generada((resultado_intro.content or "").strip(), nombre, nombre_usuario, tono)
+            intro = _forzar_brevedad(_quitar_frases_de_soporte(intro), maximo_oraciones=1)
+        except Exception:
+            intro = f"Aquí tienes una receta de {query_receta}:"
+
+        respuesta_receta_final = f"{intro}\n\n{bloque_receta}" if intro else bloque_receta
+
+        with _historial_lock:
+            _historial_chat.append(HumanMessage(content=mensaje_usuario))
+            _historial_chat.append(AIMessage(content=respuesta_receta_final))
+            _marcar_ultimo_turno(False)
+            _gestionar_ventana_deslizante(_historial_chat)
+        return respuesta_receta_final
+
+    if not es_tecnico and not contexto_archivo and not mensaje_sistema_oculto and _es_comando_os(mensaje_usuario):
+        accion = ""
+        params = mensaje_usuario
+        if _texto_contiene_palabra(texto_lower, ["modo avion", "modo avión"]): accion = "modo_avion"
+        elif _texto_contiene_palabra(texto_lower, ["bluetooth"]): accion = "bluetooth"
+        elif (_texto_contiene_palabra(texto_lower, ["red", "wifi", "internet", "conexión", "conexion"])
+              and not _texto_contiene_palabra(texto_lower, ["busca"])): accion = "red"
+        elif _texto_contiene_palabra(texto_lower, ["energia", "energía", "bateria", "batería"]): accion = "bateria"
+        elif _texto_contiene_palabra(texto_lower, ["activacion", "activación", "licencia"]): accion = "activacion"
+        elif _texto_contiene_palabra(texto_lower, ["actualizacion", "actualización", "update", "windows update"]): accion = "actualizacion"
+        elif _texto_contiene_palabra(texto_lower, ["pantalla", "display", "monitor"]): accion = "pantalla"
+        elif _texto_contiene_palabra(texto_lower, ["fondo", "papel tapiz", "personalizacion", "personalización"]): accion = "fondo"
+        elif _texto_contiene_palabra(texto_lower, ["aplicaciones", "desinstalar", "programas"]): accion = "aplicaciones"
+        elif _texto_contiene_palabra(texto_lower, ["administrador de tareas", "task manager"]): accion = "taskmgr"
+        elif (_texto_contiene_palabra(texto_lower, ["papelera", "basura", "vacía", "vacia"])
+              and _texto_contiene_palabra(texto_lower, ["papelera", "basura"])): accion = "papelera"
+        elif (_texto_contiene_palabra(texto_lower, ["bloquea", "bloquear", "lock"])
+              and _texto_contiene_palabra(texto_lower, ["pc", "compu", "pantalla", "equipo"])): accion = "bloquear"
+        elif _texto_contiene_palabra(texto_lower, ["captura", "screenshot", "foto de la pantalla", "foto a la pantalla"]): accion = "captura"
+        elif _texto_contiene_palabra(texto_lower, ["excel"]): accion = "excel"
+        elif _texto_contiene_palabra(texto_lower, ["volumen", "mute", "mutea", "desmutea", "silencia", "sonido"]): accion = "volumen"
+        elif _texto_contiene_palabra(texto_lower, ["busca", "buscar", "buscame", "búscame", "encuentra", "encuéntrame", "encuentrame"]):
+            if (_texto_contiene_palabra(texto_lower, ["archivo", "archivos", "foto", "fotos"])
+                    and not _texto_contiene_palabra(texto_lower, ["carpeta", "descargas"])):
+                # NUEVO: búsqueda ultrarrápida (índice en caché), separada de
+                # gestionar_archivos_ia (que reescanea disco y es para
+                # ORGANIZAR, no para encontrar). Ver system_tools.py.
+                accion = "buscar_archivo_inteligente"
+                params = mensaje_usuario
+            elif not _texto_contiene_palabra(texto_lower, ["carpeta", "descargas"]):
+                accion = "buscar_web"
+                palabras_basura_busqueda = [
+                    "en internet", "en google", "la web", "por favor", "porfa",
+                    "busca", "buscar", "buscame", "búscame", "fotos de",
+                    "imagenes de", "imágenes de",
+                    "mi amor", "amor", "mi vida", "vida", "corazón", "corazon", "cariño", "carino", "querida"
+                ]
+                if nombre:
+                    palabras_basura_busqueda.append(re.escape(nombre.lower()))
+                if nombre_usuario:
+                    palabras_basura_busqueda.append(re.escape(nombre_usuario.lower()))
+                patron_busqueda = r'\b(?:' + '|'.join(palabras_basura_busqueda) + r')\b'
+                params = re.sub(patron_busqueda, '', texto_lower, flags=re.IGNORECASE)
+                params = params.replace(',', ' ')
+                params = re.sub(r'\s{2,}', ' ', params).strip(' ,.:;-')
+
+        elif _texto_contiene_palabra(texto_lower, ["archivos", "descargas", "carpeta"]):
+            # Señal robusta: si el mensaje trae números (500MB, 5 a 100MB,
+            # "en 7 días", etc.) casi nunca es un pedido simple -- es una
+            # regla condicional que necesita razonamiento, no keywords.
+            contiene_numero = bool(re.search(r'\d', texto_lower))
+
+            palabras_criterio_complejo = [
+                "fecha", "peso", "pesa", "pesan", "pesen", "pesado", "pesados",
+                "pesada", "pesadas", "tamaño", "tamano", "rango", "rangos",
+                "segun", "según", "criterio", "primero", "luego", "despues",
+                "después", "liviano", "livianos", "antiguo", "antiguos",
+                "reciente", "recientes",
+            ]
+
+            if _texto_contiene_palabra(texto_lower, ["saca", "sacar", "regresa", "regresar", "extrae", "extraer", "junta", "juntar", "deshaz", "deshacer", "desorganiza", "desorganizar"]) and _texto_contiene_palabra(texto_lower, ["carpetas", "subcarpetas", "organizacion", "organización"]):
+                accion = "aplanar_carpeta"
+            elif _texto_contiene_palabra(texto_lower, ["borra", "elimina", "limpia"]) and _texto_contiene_palabra(texto_lower, ["fecha", "dia", "día", "mes", "año", "ano", "antiguo", "antiguos", "viejo", "viejos", "reciente", "recientes"]):
+                accion = "borrar_fechas"
+            elif _texto_contiene_palabra(texto_lower, ["renombra"]) and _texto_contiene_palabra(texto_lower, ["organiza", "ordena"]):
+                accion = "organizar_y_renombrar"
+            elif _texto_contiene_palabra(texto_lower, ["renombra"]) and not _texto_contiene_palabra(texto_lower, ["segun", "según", "contenido", "inteligente"]):
+                accion = "renombrar_archivos"
+            elif (_texto_contiene_palabra(texto_lower, ["organiza", "ordena", "acomoda"])
+                  and _texto_contiene_palabra(texto_lower, ["extension", "extensión", "tipo de archivo"])
+                  and not contiene_numero
+                  and not _texto_contiene_palabra(texto_lower, palabras_criterio_complejo)):
+                accion = "organizar_archivos"
+            else:
+                accion = "gestionar_archivos_ia"
+
+        if accion:
+            print(f"[DEBUG] Comando OS Detectado: {accion} | Params: {params}")
+            mensaje_sistema_oculto = ejecutar_comando_os(accion, params, mensaje_usuario)
+            accion_detectada = accion
+            if mensaje_sistema_oculto.startswith("DIRECT_RESPONSE:"):
+                respuesta_directa = mensaje_sistema_oculto.replace("DIRECT_RESPONSE:", "").strip()
+                with _historial_lock:
+                    _historial_chat.append(HumanMessage(content=mensaje_usuario))
+                    _historial_chat.append(AIMessage(content=respuesta_directa))
+                    _marcar_ultimo_turno(False)
+                    _gestionar_ventana_deslizante(_historial_chat)
+                return respuesta_directa
+            if accion == "buscar_web":
+                termino_busqueda = params
+                print(f"[DEBUG] El navegador se abrirá para buscar: '{termino_busqueda}' (Omitiendo búsqueda de fondo).")
+
+    contiene_cifras_sistema = bool(mensaje_sistema_oculto and re.search(r'\d', mensaje_sistema_oculto))
+
+    # Aqui es donde se elige que modelo vamos a usar para responder la petición
+    es_edicion_pura = False
+    if es_tecnico:
+        modelo_elegido = MODELO_CODIGO
+        temperatura = 0.0
+        penalizacion = CODE_PENALIZACION_BASE
+        historial = _historial_tecnico
+        es_edicion_pura = _es_peticion_edicion_pura(mensaje_usuario)
+        if es_edicion_pura:
+            resultado_verificacion = ""
+        else:
+            resultado_verificacion = verificar_codigo(contexto_archivo if contexto_archivo else mensaje_usuario)
+        print(f"[DEBUG PISTON] {resultado_verificacion!r}")
+        max_tokens_respuesta = CODE_MAX_TOKENS
+        respuesta_larga_solicitada = False
+    else:
+        modelo_elegido = MODELO_CHAT
+        temperatura = CHAT_TEMPERATURA_BASE
+        penalizacion = CHAT_PENALIZACION_BASE
+        historial = _historial_chat
+        resultado_verificacion = ""
+        respuesta_larga_solicitada = _quiere_respuesta_larga(mensaje_usuario) or bool(contexto_archivo)
+        max_tokens_respuesta = CHAT_MAX_TOKENS_LARGO if respuesta_larga_solicitada else CHAT_MAX_TOKENS_CORTO
+
+    memoria_texto = ""
+    frase_prefill = ""
+
+    if not es_tecnico and not es_modo_documento and not usar_turno_ligero:
+        extraer_y_guardar(mensaje_usuario_limpio)
+        memoria_texto = formatear_memoria_para_prompt(cargar_memoria(), nombre_usuario)
+        frase_prefill = _obtener_prefill_memoria(mensaje_usuario)
+
+    memoria_para_sistema = memoria_texto if not frase_prefill else ""
+
+    # ------------------------------------------------------------------
+    # 3. Detección de chiste / clima / pregunta factual
+    # ------------------------------------------------------------------
+    contexto_chiste = ""
+    forzar_temperatura_baja = False
+    if not es_tecnico and not contexto_archivo and not mensaje_sistema_oculto and not frase_prefill:
+
+        if _texto_contiene_palabra(texto_lower, [
+            "no me gustó el chiste", "no me gusto el chiste", "no me gusto ese chiste", "chiste horrible",
+            "chiste malo", "mal chiste", "borra el chiste", "borra ese chiste",
+            "qué mal chiste", "que mal chiste", "chiste tan malo"
+        ]):
+            try:
+                from services.chistes_manager import borrar_ultimo_chiste
+                exito = borrar_ultimo_chiste()
+            except ImportError:
+                exito = False
+
+            if exito:
+                respuesta_borrado = "¡Eliminado de mis archivos! Te prometo que no volveré a contarte esa porquería de chiste. 🗑️"
+            else:
+                respuesta_borrado = "Lo intenté borrar, pero no tengo registro de qué chiste te acabo de contar o ya lo había borrado."
+
+            with _historial_lock:
+                _historial_chat.append(HumanMessage(content=mensaje_usuario))
+                _historial_chat.append(AIMessage(content=respuesta_borrado))
+                _marcar_ultimo_turno(False)
+                _gestionar_ventana_deslizante(_historial_chat)
+            return respuesta_borrado
+
+        # NUEVO: Lógica más inteligente para saber si realmente PIDE un chiste, o solo comenta.
+        match_tema = re.search(r'\b(?:chiste|chistes|broma|bromas)\s+(?:de|sobre|acerca de)\s+([a-záéíóúñ\s]+)', texto_lower, re.IGNORECASE)
+
+        quiere_chiste = False
+
+        # 1. Petición explícita con verbo
+        if _texto_contiene_palabra(texto_lower, [
+            "cuenta un chiste", "cuéntame un chiste", "cuentame un chiste",
+            "dime un chiste", "otro chiste", "cuenta otro", "cuéntame otro", "cuentame otro",
+            "dime otro", "hazme reir", "hazme reír", "sabes un chiste",
+            "sabes chistes", "quiero un chiste", "chascarrillo", "cuéntame una broma",
+            "cuentame una broma"
+        ]):
+            quiere_chiste = True
+
+        # 2. Pide un tema específico (ej. "un chiste de pepito")
+        elif match_tema and _texto_contiene_palabra(texto_lower, ["cuenta", "cuéntame", "cuentame", "dime", "quiero", "sabes", "un", "otro"]):
+            quiere_chiste = True
+
+        # 3. Solo escribió la palabra exacta sin más contexto
+        elif texto_lower.strip(" .!,¿?¡") in ["chiste", "un chiste", "broma", "una broma", "otro", "otro chiste"]:
+            quiere_chiste = True
+
+        if quiere_chiste:
+            tema_detectado = match_tema.group(1).strip() if match_tema else ""
+            for palabra_basura in ["por favor", "porfa", "ya", "ahora", "para mi"]:
+                tema_detectado = tema_detectado.replace(palabra_basura, "").strip()
+
+            print(f"[DEBUG] Petición de chiste detectada. Tema: '{tema_detectado}'. Buscando...")
+
+            chiste_encontrado = obtener_chiste(tema=tema_detectado)
+
+            if chiste_encontrado:
+                contexto_chiste = chiste_encontrado
+                forzar_temperatura_baja = True
+            else:
+                with _historial_lock:
+                    _historial_chat.append(HumanMessage(content=mensaje_usuario))
+                    _historial_chat.append(AIMessage(content="No tengo chistes a mano ahora mismo. ¡Cuéntame uno tú!"))
+                    _marcar_ultimo_turno(False)
+                    _gestionar_ventana_deslizante(_historial_chat)
+                return "No tengo chistes a mano ahora mismo. ¡Cuéntame uno tú!"
+            es_consulta_clima = False
+            es_pregunta_de_mundo_real = False
+        else:
+            es_consulta_clima = _es_consulta_clima(texto_lower)
+            es_pregunta_de_mundo_real = (
+                    not es_consulta_clima
+                    and _es_pregunta_factual(mensaje_usuario)
+            )
+    else:
+        es_consulta_clima = False
+        es_pregunta_de_mundo_real = False
+
+    # ------------------------------------------------------------------
+    # 4. Obtener contexto factual (clima / web)
+    # ------------------------------------------------------------------
+    if es_consulta_clima:
+        print("[DEBUG] Consulta de clima detectada. Consultando Open-Meteo...")
+        contexto_factual = obtener_clima_actual()
+        print(f"[CLIMA] Texto extraído: {contexto_factual}")
+    elif es_pregunta_de_mundo_real:
+        print("[DEBUG] Pregunta factual detectada. Ejecutando búsqueda...")
+        consulta_busqueda = _quitar_saludo_vocativo(mensaje_usuario_limpio, nombre)
+        contexto_factual = obtener_contexto_factual(consulta_busqueda)
+        print(f"[BÚSQUEDA WEB] Texto extraído: {contexto_factual}")
+    else:
+        contexto_factual = ""
+
+    # ------------------------------------------------------------------
+    # 5. Ajuste de temperatura y tokens
+    # ------------------------------------------------------------------
+    temperatura_final = temperatura
+    if contexto_factual:
+        if es_consulta_clima:
+            temperatura_final = 0.25
+        else:
+            temperatura_final = 0.15
+    elif contiene_cifras_sistema:
+        temperatura_final = 0.2
+
+    if forzar_temperatura_baja:
+        temperatura_final = 0.1
+
+        max_tokens_respuesta = min(max_tokens_respuesta or 200, 200)
+
+    if es_tecnico:
+        num_ctx_final, max_tokens_respuesta = _calcular_num_ctx_y_max_tokens_tecnico(mensaje_usuario, contexto_archivo)
+    else:
+        num_ctx_final = CHAT_NUM_CTX
+    llm = _obtener_llm(modelo_elegido, temperatura_final, KEEP_ALIVE, penalizacion, max_tokens_respuesta, num_ctx_final, respuesta_larga_solicitada)
+
+    if es_modo_documento:
+        instruccion_sistema = _construir_instruccion_documento(nombre, nombre_usuario, tono)
+    else:
+        instruccion_sistema = _construir_instruccion_sistema(
+            nombre, nombre_usuario, personalidad, "", es_tecnico, resultado_verificacion, tono,
+            es_edicion_pura=es_edicion_pura,
+        )
+
+    with _historial_lock:
+        historial_previo = list(historial)
+
+    if es_tecnico or es_modo_documento or usar_turno_ligero:
+        historial_previo = []
+
+    mensajes = [SystemMessage(content=instruccion_sistema)]
+
+    if not es_tecnico and not es_modo_documento and not usar_turno_ligero and memoria_para_sistema:
+        mensajes.append(HumanMessage(content=f"[ARCHIVO DE MEMORIA DE {nombre_usuario.upper()}]\n{memoria_para_sistema}"))
+        mensajes.append(AIMessage(content="He leído y memorizado tus datos. Los tendré en cuenta en nuestra charla."))
+
+    mensajes.extend(historial_previo)
+
+    texto_inyeccion = ""
+    bloque_archivo = ""
+
+    if contexto_archivo:
+        if es_tecnico:
+            bloque_archivo = (
+                f"--- ARCHIVO ADJUNTO POR {nombre_usuario} (analiza este contenido) ---\n"
+                f"{contexto_archivo}\n"
+                f"-------------------------------------------------------------------\n\n"
+            )
+        else:
+            bloque_archivo = (
+                f"[ARCHIVO ADJUNTO POR {nombre_usuario} — CONTENIDO EFÍMERO SOLO PARA ESTE TURNO]\n"
+                f"{contexto_archivo}\n"
+                f"Responde sobre este documento: si {nombre_usuario} no dio una instrucción puntual, dale un "
+                f"resumen breve y útil; si preguntó algo específico, respóndele basándote en este contenido. "
+                f"No inventes datos que no estén en el texto.\n\n"
+            )
+
+    # Inyección de acciones del sistema (comandos OS, etc.)
+    if mensaje_sistema_oculto and not es_tecnico:
+        if accion_detectada == "buscar_web" and termino_busqueda:
+            texto_inyeccion += (
+                f"[AVISO DEL SISTEMA]: Has abierto correctamente el navegador de {nombre_usuario} para buscar '{termino_busqueda}'.\n"
+                f"Reacciona en UNA sola frase corta confirmando que ya le abriste la búsqueda. "
+                f"PROHIBIDO explicar información o inventar datos, SOLO confirma la acción.\n\n"
+            )
+        else:
+            if contiene_cifras_sistema:
+                texto_inyeccion += (
+                    f"[AVISO DEL SISTEMA]: {mensaje_sistema_oculto}\n"
+                    f"El dato exacto ya se le mostrará a {nombre_usuario} por separado, así que no digas numeros y no digas nada sobre maximo o minimo. "
+                    f"Solo aporta un comentario breve de forma {tono} sobre la acción.\n\n"
+                )
+            else:
+                texto_inyeccion += (
+                    f"[AVISO DEL SISTEMA]: {mensaje_sistema_oculto}\n"
+                    f"Reacciona en UNA frase corta y natural, como si ya lo hubieras hecho de verdad. "
+                    f"Prohibido usar palabras corporativas como 'confirmación' o 'aviso'.\n\n"
+                )
+
+    # Inyección de clima / pregunta factual
+    if es_consulta_clima or es_pregunta_de_mundo_real:
+        if contexto_factual:
+            etiqueta_fuente = (
+                "DATO METEOROLÓGICO VERIFICADO (Open-Meteo, NO lo reinterpretes)"
+                if es_consulta_clima else
+                "DATO REAL VERIFICADO DE INTERNET (NO lo reinterpretes)"
+            )
+            texto_inyeccion += (
+                f"[{etiqueta_fuente}]: \"{contexto_factual}\"\n"
+                f"Responde a {nombre_usuario} en 1 oración basándote ÚNICAMENTE en ese texto. No cambies cifras.\n\n"
+            )
+        else:
+            motivo_ausencia = "de clima confiables" if es_consulta_clima else "de internet confiables"
+            texto_inyeccion += (
+                f"[AVISO]: No hay datos {motivo_ausencia} sobre esto. Dile a {nombre_usuario}, con tu tono de siempre, "
+                f"que no tienes ese dato confirmado ahora mismo.\n\n"
+            )
+
+    # Inyección de chiste (igual que un dato verificado)
+    if contexto_chiste:
+        texto_inyeccion += (
+            f"[DATO VERIFICADO - CHISTE]: \"{contexto_chiste}\"\n"
+            f"Tu ÚNICA tarea es decir este chiste a {nombre_usuario} sin cambiar "
+            f"NI UNA sola palabra. No añadas introducciones, comentarios, muletillas "
+            f"ni despedidas. Solo repite el texto del chiste tal cual está entre comillas. "
+            f"Tono: {tono}, pero el texto se respeta al 100%.\n\n"
+        )
+
+    # Inyección técnica (Piston)
+    if es_tecnico and resultado_verificacion:
+        texto_inyeccion += (
+            f"--- RECORDATORIO OBLIGATORIO: SALIDA EXACTA DE PISTON PARA ESTE CÓDIGO ---\n"
+            f"{resultado_verificacion}\n"
+            f"El error real es EXACTAMENTE el de arriba. No propongas otro distinto.\n\n"
+        )
+
+    # Prefill de memoria
+    if frase_prefill:
+        texto_inyeccion += (
+            f"[INSTRUCCIÓN]: El dato que debes comentar es: '{frase_prefill}'\n"
+            f"Reacciona a este dato de forma {tono}. TÚ ERES SOFTWARE, NUNCA digas 'yo también' ni te apropies del dato.\n\n"
+        )
+
+    # Construcción final del mensaje humano
+    if es_tecnico:
+        cuerpo_para_llm = bloque_archivo + texto_inyeccion
+        contenido_mensaje_final = f"{cuerpo_para_llm}Mensaje del usuario: {mensaje_usuario}" if cuerpo_para_llm else mensaje_usuario
+        print(f"[DEBUG] (Qwen) Generando con contexto final...\n")
+        mensajes.append(HumanMessage(content=contenido_mensaje_final))
+    else:
+        cuerpo_para_llm = bloque_archivo + texto_inyeccion
+        if cuerpo_para_llm:
+            contenido_mensaje_final = f"{cuerpo_para_llm}Mensaje del usuario: {mensaje_usuario}"
+            print(f"[CACHE-KV][Gemma] Inyección de {len(cuerpo_para_llm)} chars fusionada DENTRO del turno humano "
+                  f"(antes esto rompía el caché en todos los turnos siguientes; ahora se guarda igual en el "
+                  f"historial, EXCEPTO el archivo adjunto, que se excluye del historial a propósito).")
+        else:
+            contenido_mensaje_final = mensaje_usuario
+            print("[CACHE-KV][Gemma] Sin inyección este turno — prefijo 100% estable respecto al turno anterior.")
+
+        contenido_mensaje_final_historial = f"{texto_inyeccion}Mensaje del usuario: {mensaje_usuario}" if texto_inyeccion else mensaje_usuario
+        print(f"[CACHE-KV][Gemma] Prefijo reutilizable: system + memoria base + {len(historial_previo)} mensajes de historial "
+              f"(deberían coincidir con lo que Ollama ya procesó y así evitar reprocesar todo).")
+        mensajes.append(HumanMessage(content=contenido_mensaje_final))
+
+    # ------------------------------------------------------------------
+    # 7. Generación de respuesta y post-procesado
+    # ------------------------------------------------------------------
+    respuestas_previas_ia = []
+    if not es_tecnico and historial_previo:
+        for turno in historial_previo:
+            if isinstance(turno, AIMessage) and (turno.content or "").strip():
+                respuestas_previas_ia.append(turno.content.strip())
+        respuestas_previas_ia = respuestas_previas_ia[-4:]
+
+    with _generacion_lock:
+        try:
+            t0 = time.perf_counter()
+            tokens_aprox = sum(len(m.content) for m in mensajes) // 4
+            resultado = llm.invoke(mensajes)
+            print(f"[TIEMPO] Primera generación: {time.perf_counter() - t0:.1f}s (prompt ≈ {tokens_aprox} tokens)")
+        except Exception as e:
+            print(f"[ERROR LLM] Falló la generación: {type(e).__name__}: {e}")
+            respuesta = f"[Aviso del Verificador: El modelo no respondió a tiempo. Detalle: {str(e)}]" if es_tecnico else "Perdón... se me trabaron los pensamientos por un momento y no pude responder a tiempo. ¿Me lo repites?"
+            with _historial_lock:
+                historial.append(HumanMessage(content=mensaje_usuario))
+                historial.append(AIMessage(content=respuesta))
+            return respuesta
+
+    respuesta = (resultado.content or "").strip()
+
+    if not es_tecnico:
+        # PASAMOS EL PARÁMETRO es_chiste PARA QUE NO CORTE EL TEXTO
+        respuesta = _limpiar_respuesta_chat(respuesta, nombre, nombre_usuario, tono, mensaje_usuario, es_chiste=bool(contexto_chiste))
+        sexo_ia = config.get("sexo_ia", "Femenino")
+        sexo_usuario = config.get("sexo_usuario", "Masculino")
+        respuesta = corregir_genero(respuesta, sexo_ia, sexo_usuario, nombre_usuario, nombre, tono, mensaje_usuario)
+
+    if frase_prefill:
+        if not respuesta.lower().startswith(frase_prefill.lower().strip()[:10]):
+            respuesta = f"{frase_prefill} {respuesta}".strip()
+
+    if not es_tecnico and respuestas_previas_ia:
+        intentos_antirepeticion = 0
+        while (intentos_antirepeticion < 1
+               and any(_respuestas_son_similares(respuesta, previa) for previa in respuestas_previas_ia)):
+            intentos_antirepeticion += 1
+            mensajes[-1].content += "\n\n[SISTEMA]: REGLA ESTRICTA. Tu respuesta anterior fue repetitiva. Genera una respuesta NUEVA y de MÁXIMO 10 palabras. PROHIBIDO disculparse o explicar."
+            try:
+                with _generacion_lock:
+                    t_reintento = time.perf_counter()
+                    resultado_reintento = llm.invoke(mensajes)
+                    print(f"[TIEMPO] Reintento anti-repetición #{intentos_antirepeticion}: {time.perf_counter() - t_reintento:.1f}s")
+                # TAMBIÉN PASAMOS EL PARÁMETRO es_chiste AQUÍ POR SI ACASO REINTENTA
+                candidato = _limpiar_respuesta_chat((resultado_reintento.content or "").strip(), nombre, nombre_usuario, tono, mensaje_usuario, es_chiste=bool(contexto_chiste))
+                if candidato:
+                    respuesta = candidato
+                    if frase_prefill and not respuesta.lower().startswith(frase_prefill.lower().strip()[:10]):
+                        respuesta = f"{frase_prefill} {respuesta}".strip()
+                else:
+                    break
+            except Exception:
+                break
+
+        if any(_respuestas_son_similares(respuesta, previa) for previa in respuestas_previas_ia):
+            primera_oracion = re.split(r'(?<=[.!?])\s+', respuesta.strip())
+            if primera_oracion and primera_oracion[0]:
+                respuesta = primera_oracion[0]
+                if frase_prefill and not respuesta.lower().startswith(frase_prefill.lower().strip()[:10]):
+                    respuesta = f"{frase_prefill} {respuesta}".strip()
+
+    respuesta_para_memoria = respuesta
+    respuesta_para_pantalla = respuesta
+
+    _INDICADORES_SIN_EXITO = ("error", "olvidó decir", "no quedó claro", "falló", "instal", "no pudiste", "aquí están las tareas")
+
+    if mensaje_sistema_oculto and not es_tecnico and respuesta and not contexto_chiste:
+        fue_accion_exitosa = not any(ind in mensaje_sistema_oculto.lower() for ind in _INDICADORES_SIN_EXITO)
+        if fue_accion_exitosa:
+            msg_exito = config.get("mensaje_exito", "¡Listo, tarea completada!")
+            if contiene_cifras_sistema:
+                respuesta_para_pantalla = f"{msg_exito} {mensaje_sistema_oculto} {respuesta}".strip()
+            else:
+                respuesta_para_pantalla = f"{msg_exito} {respuesta}".strip()
+            respuesta_para_memoria = respuesta
+
+    if not respuesta_para_pantalla:
+        respuesta_para_pantalla = "Perdón, se me fueron las palabras un segundo... ¿me lo repites?"
+        respuesta_para_memoria = respuesta_para_pantalla
+
+    with _turno_ligero_lock:
+        if es_modo_documento:
+            _turno_ligero_pendiente = True
+        elif not es_tecnico:
+            _turno_ligero_pendiente = False
+
+    with _historial_lock:
+        if es_modo_documento:
+            print("[CACHE-KV][Gemma] Turno de documento NO se guarda en el historial (efímero).")
+        else:
+            contenido_historial_humano = mensaje_usuario if es_tecnico else contenido_mensaje_final_historial
+            print(f"[CACHE-KV] Guardando en historial ({'Gemma' if not es_tecnico else 'Qwen'}): "
+                  f"{len(contenido_historial_humano)} chars en el turno humano.")
+            historial.append(HumanMessage(content=contenido_historial_humano))
+            historial.append(AIMessage(content=respuesta_para_memoria))
+            _marcar_ultimo_turno(es_tecnico)
+            if not es_tecnico:
+                _gestionar_ventana_deslizante(_historial_chat)
+
+    return respuesta_para_pantalla
