@@ -115,7 +115,8 @@ _PALABRAS_OS = (
     "aplicaciones", "desinstalar", "papelera", "basura", "bloquea", "bloquear",
     "captura", "screenshot", "administrador de tareas", "task manager", "hora",
     "fecha", "día", "hoy", "mutea", "desmutea", "silencia", "sonido",
-    "foto", "fotos", "encuentra", "encuéntrame", "encuentrame"  # <-- NUEVO
+    "foto", "fotos", "encuentra", "encuéntrame", "encuentrame", "saca", "sacar", "aplana",
+    "aplanar", "desorganiza", "desorganizar"
 )
 
 _PATRON_HORA = re.compile(
@@ -1212,8 +1213,36 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                 "después", "liviano", "livianos", "antiguo", "antiguos",
                 "reciente", "recientes",
             ]
+            palabras_criterio_complejo = [
+                "fecha", "peso", "pesa", "pesan", "pesen", "pesado", "pesados",
+                "pesada", "pesadas", "tamaño", "tamano", "rango", "rangos",
+                "segun", "según", "criterio", "primero", "luego", "despues",
+                "después", "liviano", "livianos", "antiguo", "antiguos",
+                "reciente", "recientes",
+            ]
 
-            if _texto_contiene_palabra(texto_lower, ["saca", "sacar", "regresa", "regresar", "extrae", "extraer", "junta", "juntar", "deshaz", "deshacer", "desorganiza", "desorganizar"]) and _texto_contiene_palabra(texto_lower, ["carpetas", "subcarpetas", "organizacion", "organización"]):
+            palabras_aplanar = [
+                "saca", "sacar", "saca fuera", "sacar fuera",
+                "regresa", "regresar", "extrae", "extraer",
+                "junta", "juntar", "deshaz", "deshacer",
+                "desorganiza", "desorganizar",
+                "aplana", "aplanar",
+                "saca todos", "sacar todos"
+            ]
+
+            objetivos_aplanar = [
+                "carpeta", "carpetas",
+                "subcarpeta", "subcarpetas",
+                "organizacion", "organización",
+                "subdirectorios", "directorios",
+                "adentro", "dentro"
+            ]
+
+
+            if (_texto_contiene_palabra(texto_lower, palabras_aplanar)
+                    and _texto_contiene_palabra(texto_lower, objetivos_aplanar)
+                    and _texto_contiene_palabra(texto_lower, ["archivos", "archivo", "todo", "todos"])
+                    and not _texto_contiene_palabra(texto_lower, ["borra", "elimina", "papelera"])):
                 accion = "aplanar_carpeta"
             elif _texto_contiene_palabra(texto_lower, ["borra", "elimina", "limpia"]) and _texto_contiene_palabra(texto_lower, ["fecha", "dia", "día", "mes", "año", "ano", "antiguo", "antiguos", "viejo", "viejos", "reciente", "recientes"]):
                 accion = "borrar_fechas"
@@ -1224,7 +1253,9 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
             elif (_texto_contiene_palabra(texto_lower, ["organiza", "ordena", "acomoda"])
                   and _texto_contiene_palabra(texto_lower, ["extension", "extensión", "tipo de archivo"])
                   and not contiene_numero
-                  and not _texto_contiene_palabra(texto_lower, palabras_criterio_complejo)):
+                  and not _texto_contiene_palabra(texto_lower, palabras_criterio_complejo)
+                  and not re.search(r'\b(?:si|mueve|mover|manda|pasa|guarda|coloca|ubica)\b.*\bcarpeta\b', texto_lower)
+                  and not re.search(r'\bcarpeta\s+[a-z0-9áéíóúñ_\-]', texto_lower)):
                 accion = "organizar_archivos"
             else:
                 accion = "gestionar_archivos_ia"
@@ -1637,3 +1668,545 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                 _gestionar_ventana_deslizante(_historial_chat)
 
     return respuesta_para_pantalla
+
+
+# ======================================================================
+# INVESTIGACIÓN PROFUNDA CON QWEN CODER
+# ======================================================================
+# - Sin contexto previo.
+# - Sin historial.
+# - Respuesta JSON estructurada.
+# - Optimizado para CPU.
+# ======================================================================
+
+INVESTIGACION_MAX_TOKENS = 1000
+INVESTIGACION_NUM_CTX = 4096
+INVESTIGACION_TEMPERATURA = 0.2
+INVESTIGACION_KEEP_ALIVE = "2m"
+
+
+def _extraer_json_investigacion(raw: str) -> dict:
+    """
+    Intenta extraer JSON de la respuesta de Qwen.
+    Tolera markdown accidental y texto alrededor.
+    """
+    import json as _json
+
+    raw = (raw or "").strip()
+    if not raw:
+        return {}
+
+    raw = re.sub(
+        r'^```(?:json)?|```$',
+        '',
+        raw,
+        flags=re.MULTILINE
+    ).strip()
+
+    try:
+        data = _json.loads(raw)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+
+    match = re.search(r'\{.*\}', raw, re.DOTALL)
+    if match:
+        try:
+            data = _json.loads(match.group(0))
+            if isinstance(data, dict):
+                return data
+        except Exception as e:
+            print(f"[INVESTIGACION] No se pudo parsear JSON: {type(e).__name__}: {e}")
+
+    return {}
+
+def generar_investigacion_profunda(consulta: str) -> dict:
+    """
+    Función principal para el botón de investigación.
+
+    Flujo mejorado:
+    1. Obtiene fuentes reales desde web_search.obtener_investigacion_profunda
+    2. Detecta automáticamente el tipo de tema (matemáticas, historia, etc.)
+    3. Construye un prompt especializado según el tipo
+    4. Llama a Ollama sin historial
+    5. Devuelve JSON saneado + fuentes
+    """
+    from services.web_search import obtener_investigacion_profunda
+    import json as _json
+
+    consulta = (consulta or "").strip()
+
+    if not consulta:
+        return {
+            "ok": False,
+            "mensaje": "No hay consulta para investigar."
+        }
+
+    print(f"[INVESTIGACION] Solicitando fuentes para: {consulta}")
+
+    try:
+        resultado_busqueda = obtener_investigacion_profunda(
+            consulta,
+            max_fuentes=4
+        )
+    except Exception as e:
+        print(f"[INVESTIGACION] Error obteniendo fuentes: {type(e).__name__}: {e}")
+        return {
+            "ok": False,
+            "mensaje": f"Error obteniendo fuentes: {str(e)}"
+        }
+
+    if not resultado_busqueda.get("ok"):
+        return {
+            "ok": False,
+            "mensaje": resultado_busqueda.get(
+                "error",
+                "No pude obtener fuentes para investigar."
+            )
+        }
+
+    fuentes = resultado_busqueda.get("fuentes", [])
+    contexto = resultado_busqueda.get("contexto", "")
+
+    if not fuentes or not contexto:
+        return {
+            "ok": False,
+            "mensaje": "Encontré la consulta, pero no pude construir contexto suficiente."
+        }
+
+    # ======================================================================
+    # DETECCIÓN AUTOMÁTICA DE TIPO DE TEMA
+    # ======================================================================
+    tipo_tema = _detectar_tipo_tema(consulta)
+    print(f"[INVESTIGACION] Tipo de tema detectado: {tipo_tema}")
+
+    # ======================================================================
+    # CONSTRUCCIÓN DE PROMPT ESPECIALIZADO
+    # ======================================================================
+    prompt_investigacion = _construir_prompt_especializado(
+        consulta,
+        contexto,
+        tipo_tema
+    )
+
+    payload = {
+        "model": MODELO_CODIGO,
+        "prompt": prompt_investigacion,
+        "stream": False,
+        "format": "json",
+        "keep_alive": INVESTIGACION_KEEP_ALIVE,
+        "options": {
+            "temperature": INVESTIGACION_TEMPERATURA,
+            "num_predict": INVESTIGACION_MAX_TOKENS,
+            "num_ctx": INVESTIGACION_NUM_CTX,
+            "repeat_penalty": 1.15,
+        }
+    }
+
+    try:
+        print(f"[INVESTIGACION] Enviando prompt a Qwen Coder ({len(contexto)} chars de contexto).")
+        t0 = time.perf_counter()
+
+        with _generacion_lock:
+            res = requests.post(
+                "http://localhost:11434/api/generate",
+                json=payload,
+                timeout=900
+            )
+
+        print(
+            f"[INVESTIGACION] Respuesta de Qwen en "
+            f"{time.perf_counter() - t0:.1f}s (status {res.status_code})"
+        )
+
+        if res.status_code != 200:
+            return {
+                "ok": False,
+                "mensaje": f"Ollama respondió con código {res.status_code}."
+            }
+
+        raw = res.json().get("response", "").strip()
+
+        if not raw:
+            return {
+                "ok": False,
+                "mensaje": "Qwen devolvió una respuesta vacía."
+            }
+
+        datos_crudos = _extraer_json_investigacion(raw)
+        datos = _sanear_datos_investigacion(datos_crudos)
+
+        if not datos["resumen"] and not datos["analisis"]:
+            datos["resumen"] = raw[:800]
+            datos["analisis"] = "La respuesta no pudo estructurarse completamente."
+
+        respuesta_voz = " ".join(
+            filter(
+                None,
+                [
+                    datos.get("resumen", ""),
+                    datos.get("conclusion", "")
+                ]
+            )
+        ).strip()
+
+        if len(respuesta_voz) > 600:
+            respuesta_voz = respuesta_voz[:600] + "..."
+
+        print("[INVESTIGACION] Investigación generada correctamente.")
+
+        return {
+            "ok": True,
+            "consulta": consulta,
+            "datos": datos,
+            "fuentes": fuentes,
+            "respuesta_voz": respuesta_voz,
+        }
+
+    except requests.exceptions.Timeout:
+        print("[INVESTIGACION] Timeout esperando a Qwen.")
+        return {
+            "ok": False,
+            "mensaje": "Qwen tardó demasiado en responder. Intenta con una consulta más corta."
+        }
+
+    except requests.exceptions.RequestException as e:
+        print(f"[INVESTIGACION] Error de red/Ollama: {type(e).__name__}: {e}")
+        return {
+            "ok": False,
+            "mensaje": f"No pude conectar con Ollama: {str(e)}"
+        }
+
+    except Exception as e:
+        print(f"[INVESTIGACION] Error general: {type(e).__name__}: {e}")
+        return {
+            "ok": False,
+            "mensaje": f"Error general en investigación: {str(e)}"
+        }
+
+
+def _detectar_tipo_tema(consulta: str) -> str:
+    """
+    Detecta automáticamente el tipo de tema para adaptar el prompt.
+    """
+    texto = consulta.lower()
+
+    palabras_matematicas = [
+        "método", "metodo", "algoritmo", "fórmula", "formula", "ecuación", "ecuacion",
+        "matriz", "matrices", "vector", "cálculo", "calculo", "derivada", "integral",
+        "gauss", "jordan", "determinante", "sistema lineal", "álgebra", "algebra",
+        "trigonometría", "trigonometria", "geometría", "geometria", "estadística",
+        "estadistica", "probabilidad", "función", "funcion", "límite", "limite"
+    ]
+
+    palabras_programacion = [
+        "código", "codigo", "programación", "programacion", "algoritmo", "función",
+        "funcion", "clase", "objeto", "variable", "bucle", "loop", "array", "lista",
+        "python", "java", "javascript", "c++", "html", "css", "sql", "base de datos",
+        "api", "framework", "librería", "libreria"
+    ]
+
+    palabras_historia = [
+        "historia", "guerra", "revolución", "revolucion", "siglo", "época", "epoca",
+        "imperio", "rey", "reina", "presidente", "batalla", "tratado", "civilización",
+        "civilizacion", "antiguo", "medieval", "moderno", "contemporáneo", "contemporaneo"
+    ]
+
+    palabras_ciencia = [
+        "física", "fisica", "química", "quimica", "biología", "biologia", "átomo",
+        "atomo", "molécula", "molecula", "célula", "celula", "gen", "adn", "evolución",
+        "evolucion", "teoría", "teoria", "ley científica", "ley cientifica", "experimento"
+    ]
+
+    palabras_tecnologia = [
+        "tecnología", "tecnologia", "dispositivo", "software", "hardware", "internet",
+        "red", "servidor", "base de datos", "inteligencia artificial", "machine learning",
+        "blockchain", "criptomoneda", "app", "aplicación", "aplicacion"
+    ]
+
+    if any(p in texto for p in palabras_matematicas):
+        return "matematicas"
+    elif any(p in texto for p in palabras_programacion):
+        return "programacion"
+    elif any(p in texto for p in palabras_historia):
+        return "historia"
+    elif any(p in texto for p in palabras_ciencia):
+        return "ciencia"
+    elif any(p in texto for p in palabras_tecnologia):
+        return "tecnologia"
+    else:
+        return "general"
+
+
+def _construir_prompt_especializado(consulta: str, contexto: str, tipo_tema: str) -> str:
+    """
+    Construye un prompt especializado según el tipo de tema detectado.
+    """
+
+    base_prompt = (
+        "Eres un investigador profesional, analista de información y redactor técnico.\n"
+        "No tienes memoria de conversaciones anteriores.\n"
+        "Tu tarea es responder ÚNICAMENTE con un objeto JSON válido, sin markdown, sin comentarios y sin texto extra.\n\n"
+        "REGLAS ESTRICTAS GENERALES:\n"
+        "1. Usa SOLO las fuentes proporcionadas.\n"
+        "2. PROHIBIDO inventar datos, fechas, cifras, nombres o URLs.\n"
+        "3. Si las fuentes se contradicen, indícalo en 'analisis' y elige la fuente más confiable.\n"
+        "4. Escribe en español, claro, profesional y sin emojis.\n"
+        "5. No repitas textualmente grandes bloques; sintetiza.\n"
+        "6. Si la información es insuficiente, dilo claramente en 'conclusion'.\n\n"
+    )
+
+    if tipo_tema == "matematicas":
+        instrucciones_especificas = (
+            "INSTRUCCIONES ESPECÍFICAS PARA MATEMÁTICAS:\n"
+            "1. OBLIGATORIO incluir la definición formal o fórmula principal en 'notacion_matematica'.\n"
+            "2. OBLIGATORIO incluir UN ejemplo numérico completo paso a paso en 'ejemplo_practico'.\n"
+            "3. Representa matrices usando notación ASCII clara con corchetes y alineación:\n"
+            "   [a b | c]\n"
+            "   [d e | f]\n"
+            "4. Muestra las transformaciones de fila paso a paso (F2 → F2 - 2F1, etc.).\n"
+            "5. Diferencia claramente entre conceptos relacionados (ej: Gauss vs Gauss-Jordan).\n"
+            "6. Incluye aplicaciones prácticas reales en 'aplicaciones'.\n"
+            "7. Usa notación matemática estándar: ∑, ∫, √, →, ↔, ≠, ≤, ≥, ∈, ∉, ⊂, ⊃.\n\n"
+        )
+
+        estructura_json = (
+            "Estructura JSON exacta:\n"
+            "{\n"
+            '  "titulo": "...",\n'
+            '  "resumen": "...",\n'
+            '  "notacion_matematica": "Fórmula o definición formal en texto plano",\n'
+            '  "ejemplo_practico": "Ejemplo numérico completo paso a paso con matrices/equaciones",\n'
+            '  "puntos_clave": ["...", "...", "..."],\n'
+            '  "analisis": "...",\n'
+            '  "aplicaciones": ["...", "..."],\n'
+            '  "conclusion": "...",\n'
+            '  "nivel_confianza": "alta|media|baja"\n'
+            "}\n\n"
+        )
+
+    elif tipo_tema == "programacion":
+        instrucciones_especificas = (
+            "INSTRUCCIONES ESPECÍFICAS PARA PROGRAMACIÓN:\n"
+            "1. OBLIGATORIO incluir un ejemplo de código funcional en 'ejemplo_codigo'.\n"
+            "2. Explica la sintaxis y estructura paso a paso.\n"
+            "3. Incluye complejidad temporal/espacial si aplica.\n"
+            "4. Menciona casos de uso reales y mejores prácticas.\n"
+            "5. Diferencia entre lenguajes si es relevante.\n\n"
+        )
+
+        estructura_json = (
+            "Estructura JSON exacta:\n"
+            "{\n"
+            '  "titulo": "...",\n'
+            '  "resumen": "...",\n'
+            '  "ejemplo_codigo": "Código de ejemplo con comentarios explicativos",\n'
+            '  "puntos_clave": ["...", "...", "..."],\n'
+            '  "analisis": "...",\n'
+            '  "mejores_practicas": ["...", "..."],\n'
+            '  "conclusion": "...",\n'
+            '  "nivel_confianza": "alta|media|baja"\n'
+            "}\n\n"
+        )
+
+    elif tipo_tema == "historia":
+        instrucciones_especificas = (
+            "INSTRUCCIONES ESPECÍFICAS PARA HISTORIA:\n"
+            "1. Incluye fechas exactas y línea temporal en 'linea_temporal'.\n"
+            "2. Menciona personajes clave con sus roles específicos.\n"
+            "3. Explica causas y consecuencias de forma clara.\n"
+            "4. Contextualiza el evento en su época.\n"
+            "5. Incluye diferentes perspectivas historiográficas si las fuentes las mencionan.\n\n"
+        )
+
+        estructura_json = (
+            "Estructura JSON exacta:\n"
+            "{\n"
+            '  "titulo": "...",\n'
+            '  "resumen": "...",\n'
+            '  "linea_temporal": [{"fecha": "...", "evento": "..."}, ...],\n'
+            '  "personajes_clave": [{"nombre": "...", "rol": "..."}, ...],\n'
+            '  "puntos_clave": ["...", "...", "..."],\n'
+            '  "causas_consecuencias": {"causas": ["..."], "consecuencias": ["..."]},\n'
+            '  "analisis": "...",\n'
+            '  "conclusion": "...",\n'
+            '  "nivel_confianza": "alta|media|baja"\n'
+            "}\n\n"
+        )
+
+    elif tipo_tema == "ciencia":
+        instrucciones_especificas = (
+            "INSTRUCCIONES ESPECÍFICAS PARA CIENCIA:\n"
+            "1. Incluye la fórmula o ley científica en 'formula_cientifica' si aplica.\n"
+            "2. Explica el método experimental o evidencia empírica.\n"
+            "3. Menciona unidades de medida y constantes relevantes.\n"
+            "4. Incluye aplicaciones tecnológicas o médicas.\n"
+            "5. Diferencia entre teoría, hipótesis y ley.\n\n"
+        )
+
+        estructura_json = (
+            "Estructura JSON exacta:\n"
+            "{\n"
+            '  "titulo": "...",\n'
+            '  "resumen": "...",\n'
+            '  "formula_cientifica": "Fórmula o ley en notación científica",\n'
+            '  "metodo_experimental": "Descripción del experimento o evidencia",\n'
+            '  "puntos_clave": ["...", "...", "..."],\n'
+            '  "aplicaciones": ["...", "..."],\n'
+            '  "analisis": "...",\n'
+            '  "conclusion": "...",\n'
+            '  "nivel_confianza": "alta|media|baja"\n'
+            "}\n\n"
+        )
+
+    elif tipo_tema == "tecnologia":
+        instrucciones_especificas = (
+            "INSTRUCCIONES ESPECÍFICAS PARA TECNOLOGÍA:\n"
+            "1. Incluye especificaciones técnicas en 'especificaciones'.\n"
+            "2. Explica el funcionamiento interno de forma accesible.\n"
+            "3. Compara con tecnologías similares o alternativas.\n"
+            "4. Menciona ventajas y desventajas objetivas.\n"
+            "5. Incluye casos de uso reales y empresas que lo usan.\n\n"
+        )
+
+        estructura_json = (
+            "Estructura JSON exacta:\n"
+            "{\n"
+            '  "titulo": "...",\n'
+            '  "resumen": "...",\n'
+            '  "especificaciones": {"parametro": "valor", ...},\n'
+            '  "como_funciona": "Explicación del funcionamiento interno",\n'
+            '  "puntos_clave": ["...", "...", "..."],\n'
+            '  "ventajas_desventajas": {"ventajas": ["..."], "desventajas": ["..."]},\n'
+            '  "analisis": "...",\n'
+            '  "conclusion": "...",\n'
+            '  "nivel_confianza": "alta|media|baja"\n'
+            "}\n\n"
+        )
+
+    else:  # general
+        instrucciones_especificas = (
+            "INSTRUCCIONES ESPECÍFICAS PARA TEMA GENERAL:\n"
+            "1. Proporciona una explicación clara y completa.\n"
+            "2. Incluye contexto relevante y antecedentes.\n"
+            "3. Menciona diferentes perspectivas si existen.\n"
+            "4. Destaca la importancia o relevancia del tema.\n\n"
+        )
+
+        estructura_json = (
+            "Estructura JSON exacta:\n"
+            "{\n"
+            '  "titulo": "...",\n'
+            '  "resumen": "...",\n'
+            '  "puntos_clave": ["...", "...", "..."],\n'
+            '  "analisis": "...",\n'
+            '  "conclusion": "...",\n'
+            '  "nivel_confianza": "alta|media|baja"\n'
+            "}\n\n"
+        )
+
+    prompt_completo = (
+            base_prompt +
+            instrucciones_especificas +
+            estructura_json +
+            f"PREGUNTA DEL USUARIO:\n{consulta}\n\n"
+            f"FUENTES VERIFICADAS:\n{contexto}\n\n"
+            "Devuelve solo el JSON."
+    )
+
+    return prompt_completo
+
+
+def _sanear_datos_investigacion(data) -> dict:
+    """
+    Sanea la respuesta JSON de Qwen para que la UI siempre tenga campos útiles.
+    Versión mejorada que maneja campos opcionales según el tipo de tema.
+    """
+    if not isinstance(data, dict):
+        data = {}
+
+    titulo = str(data.get("titulo") or "Investigación").strip()
+    resumen = str(data.get("resumen") or "").strip()
+
+    puntos_raw = data.get("puntos_clave") or []
+    if isinstance(puntos_raw, str):
+        puntos_raw = [puntos_raw]
+
+    puntos = []
+    for p in puntos_raw:
+        p = str(p).strip(" -•\t\n")
+        if p:
+            puntos.append(p)
+
+    puntos = puntos[:8]
+
+    analisis = str(data.get("analisis") or "").strip()
+    conclusion = str(data.get("conclusion") or "").strip()
+
+    confianza = str(data.get("nivel_confianza") or "media").strip().lower()
+    if confianza not in ("alta", "media", "baja"):
+        confianza = "media"
+
+    if not resumen and analisis:
+        resumen = analisis[:500]
+
+    if not conclusion and resumen:
+        conclusion = resumen[:300]
+
+    if not titulo:
+        titulo = "Resultado de investigación"
+
+    # Campos opcionales según tipo de tema
+    resultado = {
+        "titulo": titulo,
+        "resumen": resumen,
+        "puntos_clave": puntos,
+        "analisis": analisis,
+        "conclusion": conclusion,
+        "nivel_confianza": confianza,
+    }
+
+    # Matemáticas
+    if data.get("notacion_matematica"):
+        resultado["notacion_matematica"] = str(data["notacion_matematica"]).strip()
+    if data.get("ejemplo_practico"):
+        resultado["ejemplo_practico"] = str(data["ejemplo_practico"]).strip()
+    if data.get("aplicaciones"):
+        apps = data["aplicaciones"]
+        if isinstance(apps, str):
+            apps = [apps]
+        resultado["aplicaciones"] = [str(a).strip() for a in apps if str(a).strip()]
+
+    # Programación
+    if data.get("ejemplo_codigo"):
+        resultado["ejemplo_codigo"] = str(data["ejemplo_codigo"]).strip()
+    if data.get("mejores_practicas"):
+        practicas = data["mejores_practicas"]
+        if isinstance(practicas, str):
+            practicas = [practicas]
+        resultado["mejores_practicas"] = [str(p).strip() for p in practicas if str(p).strip()]
+
+    # Historia
+    if data.get("linea_temporal"):
+        resultado["linea_temporal"] = data["linea_temporal"]
+    if data.get("personajes_clave"):
+        resultado["personajes_clave"] = data["personajes_clave"]
+    if data.get("causas_consecuencias"):
+        resultado["causas_consecuencias"] = data["causas_consecuencias"]
+
+    # Ciencia
+    if data.get("formula_cientifica"):
+        resultado["formula_cientifica"] = str(data["formula_cientifica"]).strip()
+    if data.get("metodo_experimental"):
+        resultado["metodo_experimental"] = str(data["metodo_experimental"]).strip()
+
+    # Tecnología
+    if data.get("especificaciones"):
+        resultado["especificaciones"] = data["especificaciones"]
+    if data.get("como_funciona"):
+        resultado["como_funciona"] = str(data["como_funciona"]).strip()
+    if data.get("ventajas_desventajas"):
+        resultado["ventajas_desventajas"] = data["ventajas_desventajas"]
+
+    return resultado

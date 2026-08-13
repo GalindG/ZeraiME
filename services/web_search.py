@@ -1165,3 +1165,664 @@ def obtener_contexto_factual(consulta: str) -> str:
     print(f"[INFO APRENDIDA] Se conserva lo ya guardado para '{termino}' "
           f"(guardado={score_local:.2f} >= online={score_online:.2f}).")
     return contexto_local
+
+# ======================================================================
+# INVESTIGACIÓN PROFUNDA PARA EL BOTÓN 🧠 DE CHAT_TAB
+# ======================================================================
+# Pensado para equipos de bajos recursos:
+# - Máximo 4 fuentes finales.
+# - Máximo ~950 caracteres por fuente.
+# - Descarta páginas enormes.
+# - Usa timeouts cortos.
+# - Imprime logs para depuración.
+# ======================================================================
+
+_MAX_FUENTES_INVESTIGACION = 4
+_MAX_CHARS_FRAGMENTO_INVESTIGACION = 950
+_MAX_CHARS_PAGINA_INVESTIGACION = 1_200_000
+_TIMEOUT_INVESTIGACION = 5.0
+
+_DOMINIOS_INVESTIGACION_BAJA_CALIDAD = (
+    "tripadvisor", "pinterest", "facebook", "quora", "reddit",
+    "amazon.", "mercadolibre", "youtube.com", "twitter.com", "x.com",
+)
+
+_STOPWORDS_INVESTIGACION = {
+    "para", "con", "del", "de", "la", "el", "los", "las", "un", "una",
+    "y", "al", "a", "en", "que", "es", "son", "como", "cómo", "cuál",
+    "cual", "sobre", "acerca", "por", "favor", "porfa", "quiero",
+    "necesito", "dame", "busca", "buscar", "investiga", "investigar",
+    "investigación", "investigacion", "información", "informacion",
+    "detalles", "todo", "todos", "todas", "me", "mi", "su", "sus",
+    "hazme", "realiza", "genera", "dime"
+}
+
+
+def _limpiar_consulta_investigacion(consulta: str) -> str:
+    """
+    Normaliza la consulta para investigación.
+    Quita verbos de petición y ruido, pero conserva el tema central.
+    """
+    texto = (consulta or "").lower().strip(" ?¿.!")
+    texto = re.sub(
+        r'\b(?:'
+        r'investiga(?:r|me)?|investigación|investigacion|investiga|'
+        r'busca(?:r|me)?|dame|quiero|necesito|información|informacion|'
+        r'detalles|todo|sobre|acerca\s+de|por\s+favor|porfa|hazme|'
+        r'realiza|genera|dime'
+        r')\b',
+        ' ',
+        texto,
+        flags=re.IGNORECASE
+    )
+    texto = _PREFIJOS_PREGUNTA.sub(' ', texto)
+    texto = re.sub(r'\s+', ' ', texto).strip(" ,.;:!?¡¿")
+    return texto or (consulta or "").strip()
+
+
+def _palabras_clave_investigacion(consulta: str) -> set:
+    """
+    Extrae palabras clave reales de la consulta, ignorando stopwords.
+    """
+    palabras = re.findall(r'[a-záéíóúñ0-9]+', (consulta or '').lower())
+    return {
+        p for p in palabras
+        if len(p) > 2 and p not in _STOPWORDS_INVESTIGACION
+    }
+
+
+def _normalizar_texto_investigacion(texto: str) -> str:
+    """
+    Limpia saltos múltiples, espacios dobles y normaliza el texto.
+    """
+    if not texto:
+        return ""
+    texto = re.sub(r'\s+', ' ', texto)
+    texto = re.sub(r'\.{3,}', '...', texto)
+    return texto.strip()
+
+
+def _extraer_fragmento_relevante(
+        texto: str,
+        consulta: str,
+        max_chars: int = _MAX_CHARS_FRAGMENTO_INVESTIGACION
+) -> str:
+    """
+    Extrae la ventana de texto más relevante alrededor de las palabras clave.
+    Esto evita meter basura al prompt de Qwen.
+    """
+    texto = _normalizar_texto_investigacion(texto)
+    if not texto:
+        return ""
+
+    if len(texto) <= max_chars:
+        return texto
+
+    palabras = sorted(
+        _palabras_clave_investigacion(consulta),
+        key=len,
+        reverse=True
+    )
+
+    texto_lower = texto.lower()
+    mejor_idx = -1
+
+    # Prioriza términos largos; si no aparece ninguno, usa el inicio.
+    for palabra in palabras:
+        idx = texto_lower.find(palabra)
+        if idx != -1:
+            mejor_idx = idx
+            break
+
+    if mejor_idx == -1:
+        fragmento = texto[:max_chars]
+    else:
+        inicio = max(0, mejor_idx - 220)
+        fragmento = texto[inicio:inicio + max_chars]
+
+    fragmento = fragmento.strip()
+
+    if len(fragmento) == max_chars:
+        fragmento = fragmento.rsplit(' ', 1)[0].rstrip(',;:') + "..."
+
+    return fragmento
+
+
+def _extraer_texto_pagina_con_titulo(
+        url: str,
+        timeout: float = _TIMEOUT_INVESTIGACION
+):
+    """
+    Descarga una página y devuelve:
+    - título
+    - texto visible
+
+    Optimizado para no procesar páginas gigantes.
+    """
+    try:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (ZeraiME investigador local)"
+        }
+        resp = requests.get(url, headers=headers, timeout=timeout)
+
+        if resp.status_code != 200:
+            print(f"[INVESTIGACION] Descartado {url} status {resp.status_code}")
+            return "", ""
+
+        content_type = resp.headers.get("Content-Type", "")
+        if "text/html" not in content_type and "text/plain" not in content_type:
+            print(f"[INVESTIGACION] Descartado {url} por Content-Type {content_type}")
+            return "", ""
+
+        if len(resp.text) > _MAX_CHARS_PAGINA_INVESTIGACION:
+            print(f"[INVESTIGACION] Descartado {url} por tamaño {len(resp.text)}")
+            return "", ""
+
+        titulo = ""
+        match_title = re.search(
+            r'<title[^>]*>(.*?)</title>',
+            resp.text,
+            re.IGNORECASE | re.DOTALL
+        )
+        if match_title:
+            import html as _html
+            titulo = _html.unescape(match_title.group(1)).strip()
+
+        parser = _ExtractorTextoPlano()
+        parser.feed(resp.text)
+        texto = parser.obtener_texto()
+        texto = re.sub(r'\n{2,}', '\n', texto)
+
+        return titulo, texto
+
+    except Exception as e:
+        print(f"[INVESTIGACION] Error descargando {url}: {type(e).__name__}: {e}")
+        return "", ""
+
+
+def _dominio_de_url(url: str) -> str:
+    """
+    Extrae el dominio de una URL para mostrarlo en UI y scoring.
+    """
+    try:
+        sin_protocolo = url.split("//", 1)[1]
+        return sin_protocolo.split("/", 1)[0].lower()
+    except Exception:
+        return url[:40]
+
+
+def _score_fuente_investigacion(
+        titulo: str,
+        fragmento: str,
+        url: str,
+        consulta: str
+) -> float:
+    """
+    Puntúa una fuente para investigación.
+    """
+    puntaje = 0.0
+    largo = len(fragmento)
+
+    if 180 <= largo <= 1300:
+        puntaje += 3.0
+    elif 100 <= largo < 180 or 1300 < largo <= 1800:
+        puntaje += 1.5
+    else:
+        puntaje += 0.3
+
+    palabras = _palabras_clave_investigacion(consulta)
+    if palabras:
+        texto_score = f"{titulo} {fragmento[:700]}".lower()
+        coincidencias = sum(1 for p in palabras if p in texto_score)
+        puntaje += (coincidencias / len(palabras)) * 5.0
+
+    dominio = _dominio_de_url(url)
+
+    if "wikipedia.org" in dominio:
+        puntaje += 3.0
+    elif dominio.endswith((".edu", ".gov", ".gob.mx", ".org")):
+        puntaje += 2.0
+    elif any(x in dominio for x in ("wikidex", "fandom.com", "bulbapedia", "pokemondb")):
+        puntaje += 1.0
+
+    if not _es_snippet_en_espanol(fragmento):
+        puntaje -= 1.5
+
+    if any(d in url.lower() for d in _DOMINIOS_INVESTIGACION_BAJA_CALIDAD):
+        puntaje -= 2.0
+
+    return puntaje
+
+
+def _contenido_similar_investigacion(
+        texto_a: str,
+        texto_b: str,
+        umbral: float = 0.74
+) -> bool:
+    """
+    Compara similitud entre dos fragmentos para evitar fuentes duplicadas.
+    """
+    if not texto_a or not texto_b:
+        return False
+
+    return difflib.SequenceMatcher(
+        None,
+        texto_a[:800],
+        texto_b[:800]
+    ).ratio() >= umbral
+
+
+def _buscar_wikipedia_investigacion(
+        consulta: str,
+        max_resultados: int = 2
+) -> list:
+    """
+    Busca fuentes en Wikipedia para investigación profunda.
+    """
+    termino = _limpiar_consulta_investigacion(consulta)
+    fuentes = []
+
+    try:
+        resp = requests.get(
+            "https://es.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "list": "search",
+                "srsearch": termino,
+                "format": "json",
+                "srlimit": max_resultados
+            },
+            headers=_HEADERS_WIKIPEDIA,
+            timeout=TIMEOUT_SEGUNDOS,
+        )
+
+        if resp.status_code != 200:
+            print(f"[INVESTIGACION] Wikipedia búsqueda status {resp.status_code}")
+            return []
+
+        resultados = resp.json().get("query", {}).get("search", [])
+
+        for indice, resultado in enumerate(resultados, start=1):
+            titulo = resultado.get("title", "")
+            if not titulo:
+                continue
+
+            try:
+                resp_resumen = requests.get(
+                    f"https://es.wikipedia.org/api/rest_v1/page/summary/{titulo}",
+                    headers=_HEADERS_WIKIPEDIA,
+                    timeout=TIMEOUT_SEGUNDOS,
+                )
+
+                if resp_resumen.status_code != 200:
+                    print(
+                        f"[INVESTIGACION] Wikipedia candidato #{indice} falló summary: {titulo}"
+                    )
+                    continue
+
+                data = resp_resumen.json()
+
+                if data.get("type") == "disambiguation":
+                    print(
+                        f"[INVESTIGACION] Wikipedia candidato #{indice} es desambiguación: {titulo}"
+                    )
+                    continue
+
+                extracto = _normalizar_texto_investigacion(
+                    data.get("extract") or ""
+                )
+
+                if len(extracto) < 80:
+                    print(
+                        f"[INVESTIGACION] Wikipedia candidato #{indice} extracto corto: {titulo}"
+                    )
+                    continue
+
+                if not _validar_relevancia_wikipedia(
+                        termino,
+                        titulo,
+                        extracto
+                ):
+                    print(
+                        f"[INVESTIGACION] Wikipedia candidato #{indice} poco relevante: {titulo}"
+                    )
+                    continue
+
+                url = (
+                    data.get("content_urls", {})
+                    .get("desktop", {})
+                    .get("page", "")
+                )
+                if not url:
+                    url = f"https://es.wikipedia.org/wiki/{titulo.replace(' ', '_')}"
+
+                fragmento = _extraer_fragmento_relevante(
+                    extracto,
+                    consulta,
+                    _MAX_CHARS_FRAGMENTO_INVESTIGACION
+                )
+
+                if not fragmento:
+                    continue
+
+                fuentes.append({
+                    "titulo": titulo,
+                    "url": url,
+                    "dominio": _dominio_de_url(url),
+                    "fragmento": fragmento,
+                    "tipo": "wikipedia",
+                    "score": _score_fuente_investigacion(
+                        titulo,
+                        fragmento,
+                        url,
+                        consulta
+                    ),
+                })
+
+                print(
+                    f"[INVESTIGACION] Wikipedia candidato #{indice} aceptado: {titulo}"
+                )
+
+            except Exception as e:
+                print(
+                    f"[INVESTIGACION] Error Wikipedia candidato {titulo}: "
+                    f"{type(e).__name__}: {e}"
+                )
+
+    except Exception as e:
+        print(f"[INVESTIGACION] Error general Wikipedia: {type(e).__name__}: {e}")
+
+    return fuentes
+
+
+def _agregar_fuente_investigacion(
+        fuentes: list,
+        urls_vistas: set,
+        candidato: dict,
+        max_fuentes: int
+) -> bool:
+    """
+    Agrega una fuente si no está duplicada y si hay espacio.
+    """
+    if len(fuentes) >= max_fuentes:
+        return False
+
+    url = candidato.get("url", "")
+    if not url or url in urls_vistas:
+        return False
+
+    for existente in fuentes:
+        if _contenido_similar_investigacion(
+                existente.get("fragmento", ""),
+                candidato.get("fragmento", "")
+        ):
+            print(
+                f"[INVESTIGACION] Fuente descartada por similitud con {existente.get('url')}"
+            )
+            return False
+
+    urls_vistas.add(url)
+    fuentes.append(candidato)
+    print(
+        f"[INVESTIGACION] Fuente agregada ({len(fuentes)}/{max_fuentes}): {url}"
+    )
+    return True
+
+
+def obtener_investigacion_profunda(
+        consulta: str,
+        max_fuentes: int = _MAX_FUENTES_INVESTIGACION
+) -> dict:
+    """
+    Función principal de investigación profunda.
+
+    Devuelve:
+    {
+        "ok": True/False,
+        "consulta": ...,
+        "termino": ...,
+        "fuentes": [...],
+        "contexto": ...,
+    }
+    """
+    consulta = (consulta or "").strip()
+
+    print(f"[INVESTIGACION] ===== Iniciando investigación: '{consulta}' =====")
+
+    if not consulta:
+        return {
+            "ok": False,
+            "error": "La consulta de investigación está vacía."
+        }
+
+    if not verificar_conexion():
+        return {
+            "ok": False,
+            "error": "No hay conexión a internet para investigar."
+        }
+
+    fuentes = []
+    urls_vistas = set()
+
+    termino = _limpiar_consulta_investigacion(consulta)
+    print(f"[INVESTIGACION] Término normalizado: '{termino}'")
+
+    # ------------------------------------------------------------------
+    # 1) Wikipedia: fuente estable, rápida y confiable
+    # ------------------------------------------------------------------
+    for fuente_wiki in _buscar_wikipedia_investigacion(termino, max_resultados=2):
+        _agregar_fuente_investigacion(
+            fuentes,
+            urls_vistas,
+            fuente_wiki,
+            max_fuentes
+        )
+
+    # ------------------------------------------------------------------
+    # 2) DuckDuckGo + descarga real de páginas
+    # ------------------------------------------------------------------
+    variantes = [
+        "información",
+        "wiki",
+        "datos",
+    ]
+
+    for variante in variantes:
+        if len(fuentes) >= max_fuentes:
+            break
+
+        print(f"[INVESTIGACION] Buscando en DDG: '{termino} {variante}'")
+
+        candidatos = _recolectar_candidatos_ddg(
+            termino,
+            max_resultados=6,
+            sufijo_busqueda=variante,
+            permitir_no_espanol=False,
+        )
+
+        if not candidatos:
+            print("[INVESTIGACION] DDG no devolvió candidatos.")
+            continue
+
+        candidatos.sort(key=lambda c: c[0], reverse=True)
+
+        for puntaje_snippet, href, body, preview in candidatos[:5]:
+            if len(fuentes) >= max_fuentes:
+                break
+
+            if href in urls_vistas:
+                continue
+
+            print(f"[INVESTIGACION] Descargando candidato DDG: {href}")
+
+            titulo_pagina, texto_pagina = _extraer_texto_pagina_con_titulo(href)
+
+            if not texto_pagina:
+                print(f"[INVESTIGACION] Sin texto útil en: {href}")
+                continue
+
+            texto_inicial = texto_pagina[:700]
+
+            if _es_boilerplate_navegacion(texto_inicial):
+                print(f"[INVESTIGACION] Descartado por boilerplate: {href}")
+                continue
+
+            if _parece_spam_o_anuncio(texto_inicial):
+                print(f"[INVESTIGACION] Descartado por spam/anuncio: {href}")
+                continue
+
+            if _parece_opinion_personal(texto_inicial):
+                print(f"[INVESTIGACION] Descartado por opinión personal: {href}")
+                continue
+
+            if _parece_lista_palabras_clave(texto_inicial):
+                print(f"[INVESTIGACION] Descartado por lista de keywords: {href}")
+                continue
+
+            fragmento = _extraer_fragmento_relevante(
+                texto_pagina,
+                consulta,
+                _MAX_CHARS_FRAGMENTO_INVESTIGACION
+            )
+
+            if len(fragmento) < 120:
+                print(f"[INVESTIGACION] Fragmento demasiado corto: {href}")
+                continue
+
+            titulo = (
+                    titulo_pagina
+                    or body[:80]
+                    or _dominio_de_url(href)
+            )
+
+            score = _score_fuente_investigacion(
+                titulo,
+                fragmento,
+                href,
+                consulta
+            ) + (puntaje_snippet * 0.25)
+
+            candidato = {
+                "titulo": _normalizar_texto_investigacion(titulo)[:160],
+                "url": href,
+                "dominio": _dominio_de_url(href),
+                "fragmento": fragmento,
+                "tipo": "web",
+                "score": score,
+            }
+
+            _agregar_fuente_investigacion(
+                fuentes,
+                urls_vistas,
+                candidato,
+                max_fuentes
+            )
+
+    # ------------------------------------------------------------------
+    # 3) Último recurso: inglés si todavía hay muy pocas fuentes
+    # ------------------------------------------------------------------
+    if len(fuentes) < 2:
+        print(
+            "[INVESTIGACION] Muy pocas fuentes en español, "
+            "intentando inglés como último recurso."
+        )
+
+        candidatos = _recolectar_candidatos_ddg(
+            termino,
+            max_resultados=6,
+            sufijo_busqueda="information",
+            permitir_no_espanol=True,
+        )
+
+        if candidatos:
+            candidatos.sort(key=lambda c: c[0], reverse=True)
+
+            for puntaje_snippet, href, body, preview in candidatos[:4]:
+                if len(fuentes) >= max_fuentes:
+                    break
+
+                if href in urls_vistas:
+                    continue
+
+                titulo_pagina, texto_pagina = _extraer_texto_pagina_con_titulo(href)
+
+                if not texto_pagina:
+                    continue
+
+                fragmento = _extraer_fragmento_relevante(
+                    texto_pagina,
+                    consulta,
+                    _MAX_CHARS_FRAGMENTO_INVESTIGACION
+                )
+
+                if len(fragmento) < 120:
+                    continue
+
+                titulo = (
+                        titulo_pagina
+                        or body[:80]
+                        or _dominio_de_url(href)
+                )
+
+                score = _score_fuente_investigacion(
+                    titulo,
+                    fragmento,
+                    href,
+                    consulta
+                ) + (puntaje_snippet * 0.25) - 1.0
+
+                candidato = {
+                    "titulo": _normalizar_texto_investigacion(titulo)[:160],
+                    "url": href,
+                    "dominio": _dominio_de_url(href),
+                    "fragmento": fragmento,
+                    "tipo": "web_en",
+                    "score": score,
+                }
+
+                _agregar_fuente_investigacion(
+                    fuentes,
+                    urls_vistas,
+                    candidato,
+                    max_fuentes
+                )
+
+    # ------------------------------------------------------------------
+    # Orden final por score
+    # ------------------------------------------------------------------
+    fuentes.sort(key=lambda f: f.get("score", 0), reverse=True)
+    fuentes = fuentes[:max_fuentes]
+
+    if not fuentes:
+        print("[INVESTIGACION] No se consiguió ninguna fuente válida.")
+        return {
+            "ok": False,
+            "error": "No encontré fuentes confiables para esa investigación."
+        }
+
+    # ------------------------------------------------------------------
+    # Construir contexto compacto para Qwen
+    # ------------------------------------------------------------------
+    lineas_contexto = []
+
+    for i, fuente in enumerate(fuentes, start=1):
+        fuente["id"] = i
+        lineas_contexto.append(
+            f"[FUENTE {i}] {fuente.get('titulo') or fuente.get('dominio')}\n"
+            f"{fuente.get('fragmento', '')}"
+        )
+
+    contexto = "\n\n".join(lineas_contexto)
+
+    print(
+        f"[INVESTIGACION] ===== Investigación recolectada: "
+        f"{len(fuentes)} fuentes, {len(contexto)} chars de contexto ====="
+    )
+
+    return {
+        "ok": True,
+        "consulta": consulta,
+        "termino": termino,
+        "fuentes": fuentes,
+        "contexto": contexto,
+    }

@@ -512,59 +512,474 @@ def ejecutar_comando_os(accion: str, params: str, mensaje_original: str = "") ->
             colisiones_renombradas = 0
             carpetas_eliminadas = 0
 
-            # Recorremos de abajo hacia arriba (topdown=False) para poder
-            # borrar carpetas vacías al terminar sin toparnos con "la carpeta
-            # ya no existe" mientras aún estamos moviendo sus archivos.
             for carpeta_actual, subcarpetas, archivos_en_carpeta in os.walk(ruta_segura, topdown=False):
                 if os.path.normpath(carpeta_actual) == os.path.normpath(ruta_segura):
-                    continue  # la raíz no se toca, solo sus subcarpetas
+                    continue
 
                 for arc in archivos_en_carpeta:
                     origen = os.path.join(carpeta_actual, arc)
                     destino = os.path.join(ruta_segura, arc)
 
                     if os.path.exists(destino):
-                        # Colisión de nombre: en vez de sobreescribir o perder
-                        # el archivo, se le agrega un sufijo único.
                         base, ext = os.path.splitext(arc)
                         sufijo = 1
                         nuevo_destino = os.path.join(ruta_segura, f"{base}_{sufijo}{ext}")
+
                         while os.path.exists(nuevo_destino):
                             sufijo += 1
                             nuevo_destino = os.path.join(ruta_segura, f"{base}_{sufijo}{ext}")
+
                         destino = nuevo_destino
                         colisiones_renombradas += 1
 
                     shutil.move(origen, destino)
                     movidos += 1
 
-                # Después de sacar todos sus archivos, si la carpeta quedó
-                # vacía (sin archivos NI subcarpetas propias) la eliminamos.
                 try:
                     if not os.listdir(carpeta_actual):
                         os.rmdir(carpeta_actual)
                         carpetas_eliminadas += 1
                 except OSError:
-                    pass  # no estaba vacía por algún motivo raro; la dejamos
+                    pass
 
             partes_resumen = [f"{movidos} archivos regresados a '{ruta_segura}'"]
+
             if colisiones_renombradas:
                 partes_resumen.append(f"{colisiones_renombradas} renombrados por nombre duplicado")
+
             if carpetas_eliminadas:
                 partes_resumen.append(f"{carpetas_eliminadas} carpetas vacías eliminadas")
 
             return "Se " + ", ".join(partes_resumen) + "."
+
         except Exception as e:
             return f"Error al deshacer la organización: {str(e)}"
 
     elif accion == "gestionar_archivos_ia":
-        try:
-            import json as _json
-            import datetime as _dt
+        import json as _json
+        import datetime as _dt
 
+        def _sanear_nombre_carpeta(nombre):
+            nombre = (nombre or "").strip()
+            nombre = re.sub(r'[\\/:*?"<>|]', '', nombre)
+            nombre = re.sub(r'\s+', ' ', nombre)
+            nombre = nombre.strip('. ').strip()
+            return nombre[:80]
+
+        def _normalizar_extensiones(valor):
+            if valor is None:
+                return []
+
+            if isinstance(valor, (list, tuple)):
+                piezas = []
+                for item in valor:
+                    piezas.extend(_normalizar_extensiones(item))
+                return list(dict.fromkeys(p for p in piezas if p))
+
+            texto = str(valor).lower()
+            texto = texto.replace(' y ', ',').replace(' o ', ',').replace(' u ', ',')
+            texto = texto.replace('|', ',').replace(';', ',').replace('/', ',')
+
+            for basura in ("[", "]", "{", "}", "(", ")", "\"", "'", "`"):
+                texto = texto.replace(basura, "")
+
+            partes = re.split(r'[,\.\s]+', texto)
+            limpias = []
+
+            for parte in partes:
+                parte = parte.strip().lstrip('.').strip()
+                if not parte:
+                    continue
+
+                if re.fullmatch(r'[a-z0-9+#]{1,12}', parte):
+                    limpias.append(parte)
+
+            return list(dict.fromkeys(limpias))
+
+        def _extraer_destino_de_texto(texto):
+            patron_carpeta = (
+                r'carpeta\s+([a-z0-9áéíóúñ_\- ]+?)'
+                r'(?=\s*(?:[.,;:]|\b(?:si|para|y|o|pero|con|sin)\b|$))'
+            )
+            m = re.search(patron_carpeta, texto, re.IGNORECASE)
+            if m:
+                destino = _sanear_nombre_carpeta(m.group(1))
+                if destino:
+                    return destino
+
+            patron_mover = (
+                r'(?:mu[eé]vel[oa]s?|mover|manda|pas[a]|organiz[a]|coloc[a]|ubic[a]|guard[a]|ll[eé]val[oa]s?)'
+                r'\s+(?:a|en|hacia)\s+(?:la\s+|una\s+)?'
+                r'([a-z0-9áéíóúñ_\- ]+?)'
+                r'(?=\s*(?:[.,;:]|\b(?:si|para|y|o|pero|con|sin)\b|$))'
+            )
+            m = re.search(patron_mover, texto, re.IGNORECASE)
+            if m:
+                destino = _sanear_nombre_carpeta(m.group(1))
+                if destino and destino.lower() not in ("carpeta", "la carpeta", "una carpeta", "esta carpeta"):
+                    return destino
+
+            return ""
+
+        def _parsear_reglas_explicitas(mensaje, extensiones_presentes):
+            reglas = []
+            texto_original = (mensaje or "").strip()
+            if not texto_original:
+                return reglas
+
+            texto_original = re.sub(r'[\n;]+', '\n', texto_original)
+            texto_original = re.sub(r'\s*(?=\bsi\b)', '\n', texto_original, flags=re.IGNORECASE)
+            lineas = [ln.strip(' .,;:') for ln in texto_original.splitlines() if ln.strip()]
+            texto_lower = texto_original.lower()
+
+            ext_validas = [str(e).lower().strip('.') for e in extensiones_presentes if str(e).strip()]
+
+            for linea in lineas:
+                linea_lower = linea.lower()
+                destino = _extraer_destino_de_texto(linea)
+
+                peso_m = re.search(
+                    r'(?:pes[oa]n?|peso|tama[ñn]o)\s*(?:de\s+)?'
+                    r'(?:m[aá]s\s+de|mayor\s+(?:a|de)|superior\s+a|>|>=)\s*'
+                    r'(\d+(?:[.,]\d+)?)\s*(?:mb|mega|megabyte|megabytes)?',
+                    linea_lower,
+                    re.IGNORECASE
+                )
+
+                if peso_m and destino:
+                    try:
+                        valor = float(peso_m.group(1).replace(',', '.'))
+                        reglas.append({
+                            "condicion": "peso_mayor_mb",
+                            "valor": valor,
+                            "accion": "mover",
+                            "carpeta_destino": destino
+                        })
+                        continue
+                    except Exception:
+                        pass
+
+                exts = []
+                for ext in ext_validas:
+                    if re.search(r'(?:^|[^a-z0-9+#])' + re.escape(ext) + r'(?:[^a-z0-9+#]|$)', linea_lower):
+                        exts.append(ext)
+
+                if not exts:
+                    m = re.search(
+                        r'(?:extensi[oó]n|extensiones|formato|tipo)\s+'
+                        r'(?:es|son|sea|sean|:)?\s*'
+                        r'([a-z0-9,.\s]+?)'
+                        r'(?=\s*(?:[.,;]|mu[eé]ve|mover|manda|pasa|organiza|coloca|ubica|guarda|a\s+la\s+carpeta|$))',
+                        linea_lower,
+                        re.IGNORECASE
+                    )
+                    if m:
+                        exts = _normalizar_extensiones(m.group(1))
+
+                if exts and destino:
+                    menciona_extension = bool(re.search(r'extensi[oó]n|extensiones|formato|tipo', linea_lower))
+                    menciona_ext_detectada = any(re.search(r'\b' + re.escape(e) + r'\b', linea_lower) for e in exts)
+
+                    if menciona_extension or menciona_ext_detectada:
+                        reglas.append({
+                            "condicion": "extension_en",
+                            "valor": list(dict.fromkeys(exts)),
+                            "accion": "mover",
+                            "carpeta_destino": destino
+                        })
+
+            if re.search(r'\b(dem[aá]s|resto|sobr[ae]n|sobrantes|restantes|otros|otras|por\s+defecto|default)\b', texto_lower):
+                if re.search(r'(?:por\s+)?extensi[oó]n|organiza(?:r|los|las)?\s+(?:por|seg[uú]n)\s+(?:su\s+)?extensi[oó]n', texto_lower):
+                    reglas.append({
+                        "condicion": "default",
+                        "accion": "mover_por_extension"
+                    })
+
+            return reglas
+
+        def _sanear_reglas_ia(reglas, mensaje_original="", extensiones_presentes=None):
+            if not isinstance(reglas, list):
+                return []
+
+            saneadas = []
+            default_rule = None
+
+            for r in reglas:
+                if not isinstance(r, dict):
+                    continue
+
+                cond = str(r.get("condicion", "")).lower().strip()
+                accion = str(r.get("accion", "")).lower().strip()
+                valor = r.get("valor")
+
+                if accion in (
+                        "mover_por_extension",
+                        "mover por extension",
+                        "por_extension",
+                        "organizar_por_extension",
+                        "clasificar_por_extension",
+                        "mover_por_extensión"
+                ):
+                    accion = "mover_por_extension"
+                elif accion in ("eliminar", "borrar", "delete"):
+                    accion = "eliminar"
+                else:
+                    accion = "mover"
+
+                regla = None
+
+                if cond in ("extension_en", "extensiones", "extension_lista", "extensions", "ext_en", "extension_en_lista"):
+                    exts = _normalizar_extensiones(valor)
+                    if exts:
+                        regla = {
+                            "condicion": "extension_en",
+                            "valor": exts
+                        }
+
+                elif cond in ("extension_es", "extension", "extension_exacta", "ext", "extension_especifica"):
+                    exts = _normalizar_extensiones(valor)
+                    if exts:
+                        if len(exts) == 1:
+                            regla = {
+                                "condicion": "extension_es",
+                                "valor": exts[0]
+                            }
+                        else:
+                            regla = {
+                                "condicion": "extension_en",
+                                "valor": exts
+                            }
+
+                elif cond in ("peso_mayor_mb", "peso_mayor", "mayor_mb", "peso_gt_mb", "mas_pesado_mb"):
+                    nums = re.findall(r'\d+(?:[.,]\d+)?', str(valor))
+                    if nums:
+                        try:
+                            regla = {
+                                "condicion": "peso_mayor_mb",
+                                "valor": float(nums[0].replace(',', '.'))
+                            }
+                        except Exception:
+                            regla = None
+
+                elif cond in ("peso_menor_mb", "peso_menor", "menor_mb", "peso_lt_mb", "mas_ligero_mb"):
+                    nums = re.findall(r'\d+(?:[.,]\d+)?', str(valor))
+                    if nums:
+                        try:
+                            regla = {
+                                "condicion": "peso_menor_mb",
+                                "valor": float(nums[0].replace(',', '.'))
+                            }
+                        except Exception:
+                            regla = None
+
+                elif cond in ("peso_entre_mb", "peso_rango_mb", "rango_mb", "peso_entre"):
+                    nums = re.findall(r'\d+(?:[.,]\d+)?', str(valor))
+                    if len(nums) >= 2:
+                        try:
+                            minimo = float(nums[0].replace(',', '.'))
+                            maximo = float(nums[1].replace(',', '.'))
+                            if minimo > maximo:
+                                minimo, maximo = maximo, minimo
+
+                            regla = {
+                                "condicion": "peso_entre_mb",
+                                "valor": [minimo, maximo]
+                            }
+                        except Exception:
+                            regla = None
+
+                elif cond in ("nombre_contiene", "nombre_incluye", "nombre"):
+                    if isinstance(valor, str):
+                        palabras = [p.strip() for p in re.split(r'[,;|]+', valor) if p.strip()]
+                    elif isinstance(valor, (list, tuple)):
+                        palabras = [str(p).strip() for p in valor if str(p).strip()]
+                    else:
+                        palabras = []
+
+                    if palabras:
+                        regla = {
+                            "condicion": "nombre_contiene",
+                            "valor": palabras
+                        }
+
+                elif cond in ("modificado_hace_mas_dias", "modificado_hace_mas_de_dias", "antiguo_dias"):
+                    nums = re.findall(r'\d+(?:[.,]\d+)?', str(valor))
+                    if nums:
+                        try:
+                            regla = {
+                                "condicion": "modificado_hace_mas_dias",
+                                "valor": float(nums[0].replace(',', '.'))
+                            }
+                        except Exception:
+                            regla = None
+
+                elif cond in ("modificado_hace_menos_dias", "reciente_dias"):
+                    nums = re.findall(r'\d+(?:[.,]\d+)?', str(valor))
+                    if nums:
+                        try:
+                            regla = {
+                                "condicion": "modificado_hace_menos_dias",
+                                "valor": float(nums[0].replace(',', '.'))
+                            }
+                        except Exception:
+                            regla = None
+
+                elif cond == "default":
+                    carpeta = _sanear_nombre_carpeta(str(r.get("carpeta_destino", "")))
+
+                    if accion == "mover" and carpeta:
+                        default_rule = {
+                            "condicion": "default",
+                            "accion": "mover",
+                            "carpeta_destino": carpeta
+                        }
+                    elif accion == "eliminar":
+                        default_rule = {
+                            "condicion": "default",
+                            "accion": "eliminar"
+                        }
+                    else:
+                        default_rule = {
+                            "condicion": "default",
+                            "accion": "mover_por_extension"
+                        }
+                    continue
+
+                else:
+                    continue
+
+                if regla is None:
+                    continue
+
+                if regla["condicion"].startswith("extension") and str(r.get("carpeta_destino", "")).strip() and accion != "eliminar":
+                    accion = "mover"
+
+                regla["accion"] = accion
+
+                if accion == "mover":
+                    carpeta = _sanear_nombre_carpeta(str(r.get("carpeta_destino", "")))
+                    if not carpeta:
+                        continue
+                    regla["carpeta_destino"] = carpeta
+
+                saneadas.append(regla)
+
+            unicas = []
+            vistas = set()
+
+            for regla in saneadas:
+                valor = regla.get("valor")
+
+                if isinstance(valor, list):
+                    valor_key = tuple(sorted(str(v).lower() for v in valor))
+                else:
+                    valor_key = str(valor).lower() if valor is not None else ""
+
+                clave = (
+                    regla.get("condicion"),
+                    regla.get("accion"),
+                    regla.get("carpeta_destino", ""),
+                    valor_key
+                )
+
+                if clave not in vistas:
+                    vistas.add(clave)
+                    unicas.append(regla)
+
+            if default_rule is not None:
+                unicas.append(default_rule)
+            else:
+                txt = (mensaje_original or "").lower()
+                if re.search(r'\b(dem[aá]s|resto|sobr[ae]n|sobrantes|restantes|otros|otras|por\s+defecto|default)\b', txt):
+                    if re.search(r'(?:por\s+)?extensi[oó]n|organiza(?:r|los|las)?\s+(?:por|seg[uú]n)\s+(?:su\s+)?extensi[oó]n', txt):
+                        unicas.append({
+                            "condicion": "default",
+                            "accion": "mover_por_extension"
+                        })
+
+            return unicas
+
+        def _cumple_condicion_regla(archivo, regla):
+            try:
+                cond = regla.get("condicion")
+                valor = regla.get("valor")
+
+                if cond == "default":
+                    return True
+
+                ext = str(archivo.get("extension", "")).lower().strip('.') or "sin_extension"
+
+                if cond == "extension_en":
+                    lista = valor if isinstance(valor, (list, tuple)) else [valor]
+                    return ext in [str(e).lower().strip('.') for e in lista]
+
+                if cond == "extension_es":
+                    return ext == str(valor).lower().strip('.')
+
+                peso_mb = float(archivo.get("peso_kb", 0)) / 1024.0
+
+                if cond == "peso_mayor_mb":
+                    return peso_mb > float(valor)
+
+                if cond == "peso_menor_mb":
+                    return peso_mb < float(valor)
+
+                if cond == "peso_entre_mb":
+                    minimo, maximo = float(valor[0]), float(valor[1])
+                    return minimo <= peso_mb < maximo
+
+                if cond == "nombre_contiene":
+                    palabras = valor if isinstance(valor, (list, tuple)) else [valor]
+                    nombre_low = str(archivo.get("nombre", "")).lower()
+                    return any(str(p).lower() in nombre_low for p in palabras if str(p).strip())
+
+                if cond in ("modificado_hace_mas_dias", "modificado_hace_menos_dias"):
+                    fecha = _dt.datetime.strptime(str(archivo.get("modificado", "")), "%Y-%m-%d")
+                    dias = (_dt.datetime.now() - fecha).days
+
+                    if cond == "modificado_hace_mas_dias":
+                        return dias > float(valor)
+
+                    return dias < float(valor)
+
+            except Exception:
+                return False
+
+            return False
+
+        def _mover_archivo_seguro(ruta_origen, carpeta_destino, nombre_archivo):
+            if os.path.exists(carpeta_destino) and not os.path.isdir(carpeta_destino):
+                carpeta_destino = carpeta_destino + "_Carpeta"
+
+            os.makedirs(carpeta_destino, exist_ok=True)
+            destino = os.path.join(carpeta_destino, nombre_archivo)
+
+            if os.path.abspath(ruta_origen) == os.path.abspath(destino):
+                return False
+
+            if os.path.exists(destino):
+                base, ext = os.path.splitext(nombre_archivo)
+                sufijo = 1
+
+                while True:
+                    candidato = os.path.join(carpeta_destino, f"{base}_{sufijo}{ext}")
+                    if not os.path.exists(candidato):
+                        destino = candidato
+                        break
+                    sufijo += 1
+
+            shutil.move(ruta_origen, destino)
+            return True
+
+        try:
             archivos_info = []
+
             for arc in os.listdir(ruta_segura):
+                if arc.startswith("ZERAI_TEMP_"):
+                    continue
+
                 ruta_arc = os.path.join(ruta_segura, arc)
+
                 if os.path.isfile(ruta_arc):
                     stat = os.stat(ruta_arc)
                     archivos_info.append({
@@ -577,153 +992,167 @@ def ejecutar_comando_os(accion: str, params: str, mensaje_original: str = "") ->
             if not archivos_info:
                 return f"No encontré archivos sueltos en '{ruta_segura}' para organizar."
 
-            # A diferencia del intento anterior, NO le pedimos al modelo que
-            # enumere archivo por archivo (con listas largas los modelos
-            # chicos pierden precisión: se les "olvidan" filas y fallan la
-            # aritmética exacta como ">5MB"). En vez de eso, el modelo solo
-            # diseña una REGLA declarativa y pequeña; la aplicación exacta
-            # a cada archivo la hace Python abajo, que nunca se equivoca en
-            # comparar números o listar todos los archivos.
             extensiones_presentes = sorted({a["extension"] or "sin_extension" for a in archivos_info})
 
-            prompt_gestion = (
-                "Eres un asistente experto en organización de archivos. NO vas a procesar archivos uno por uno, "
-                "vas a diseñar UN CONJUNTO PEQUEÑO DE REGLAS que luego un programa determinista aplicará con "
-                "precisión exacta a cada archivo.\n\n"
-                f"INSTRUCCIÓN DEL USUARIO: \"{mensaje_original}\"\n\n"
-                f"EXTENSIONES PRESENTES EN LA CARPETA: {', '.join(extensiones_presentes)}\n\n"
-                "Responde ÚNICAMENTE con un objeto JSON, sin explicaciones ni markdown, con esta estructura:\n"
-                "{\n"
-                '  "reglas": [\n'
-                '    {"condicion": "peso_mayor_mb", "valor": 5, "accion": "mover", "carpeta_destino": "Pesados"},\n'
-                '    {"condicion": "default", "accion": "mover_por_extension"}\n'
-                "  ]\n"
-                "}\n\n"
-                "TIPOS DE CONDICIÓN VÁLIDOS (usa solo estos, exactamente así):\n"
-                "- \"peso_mayor_mb\": valor es un número (MB). Aplica a archivos MÁS pesados que ese valor.\n"
-                "- \"peso_menor_mb\": valor es un número (MB). Aplica a archivos MÁS livianos que ese valor.\n"
-                "- \"peso_entre_mb\": valor es una lista [minimo, maximo] en MB, ej. [100, 500]. Aplica a "
-                "archivos cuyo peso caiga en ese rango (incluye el mínimo, excluye el máximo). Úsala cuando "
-                "el usuario pida organizar por RANGOS de peso (ej. '5 a 100MB', '100 a 500MB').\n"
-                "- \"extension_es\": valor es una extensión sin punto (ej. \"pdf\"). Aplica solo a esa extensión.\n"
-                "- \"nombre_contiene\": valor es una palabra o lista de palabras (ej. [\"factura\",\"recibo\"]). "
-                "Aplica si el nombre del archivo contiene alguna.\n"
-                "- \"modificado_hace_mas_dias\": valor es un número de días.\n"
-                "- \"modificado_hace_menos_dias\": valor es un número de días.\n"
-                "- \"default\": la regla de respaldo para TODO archivo que no cumplió ninguna regla anterior. "
-                "SIEMPRE incluye una regla \"default\" al final si el usuario pidió organizar 'el resto'.\n\n"
-                "TIPOS DE ACCIÓN VÁLIDOS:\n"
-                "- \"mover\": requiere \"carpeta_destino\" (nombre literal de subcarpeta, sin rutas).\n"
-                "- \"mover_por_extension\": mueve el archivo a una carpeta nombrada según su propia extensión "
-                "(ej. un .jpg va a 'Carpeta_JPG'). No necesita carpeta_destino. Úsala para 'organizar por "
-                "extensión' o como acción por defecto de 'el resto'.\n"
-                "- \"eliminar\": solo si el usuario lo pidió explícitamente.\n\n"
-                "Las reglas se evalúan EN ORDEN, de arriba hacia abajo, y cada archivo se mueve con la PRIMERA "
-                "regla que le aplique. Genera solo las reglas necesarias para cumplir la instrucción, no inventes "
-                "reglas de más."
+            # ============================================================
+            # 1) INTENTO LOCAL EXPLICITO (SIN LLM)
+            # ============================================================
+            reglas = _parsear_reglas_explicitas(mensaje_original, extensiones_presentes)
+            origen_plan = "local"
+
+            texto_lower_original = (mensaje_original or "").lower()
+
+            menciona_extension = bool(re.search(r'\bextensi[oó]n|extensiones\b', texto_lower_original))
+            tiene_regla_extension = any(r.get("condicion") in ("extension_en", "extension_es") for r in reglas)
+            tiene_default = any(r.get("condicion") == "default" for r in reglas)
+
+            menciona_peso = bool(re.search(r'\bpes[oa]n?\b|\btama[ñn]o\b|\d+\s*(?:mb|mega|megabyte)s?\b', texto_lower_original))
+            tiene_regla_peso = any(str(r.get("condicion", "")).startswith("peso_") for r in reglas)
+
+            usar_local = (
+                    bool(reglas)
+                    and (not menciona_extension or tiene_regla_extension or tiene_default or len(reglas) >= 2)
+                    and (not menciona_peso or tiene_regla_peso or len(reglas) >= 2)
             )
 
-            print(f"[ORGANIZAR-IA] Consultando a Qwen ({len(archivos_info)} archivos detectados en '{ruta_segura}')...")
-            t0_organizar = time.time()
-            res_ollama = requests.post(
-                "http://localhost:11434/api/generate",
-                json={
-                    "model": "qwen2.5-coder:3b",
-                    "prompt": prompt_gestion,
-                    "stream": False,
-                    "format": "json",
-                    "keep_alive": 0,
-                    "options": {"num_predict": 600, "temperature": 0.1},
-                },
-                timeout=120,
-            )
-            print(f"[ORGANIZAR-IA] Respuesta de Qwen en {time.time() - t0_organizar:.1f}s (status {res_ollama.status_code})")
+            # ============================================================
+            # 2) SI EL TEXTO NO ES LO SUFICIENTEMENTE EXPLICITO, USAR LLM
+            # ============================================================
+            if not usar_local:
+                prompt_gestion = (
+                    "Eres un asistente experto en organización de archivos. NO procesas archivos uno por uno. "
+                    "Solo diseña reglas JSON para que Python las aplique.\n\n"
+                    f"INSTRUCCIÓN DEL USUARIO: \"{mensaje_original}\"\n\n"
+                    f"EXTENSIONES PRESENTES EN LA CARPETA: {', '.join(extensiones_presentes)}\n\n"
+                    "Responde ÚNICAMENTE con un objeto JSON válido, sin markdown y sin comentarios, con esta estructura:\n"
+                    "{\"reglas\": [{\"condicion\": \"...\", \"valor\": ..., \"accion\": \"...\", \"carpeta_destino\": \"...\"}]}\n\n"
+                    "CONDICIONES VÁLIDAS:\n"
+                    "- \"extension_en\": valor LISTA de extensiones sin punto. ÚSALA SIEMPRE para agrupar varias extensiones en una sola carpeta. Ejemplo: [\"jpg\",\"png\"]\n"
+                    "- \"extension_es\": valor UNA extensión sin punto. Solo si es una extensión individual.\n"
+                    "- \"peso_mayor_mb\": valor número en MB.\n"
+                    "- \"peso_menor_mb\": valor número en MB.\n"
+                    "- \"peso_entre_mb\": valor lista [minimo, maximo] en MB. Incluye minimo, excluye maximo.\n"
+                    "- \"nombre_contiene\": valor palabra o lista de palabras.\n"
+                    "- \"modificado_hace_mas_dias\": valor número de días.\n"
+                    "- \"modificado_hace_menos_dias\": valor número de días.\n"
+                    "- \"default\": regla final para archivos que no cumplieron nada.\n\n"
+                    "ACCIONES VÁLIDAS:\n"
+                    "- \"mover\": requiere \"carpeta_destino\".\n"
+                    "- \"mover_por_extension\": mueve a Carpeta_EXTENSION. Úsala para default si el usuario pide organizar por extensión.\n"
+                    "- \"eliminar\": solo si el usuario lo pidió explícitamente.\n\n"
+                    "REGLAS CRÍTICAS:\n"
+                    "1. Si el usuario pide varias extensiones para una misma carpeta, genera UNA sola regla \"extension_en\" con la lista completa.\n"
+                    "2. Respeta el orden del usuario. La regla \"default\" debe ir AL FINAL.\n"
+                    "3. No inventes reglas que el usuario no pidió.\n"
+                    "4. Usa nombres de carpeta exactamente como los pidió el usuario, sin rutas.\n"
+                    "5. Si una regla de peso debe aplicar después de extensiones, ponla después de esas reglas.\n"
+                    "Ejemplo correcto si piden jpg/png a Imagenes y resto por extensión:\n"
+                    "{\"reglas\": [{\"condicion\": \"extension_en\", \"valor\": [\"jpg\", \"png\"], \"accion\": \"mover\", \"carpeta_destino\": \"Imagenes\"}, "
+                    "{\"condicion\": \"default\", \"accion\": \"mover_por_extension\"}]}\n"
+                )
 
-            if res_ollama.status_code != 200:
-                return f"DIRECT_RESPONSE: No pude generar el plan de organización (Código {res_ollama.status_code})."
+                try:
+                    print(f"[ORGANIZAR-IA] Consultando a Qwen ({len(archivos_info)} archivos detectados en '{ruta_segura}')...")
+                    t0_organizar = time.time()
 
-            data = res_ollama.json().get("response", "").strip()
-            match = re.search(r'\{.*\}', data, re.DOTALL)
-            if not match:
-                return "DIRECT_RESPONSE: No pude entender cómo organizar esos archivos, intenta ser más específico."
+                    res_ollama = requests.post(
+                        "http://localhost:11434/api/generate",
+                        json={
+                            "model": "qwen2.5-coder:3b",
+                            "prompt": prompt_gestion,
+                            "stream": False,
+                            "format": "json",
+                            "keep_alive": 0,
+                            "options": {
+                                "num_predict": 900,
+                                "temperature": 0.0,
+                                "num_ctx": 4096
+                            },
+                        },
+                        timeout=120,
+                    )
 
-            plan = _json.loads(match.group(0))
-            reglas = plan.get("reglas", [])
-            print(f"[ORGANIZAR-IA] Reglas generadas por Qwen: {reglas}")
+                    print(f"[ORGANIZAR-IA] Respuesta de Qwen en {time.time() - t0_organizar:.1f}s (status {res_ollama.status_code})")
+
+                    if res_ollama.status_code == 200:
+                        data = res_ollama.json().get("response", "").strip()
+                        match = re.search(r'\{.*\}', data, re.DOTALL)
+
+                        if match:
+                            plan = _json.loads(match.group(0))
+                            reglas_ia = _sanear_reglas_ia(plan.get("reglas", []), mensaje_original, extensiones_presentes)
+
+                            if reglas_ia:
+                                reglas = reglas_ia
+                                origen_plan = "ia"
+                            elif reglas:
+                                origen_plan = "local-fallback"
+                            else:
+                                return "DIRECT_RESPONSE: No encontré ningún criterio claro en esa instrucción."
+                        elif reglas:
+                            origen_plan = "local-fallback"
+                        else:
+                            return "DIRECT_RESPONSE: No pude entender cómo organizar esos archivos, intenta ser más específico."
+
+                    elif reglas:
+                        origen_plan = "local-fallback"
+                    else:
+                        return f"DIRECT_RESPONSE: No pude generar el plan de organización (Código {res_ollama.status_code})."
+
+                except Exception as e:
+                    if reglas:
+                        origen_plan = "local-fallback"
+                        print(f"[ORGANIZAR-IA] Ollama falló, usando reglas locales: {type(e).__name__}: {e}")
+                    else:
+                        return f"DIRECT_RESPONSE: No pude generar el plan de organización: {str(e)}"
+
             if not reglas:
                 return "DIRECT_RESPONSE: No encontré ningún criterio claro en esa instrucción."
 
-            def _cumple_condicion(archivo: dict, regla: dict) -> bool:
-                cond = regla.get("condicion")
-                valor = regla.get("valor")
-                if cond == "default":
-                    return True
-                if cond == "peso_mayor_mb":
-                    return archivo["peso_kb"] / 1024 > float(valor)
-                if cond == "peso_menor_mb":
-                    return archivo["peso_kb"] / 1024 < float(valor)
-                if cond == "peso_entre_mb":
-                    # valor es una lista [minimo, maximo] en MB. Rango INCLUSIVO
-                    # del mínimo, EXCLUSIVO del máximo, para que rangos consecutivos
-                    # como [5,100] y [100,500] nunca se pisen ni dejen huecos.
-                    try:
-                        minimo, maximo = float(valor[0]), float(valor[1])
-                    except (TypeError, ValueError, IndexError):
-                        return False
-                    peso_mb = archivo["peso_kb"] / 1024
-                    return minimo <= peso_mb < maximo
-                if cond == "extension_es":
-                    return archivo["extension"] == str(valor).lower().strip(".")
-                if cond == "nombre_contiene":
-                    palabras = valor if isinstance(valor, list) else [valor]
-                    nombre_low = archivo["nombre"].lower()
-                    return any(str(p).lower() in nombre_low for p in palabras)
-                if cond in ("modificado_hace_mas_dias", "modificado_hace_menos_dias"):
-                    dias_transcurridos = (_dt.datetime.now() - _dt.datetime.strptime(archivo["modificado"], "%Y-%m-%d")).days
-                    if cond == "modificado_hace_mas_dias":
-                        return dias_transcurridos > float(valor)
-                    return dias_transcurridos < float(valor)
-                return False
+            print(f"[ORGANIZAR-IA] Plan final ({origen_plan}): {reglas}")
 
             movidos, eliminados, omitidos = 0, 0, 0
 
-            # Python recorre CADA archivo real de la carpeta y evalúa las reglas en
-            # orden. Esto garantiza que ningún archivo se "pierda" (a diferencia del
-            # intento anterior, donde el modelo enumeraba archivos y podía omitir
-            # alguno) y que la aritmética de peso/fecha sea exacta.
             for archivo in archivos_info:
                 ruta_origen = os.path.join(ruta_segura, archivo["nombre"])
+
                 if not os.path.isfile(ruta_origen):
                     continue
 
                 regla_aplicable = None
+
                 for regla in reglas:
-                    if _cumple_condicion(archivo, regla):
+                    if _cumple_condicion_regla(archivo, regla):
                         regla_aplicable = regla
                         break
 
                 if regla_aplicable is None:
-                    continue  # el usuario no dio regla de respaldo; se deja intacto
+                    continue
 
                 tipo_accion = regla_aplicable.get("accion")
+
                 try:
                     if tipo_accion == "mover":
-                        carpeta = str(regla_aplicable.get("carpeta_destino", "")).strip()
-                        carpeta = re.sub(r'[\\/:*?"<>|]', "", carpeta)
+                        carpeta = _sanear_nombre_carpeta(str(regla_aplicable.get("carpeta_destino", "")))
                         if not carpeta:
                             omitidos += 1
                             continue
+
                         destino_dir = os.path.join(ruta_segura, carpeta)
-                        os.makedirs(destino_dir, exist_ok=True)
-                        shutil.move(ruta_origen, os.path.join(destino_dir, archivo["nombre"]))
-                        movidos += 1
+
+                        if _mover_archivo_seguro(ruta_origen, destino_dir, archivo["nombre"]):
+                            movidos += 1
+                        else:
+                            omitidos += 1
 
                     elif tipo_accion == "mover_por_extension":
-                        ext = archivo["extension"].upper() or "OTROS"
+                        ext = (archivo["extension"] or "OTROS").upper()
                         destino_dir = os.path.join(ruta_segura, f"Carpeta_{ext}")
-                        os.makedirs(destino_dir, exist_ok=True)
-                        shutil.move(ruta_origen, os.path.join(destino_dir, archivo["nombre"]))
-                        movidos += 1
+
+                        if _mover_archivo_seguro(ruta_origen, destino_dir, archivo["nombre"]):
+                            movidos += 1
+                        else:
+                            omitidos += 1
 
                     elif tipo_accion == "eliminar":
                         os.remove(ruta_origen)
@@ -731,16 +1160,22 @@ def ejecutar_comando_os(accion: str, params: str, mensaje_original: str = "") ->
 
                     else:
                         omitidos += 1
+
                 except Exception:
                     omitidos += 1
 
             partes_resumen = []
-            if movidos: partes_resumen.append(f"{movidos} movidos")
-            if eliminados: partes_resumen.append(f"{eliminados} eliminados")
-            if omitidos: partes_resumen.append(f"{omitidos} omitidos")
+
+            if movidos:
+                partes_resumen.append(f"{movidos} movidos")
+            if eliminados:
+                partes_resumen.append(f"{eliminados} eliminados")
+            if omitidos:
+                partes_resumen.append(f"{omitidos} omitidos")
 
             resumen = ", ".join(partes_resumen) if partes_resumen else "sin cambios"
-            print(f"[ORGANIZAR-IA] Resultado final: {resumen}")
+            print(f"[ORGANIZAR-IA] Resultado final ({origen_plan}): {resumen}")
+
             return f"Organicé los archivos de '{ruta_segura}' según tu petición: {resumen}."
 
         except Exception as e:

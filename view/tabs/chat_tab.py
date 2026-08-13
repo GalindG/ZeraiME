@@ -10,6 +10,7 @@ from utils.file_reader import extraer_texto_archivo
 from services.ai_agent import (
     invocar_ia, reiniciar_memoria, liberar_vram, precargar_modelo_chat,
     deshacer_ultimo_turno, editar_ultimo_mensaje_ia,
+    generar_investigacion_profunda,
 )
 from services.background_monitor import SystemMonitor
 from services.image_vision import generar_descripcion_visual
@@ -48,6 +49,11 @@ COLOR_BTN_ADJUNTAR_HOVER = "#315F86"
 COLOR_BTN_CODIGO = "#2B7A78"
 COLOR_BTN_IMAGEN = "#7A5C2B"
 COLOR_BTN_IMAGEN_HOVER = "#5A431F"
+COLOR_BTN_INVESTIGAR = "#6B4FA0"
+COLOR_BTN_INVESTIGAR_HOVER = "#563F7E"
+COLOR_BUBBLE_INVESTIGACION = "#132C3E"
+COLOR_ACCENT_INVESTIGACION = "#8AB4F8"
+
 
 MARGEN_BURBUJA_PX = 160
 WRAPLENGTH_MINIMO_PX = 220
@@ -66,6 +72,7 @@ class ChatTab(ctk.CTkFrame):
         self.ultimo_mensaje_usuario = ""
         self.ultimo_texto_adjunto = ""
         self.ultimo_modo_codigo = False
+        self.ultimo_modo_investigacion = False
         self.voz_activada = True
         self._construir_widgets()
         self._desbloquear_ui()
@@ -332,6 +339,18 @@ class ChatTab(ctk.CTkFrame):
             command=self._abrir_menu_buscador_archivos
         )
         self.btn_buscador.grid(row=0, column=6, padx=(8, 0))
+
+        self.btn_investigar = ctk.CTkButton(
+            fila_controles,
+            text="🧠",
+            width=40,
+            height=38,
+            corner_radius=10,
+            fg_color=COLOR_BTN_INVESTIGAR,
+            hover_color=COLOR_BTN_INVESTIGAR_HOVER,
+            command=self._enviar_investigacion
+        )
+        self.btn_investigar.grid(row=0, column=7, padx=(8, 0))
 
     # ======================================================================
     # TAMAÑO DE VENTANA / WRAPLENGTH DINÁMICO
@@ -1126,13 +1145,12 @@ class ChatTab(ctk.CTkFrame):
             editar_ultimo_mensaje_ia(nuevo_texto)
 
         self._mostrar_toast("✎ Mensaje editado")
-
     # ======================================================================
     # NUEVO: REGENERAR LA ÚLTIMA RESPUESTA DE ZERAI
     # ======================================================================
     def _regenerar_ultima_respuesta(self):
         if self.btn_enviar.cget("state") == "disabled":
-            return  # ya hay una generación en curso
+            return
 
         ultimas_ia = [m for m in self._mensajes if m["tipo"] == "ia"]
         if not ultimas_ia:
@@ -1145,31 +1163,539 @@ class ChatTab(ctk.CTkFrame):
 
         ultimo_item = ultimas_ia[-1]
 
-        # Quita la burbuja de la respuesta anterior de la pantalla...
         try:
             ultimo_item["contenedor"].destroy()
         except Exception:
             pass
+
         if ultimo_item in self._mensajes:
             self._mensajes.remove(ultimo_item)
-        if ultimo_item["label"] in self._bubble_labels:
-            self._bubble_labels.remove(ultimo_item["label"])
+
+        labels_a_quitar = [ultimo_item.get("label")] + list(
+            ultimo_item.get("labels_extra", [])
+        )
+
+        for lbl in labels_a_quitar:
+            if lbl is not None and lbl in self._bubble_labels:
+                self._bubble_labels.remove(lbl)
+
         idx = ultimo_item["indice_transcript"]
         if 0 <= idx < len(self.transcript_lines):
-            self.transcript_lines[idx] = ""  # se vacía pero se mantiene el índice de los demás mensajes
+            self.transcript_lines[idx] = ""
 
-        # ...y del historial interno que ve el modelo, para no duplicar el
-        # turno cuando se le vuelva a pedir la misma respuesta.
-        deshacer_ultimo_turno()
+        # Investigación profunda NO se guarda en historial de IA normal.
+        # Por eso solo deshacemos turno si NO era investigación.
+        if not self.ultimo_modo_investigacion:
+            deshacer_ultimo_turno()
 
         self._agregar_burbuja("Sistema", "Regenerando respuesta...", tipo="sistema")
         self._bloquear_ui(procesando=True)
 
+        if self.ultimo_modo_investigacion:
+            threading.Thread(
+                target=self._hilo_investigacion,
+                args=(self.ultimo_mensaje_usuario,),
+                daemon=True,
+            ).start()
+        else:
+            threading.Thread(
+                target=self._obtener_respuesta,
+                args=(
+                    self.ultimo_mensaje_usuario,
+                    False,
+                    self.ultimo_texto_adjunto,
+                    self.ultimo_modo_codigo
+                ),
+                daemon=True,
+            ).start()
+
+    # ======================================================================
+    # INVESTIGACIÓN PROFUNDA (BOTÓN 🧠)
+    # ======================================================================
+    def _enviar_investigacion(self):
+        """
+        Envía el texto actual del entry como investigación profunda.
+        """
+        if self.btn_enviar.cget("state") == "disabled":
+            return
+
+        mensaje_crudo = self.entry_mensaje.get().strip()
+
+        if not mensaje_crudo:
+            self._mostrar_toast("Escribe primero el tema que quieres investigar")
+            return
+
+        mensaje = inyectar_identidad_oculta(mensaje_crudo)
+
+        self._agregar_burbuja(
+            "Tú",
+            f"🧠 Investigación: {mensaje}",
+            tipo="usuario"
+        )
+
+        self.entry_mensaje.delete(0, "end")
+        self._quitar_archivo()
+
+        self.ultimo_mensaje_usuario = mensaje
+        self.ultimo_texto_adjunto = ""
+        self.ultimo_modo_codigo = False
+        self.ultimo_modo_investigacion = True
+
+        self._bloquear_ui(procesando=True)
+
         threading.Thread(
-            target=self._obtener_respuesta,
-            args=(self.ultimo_mensaje_usuario, False, self.ultimo_texto_adjunto, self.ultimo_modo_codigo),
-            daemon=True,
+            target=self._hilo_investigacion,
+            args=(mensaje,),
+            daemon=True
         ).start()
+
+    def _hilo_investigacion(self, mensaje: str):
+        """
+        Hilo que ejecuta la investigación profunda sin congelar la UI.
+        """
+        try:
+            print(f"[CHAT] Lanzando investigación profunda: {mensaje}")
+            resultado = generar_investigacion_profunda(mensaje)
+        except Exception as e:
+            resultado = {
+                "ok": False,
+                "mensaje": f"Excepción en investigación: {str(e)}"
+            }
+
+        self.after(0, self._finalizar_investigacion, resultado)
+
+    def _finalizar_investigacion(self, resultado: dict):
+        """
+        Callback en hilo principal para mostrar el resultado de investigación.
+        """
+        if self.generacion_abortada:
+            self.generacion_abortada = False
+            if self.caja_rapida_externa is not None:
+                self.caja_rapida_externa._volver_a_modo_escritura()
+            return
+
+        autor = self.config.get("nombre_ia", "ZeraiME")
+
+        if not resultado.get("ok"):
+            mensaje_error = (
+                    resultado.get("mensaje")
+                    or resultado.get("error")
+                    or "No pude completar la investigación."
+            )
+
+            self._agregar_burbuja(autor, mensaje_error, tipo="ia")
+            self._desbloquear_ui()
+
+            if self.caja_rapida_externa is not None:
+                self.caja_rapida_externa.mostrar_respuesta(mensaje_error)
+
+            if self.voz_activada:
+                hablar(
+                    mensaje_error,
+                    self.config.get("voz_tts"),
+                    self.config.get("voz_velocidad", 1.0),
+                    self.config.get("voz_tono", 0.0),
+                )
+            return
+
+        self._agregar_burbuja_investigacion(resultado)
+        self._desbloquear_ui()
+
+        texto_voz = resultado.get("respuesta_voz", "Investigación completada.")
+
+        if self.caja_rapida_externa is not None:
+            self.caja_rapida_externa.mostrar_respuesta(texto_voz)
+
+        if self.voz_activada:
+            hablar(
+                texto_voz,
+                self.config.get("voz_tts"),
+                self.config.get("voz_velocidad", 1.0),
+                self.config.get("voz_tono", 0.0),
+            )
+
+    def _formatear_investigacion_texto(self, resultado: dict) -> str:
+        """
+        Convierte la investigación a texto plano para copiar/transcripción.
+        Versión mejorada con soporte para campos especializados.
+        """
+        datos = resultado.get("datos", {})
+        fuentes = resultado.get("fuentes", [])
+
+        lineas = []
+
+        titulo = datos.get("titulo", "Investigación")
+        lineas.append(titulo)
+        lineas.append("")
+
+        if datos.get("nivel_confianza"):
+            lineas.append(f"Confianza: {datos.get('nivel_confianza')}")
+            lineas.append("")
+
+        if datos.get("resumen"):
+            lineas.append("Resumen:")
+            lineas.append(datos["resumen"])
+            lineas.append("")
+
+        # Notación matemática
+        if datos.get("notacion_matematica"):
+            lineas.append("Definición formal / Fórmula:")
+            lineas.append(datos["notacion_matematica"])
+            lineas.append("")
+
+        # Ejemplo práctico
+        if datos.get("ejemplo_practico"):
+            lineas.append("Ejemplo práctico paso a paso:")
+            lineas.append(datos["ejemplo_practico"])
+            lineas.append("")
+
+        # Ejemplo de código
+        if datos.get("ejemplo_codigo"):
+            lineas.append("Ejemplo de código:")
+            lineas.append(datos["ejemplo_codigo"])
+            lineas.append("")
+
+        if datos.get("puntos_clave"):
+            lineas.append("Puntos clave:")
+            for punto in datos["puntos_clave"]:
+                lineas.append(f"- {punto}")
+            lineas.append("")
+
+        # Aplicaciones
+        if datos.get("aplicaciones"):
+            lineas.append("Aplicaciones prácticas:")
+            for app in datos["aplicaciones"]:
+                lineas.append(f"→ {app}")
+            lineas.append("")
+
+        # Mejores prácticas (programación)
+        if datos.get("mejores_practicas"):
+            lineas.append("Mejores prácticas:")
+            for practica in datos["mejores_practicas"]:
+                lineas.append(f"✓ {practica}")
+            lineas.append("")
+
+        if datos.get("analisis"):
+            lineas.append("Análisis:")
+            lineas.append(datos["analisis"])
+            lineas.append("")
+
+        if datos.get("conclusion"):
+            lineas.append("Conclusión:")
+            lineas.append(datos["conclusion"])
+            lineas.append("")
+
+        if fuentes:
+            lineas.append("Fuentes consultadas:")
+            for fuente in fuentes:
+                titulo_fuente = fuente.get("titulo") or fuente.get("dominio", "")
+                url = fuente.get("url", "")
+                fid = fuente.get("id", "?")
+                lineas.append(f"[{fid}] {titulo_fuente}")
+                if url:
+                    lineas.append(url)
+            lineas.append("")
+
+        return "\n".join(lineas).strip()
+
+    def _agregar_burbuja_investigacion(self, resultado: dict):
+        """
+        Burbuja especial para investigación profunda.
+        Versión mejorada con soporte para ejemplos matemáticos y código.
+        """
+        autor = self.config.get("nombre_ia", "Zerai")
+        hora_str = datetime.now().strftime("%H:%M")
+
+        datos = resultado.get("datos", {})
+        fuentes = resultado.get("fuentes", [])
+
+        texto_plano = self._formatear_investigacion_texto(resultado)
+
+        self.transcript_lines.append(
+            f"[{hora_str}] {autor}: {texto_plano}"
+        )
+        indice_transcript = len(self.transcript_lines) - 1
+
+        contenedor = ctk.CTkFrame(self.scroll_chat, fg_color="transparent")
+        contenedor.pack(fill="x", padx=10, pady=5)
+
+        burbuja = ctk.CTkFrame(
+            contenedor,
+            fg_color=COLOR_BUBBLE_INVESTIGACION,
+            corner_radius=14
+        )
+        burbuja.pack(fill="x")
+
+        header = ctk.CTkFrame(burbuja, fg_color="transparent")
+        header.pack(fill="x", padx=12, pady=(8, 0))
+
+        ctk.CTkLabel(
+            header,
+            text=f"🧠 {autor} • Investigación",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=COLOR_ACCENT_INVESTIGACION
+        ).pack(side="left")
+
+        ctk.CTkLabel(
+            header,
+            text=hora_str,
+            font=ctk.CTkFont(size=9),
+            text_color=COLOR_TEXTO_HORA
+        ).pack(side="left", padx=(6, 0))
+
+        ctk.CTkButton(
+            header,
+            text="⧉",
+            width=20,
+            height=18,
+            corner_radius=4,
+            fg_color="transparent",
+            text_color="gray50",
+            hover_color="#2A2A2A",
+            font=ctk.CTkFont(size=11),
+            command=lambda t=texto_plano: self._copiar_texto(
+                t,
+                "Investigación copiada"
+            )
+        ).pack(side="right")
+
+        contenido = ctk.CTkFrame(burbuja, fg_color="transparent")
+        contenido.pack(fill="x", padx=12, pady=(2, 10))
+
+        wrap = self._calcular_wraplength()
+        labels_extra = []
+
+        def agregar_seccion(titulo_seccion: str, texto_seccion: str):
+            if not texto_seccion:
+                return
+
+            lbl_titulo = ctk.CTkLabel(
+                contenido,
+                text=titulo_seccion,
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=COLOR_ACCENT_IA,
+                anchor="w",
+                justify="left"
+            )
+            lbl_titulo.pack(fill="x", pady=(8, 0))
+            labels_extra.append(lbl_titulo)
+            self._bubble_labels.append(lbl_titulo)
+
+            lbl_texto = ctk.CTkLabel(
+                contenido,
+                text=texto_seccion,
+                justify="left",
+                wraplength=wrap,
+                anchor="w"
+            )
+            lbl_texto.pack(fill="x")
+            labels_extra.append(lbl_texto)
+            self._bubble_labels.append(lbl_texto)
+
+        def agregar_seccion_monoespaciada(titulo_seccion: str, texto_seccion: str):
+            """Para código y matemáticas que necesitan alineación fija."""
+            if not texto_seccion:
+                return
+
+            lbl_titulo = ctk.CTkLabel(
+                contenido,
+                text=titulo_seccion,
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=COLOR_ACCENT_IA,
+                anchor="w",
+                justify="left"
+            )
+            lbl_titulo.pack(fill="x", pady=(8, 0))
+            labels_extra.append(lbl_titulo)
+            self._bubble_labels.append(lbl_titulo)
+
+            # Frame con fondo oscuro para código/matemáticas
+            frame_codigo = ctk.CTkFrame(
+                contenido,
+                fg_color="#0F1215",
+                corner_radius=8
+            )
+            frame_codigo.pack(fill="x", pady=(0, 8))
+
+            lbl_codigo = ctk.CTkLabel(
+                frame_codigo,
+                text=texto_seccion,
+                justify="left",
+                font=ctk.CTkFont(family="Consolas", size=11),
+                text_color="#E0E0E0",
+                anchor="w"
+            )
+            lbl_codigo.pack(fill="x", padx=12, pady=8)
+            labels_extra.append(lbl_codigo)
+            self._bubble_labels.append(lbl_codigo)
+
+        if datos.get("titulo"):
+            lbl_titulo_principal = ctk.CTkLabel(
+                contenido,
+                text=datos["titulo"],
+                font=ctk.CTkFont(size=14, weight="bold"),
+                text_color=COLOR_ACCENT_INVESTIGACION,
+                justify="left",
+                wraplength=wrap,
+                anchor="w"
+            )
+            lbl_titulo_principal.pack(fill="x", pady=(2, 6))
+            labels_extra.append(lbl_titulo_principal)
+            self._bubble_labels.append(lbl_titulo_principal)
+
+        confianza = datos.get("nivel_confianza", "media")
+        color_confianza = {
+            "alta": "#2F855A",
+            "media": "#B7791F",
+            "baja": "#B83A3A",
+        }.get(confianza, "#B7791F")
+
+        pill_confianza = ctk.CTkFrame(
+            contenido,
+            fg_color=color_confianza,
+            corner_radius=8
+        )
+        pill_confianza.pack(anchor="w", pady=(0, 6))
+
+        lbl_confianza = ctk.CTkLabel(
+            pill_confianza,
+            text=f"Confianza: {confianza}",
+            font=ctk.CTkFont(size=11),
+            text_color="white"
+        )
+        lbl_confianza.pack(padx=8, pady=2)
+        labels_extra.append(lbl_confianza)
+
+        if datos.get("resumen"):
+            agregar_seccion("Resumen", datos["resumen"])
+
+        # Notación matemática (con formato especial)
+        if datos.get("notacion_matematica"):
+            agregar_seccion_monoespaciada(
+                "Definición formal / Fórmula",
+                datos["notacion_matematica"]
+            )
+
+        # Ejemplo práctico (con formato especial)
+        if datos.get("ejemplo_practico"):
+            agregar_seccion_monoespaciada(
+                "Ejemplo práctico paso a paso",
+                datos["ejemplo_practico"]
+            )
+
+        # Ejemplo de código (con formato especial)
+        if datos.get("ejemplo_codigo"):
+            agregar_seccion_monoespaciada(
+                "Ejemplo de código",
+                datos["ejemplo_codigo"]
+            )
+
+        if datos.get("puntos_clave"):
+            lbl_puntos_titulo = ctk.CTkLabel(
+                contenido,
+                text="Puntos clave",
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=COLOR_ACCENT_IA,
+                anchor="w",
+                justify="left"
+            )
+            lbl_puntos_titulo.pack(fill="x", pady=(8, 0))
+            labels_extra.append(lbl_puntos_titulo)
+            self._bubble_labels.append(lbl_puntos_titulo)
+
+            for punto in datos["puntos_clave"]:
+                lbl_punto = ctk.CTkLabel(
+                    contenido,
+                    text=f"• {punto}",
+                    justify="left",
+                    wraplength=wrap,
+                    anchor="w"
+                )
+                lbl_punto.pack(fill="x")
+                labels_extra.append(lbl_punto)
+                self._bubble_labels.append(lbl_punto)
+
+        # Aplicaciones
+        if datos.get("aplicaciones"):
+            lbl_apps_titulo = ctk.CTkLabel(
+                contenido,
+                text="Aplicaciones prácticas",
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=COLOR_ACCENT_IA,
+                anchor="w",
+                justify="left"
+            )
+            lbl_apps_titulo.pack(fill="x", pady=(8, 0))
+            labels_extra.append(lbl_apps_titulo)
+            self._bubble_labels.append(lbl_apps_titulo)
+
+            for app in datos["aplicaciones"]:
+                lbl_app = ctk.CTkLabel(
+                    contenido,
+                    text=f"→ {app}",
+                    justify="left",
+                    wraplength=wrap,
+                    anchor="w"
+                )
+                lbl_app.pack(fill="x")
+                labels_extra.append(lbl_app)
+                self._bubble_labels.append(lbl_app)
+
+        if datos.get("analisis"):
+            agregar_seccion("Análisis", datos["analisis"])
+
+        if datos.get("conclusion"):
+            agregar_seccion("Conclusión", datos["conclusion"])
+
+        if fuentes:
+            lbl_fuentes_titulo = ctk.CTkLabel(
+                contenido,
+                text="Fuentes consultadas",
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=COLOR_ACCENT_SISTEMA,
+                anchor="w",
+                justify="left"
+            )
+            lbl_fuentes_titulo.pack(fill="x", pady=(10, 0))
+            labels_extra.append(lbl_fuentes_titulo)
+            self._bubble_labels.append(lbl_fuentes_titulo)
+
+            for fuente in fuentes:
+                titulo_fuente = fuente.get("titulo") or fuente.get("dominio", "")
+                url = fuente.get("url", "")
+                fid = fuente.get("id", "?")
+
+                texto_fuente = f"[{fid}] {titulo_fuente}"
+                if url:
+                    texto_fuente += f"\n{url}"
+
+                lbl_fuente = ctk.CTkLabel(
+                    contenido,
+                    text=texto_fuente,
+                    justify="left",
+                    wraplength=wrap,
+                    anchor="w",
+                    font=ctk.CTkFont(size=11),
+                    text_color="gray70"
+                )
+                lbl_fuente.pack(fill="x", pady=(2, 0))
+                labels_extra.append(lbl_fuente)
+                self._bubble_labels.append(lbl_fuente)
+
+        item = {
+            "tipo": "ia",
+            "autor": autor,
+            "texto": texto_plano,
+            "contenedor": contenedor,
+            "burbuja": burbuja,
+            "label": labels_extra[0] if labels_extra else None,
+            "labels_extra": labels_extra,
+            "indice_transcript": indice_transcript,
+            "_editando": False,
+        }
+
+        self._mensajes.append(item)
+        self._auto_scroll()
 
     # ======================================================================
     # COPIAR AL PORTAPAPELES
@@ -1184,6 +1710,7 @@ class ChatTab(ctk.CTkFrame):
         if not self.transcript_lines:
             self._mostrar_toast("No hay nada que copiar todavía")
             return
+
         texto_completo = "\n\n".join(linea for linea in self.transcript_lines if linea)
         self._copiar_texto(texto_completo, "Chat completo copiado al portapapeles")
 
@@ -1218,19 +1745,22 @@ class ChatTab(ctk.CTkFrame):
 
     def _alternar_voz(self):
         self.voz_activada = not self.voz_activada
+
         if self.voz_activada:
             self.btn_toggle_voz.configure(text="Voz activada", fg_color=COLOR_BTN_LIBERAR)
         else:
-            detener_habla()  # corta de inmediato si estaba hablando algo
+            detener_habla()
             self.btn_toggle_voz.configure(text="Voz desactivada", fg_color=COLOR_BTN_APAGAR)
 
     def _hilo_liberar_ram(self):
         exito = liberar_vram()
+
         mensaje = (
             "RAM liberada. El próximo mensaje recargará el modelo (tardará un poco más esa vez)."
             if exito else
             "No se pudo liberar la RAM. Revisa que Ollama esté corriendo."
         )
+
         self.after(0, lambda: self._agregar_burbuja("Sistema", mensaje, tipo="sistema"))
         self.after(0, lambda: self.btn_liberar_ram.configure(state="normal"))
 
@@ -1242,6 +1772,7 @@ class ChatTab(ctk.CTkFrame):
 
     def _hilo_despertar(self):
         exito = precargar_modelo_chat()
+
         if exito:
             self.after(0, lambda: self._agregar_burbuja("Sistema", "Modelo en memoria. Iniciando saludo...", tipo="sistema"))
             self.after(0, lambda: self._bloquear_ui(procesando=True))
@@ -1260,9 +1791,11 @@ class ChatTab(ctk.CTkFrame):
     def _detener_generacion(self):
         self.generacion_abortada = True
         threading.Thread(target=liberar_vram, daemon=True).start()
+
         self._agregar_burbuja("Sistema", "Generación detenida por el usuario.", tipo="sistema")
         self._set_estado_modelo("dormido")
         self._desbloquear_ui()
+
         if self.caja_rapida_externa is not None:
             self.caja_rapida_externa._volver_a_modo_escritura()
 
@@ -1275,6 +1808,7 @@ class ChatTab(ctk.CTkFrame):
         self.btn_imagen.configure(state="disabled")
         self.btn_liberar_ram.configure(state="disabled")
         self.btn_regenerar.configure(state="disabled")
+        self.btn_investigar.configure(state="disabled")
 
         if procesando:
             self.btn_apagar.configure(state="disabled")
@@ -1299,6 +1833,8 @@ class ChatTab(ctk.CTkFrame):
         self.btn_detener.configure(state="disabled")
         self.btn_liberar_ram.configure(state="normal")
         self.btn_regenerar.configure(state="normal")
+        self.btn_investigar.configure(state="normal")
+
         if self.lbl_estado.cget("text") == "🟡 Pensando...":
             self._set_estado_modelo("listo")
 
@@ -1310,6 +1846,7 @@ class ChatTab(ctk.CTkFrame):
             title="Selecciona un archivo para el RAG",
             filetypes=[("Documentos soportados", "*.pdf *.docx *.txt")]
         )
+
         if ruta:
             self.archivo_adjunto = ruta
             nombre = os.path.basename(ruta)
@@ -1326,27 +1863,26 @@ class ChatTab(ctk.CTkFrame):
     # ======================================================================
     def _nuevo_chat(self):
         reiniciar_memoria()
+
         for widget in self.scroll_chat.winfo_children():
             widget.destroy()
+
         self.transcript_lines.clear()
         self._bubble_labels.clear()
         self._mensajes.clear()
+
         self.ultimo_mensaje_usuario = ""
         self.ultimo_texto_adjunto = ""
         self.ultimo_modo_codigo = False
+        self.ultimo_modo_investigacion = False
+
         self._agregar_burbuja("Sistema", "Historial limpiado. Contexto en cero.", tipo="sistema")
 
     def solicitar_confirmacion_voz(self, resultado: dict):
-        """Muestra un cuadro para confirmar o corregir una palabra que el
-        micrófono no transcribió con suficiente confianza, ANTES de enviar
-        el mensaje. Si el usuario corrige la palabra, se guarda en el
-        vocabulario del perfil para que la próxima vez se reconozca sola.
-
-        CAMBIO: si voice_input.py detectó que la palabra dudosa se parece a
-        un término ya conocido (ej. "Esporí" -> "Spore"), se precarga esa
-        SUGERENCIA en vez de la transcripción cruda -- así el usuario solo
-        tiene que confirmar con Enter en vez de volver a escribir "Spore"
-        cada vez que Whisper lo transcribe distinto."""
+        """
+        Muestra un cuadro para confirmar o corregir una palabra que el
+        micrófono no transcribió con suficiente confianza.
+        """
         texto_completo = resultado.get("texto", "")
         palabra_dudosa = resultado.get("palabra_dudosa", "")
         sugerencia = resultado.get("sugerencia")
@@ -1363,7 +1899,8 @@ class ChatTab(ctk.CTkFrame):
             texto_pregunta = f'¿Dijiste "{sugerencia}"? No estoy segura.'
 
         ctk.CTkLabel(
-            ventana, text=texto_pregunta,
+            ventana,
+            text=texto_pregunta,
             font=ctk.CTkFont(size=13)
         ).pack(anchor="w", padx=20, pady=(20, 4))
 
@@ -1375,14 +1912,19 @@ class ChatTab(ctk.CTkFrame):
 
         if sugerencia:
             ctk.CTkLabel(
-                ventana, text=f'Whisper transcribió: "{palabra_dudosa}"',
-                font=ctk.CTkFont(size=10), text_color="gray50"
+                ventana,
+                text=f'Whisper transcribió: "{palabra_dudosa}"',
+                font=ctk.CTkFont(size=10),
+                text_color="gray50"
             ).pack(anchor="w", padx=20, pady=(0, 6))
 
         ctk.CTkLabel(
-            ventana, text=f'Mensaje completo: "{texto_completo}"',
-            font=ctk.CTkFont(size=11), text_color="gray60",
-            wraplength=390, justify="left"
+            ventana,
+            text=f'Mensaje completo: "{texto_completo}"',
+            font=ctk.CTkFont(size=11),
+            text_color="gray60",
+            wraplength=390,
+            justify="left"
         ).pack(fill="x", padx=20, pady=(0, 16))
 
         fila_botones = ctk.CTkFrame(ventana, fg_color="transparent")
@@ -1391,14 +1933,11 @@ class ChatTab(ctk.CTkFrame):
         def confirmar_y_enviar():
             palabra_final = entry_palabra.get().strip()
             texto_final = texto_completo
-
             palabra_dudosa_limpia = palabra_dudosa.strip(",.!¿?").lower()
+
             if palabra_final and palabra_final.lower() != palabra_dudosa_limpia:
-                # El usuario confirmó/corrigió la palabra: la reemplaza en el
-                # texto y la guarda en el vocabulario del perfil para la
-                # próxima vez (esto aplica igual si vino de la sugerencia
-                # auto-rellenada o si el usuario la escribió a mano).
                 texto_final = texto_completo.replace(palabra_dudosa, palabra_final)
+
                 try:
                     from services.voice.voice_input import guardar_correccion_vocabulario
                     guardar_correccion_vocabulario(palabra_final)
@@ -1413,14 +1952,24 @@ class ChatTab(ctk.CTkFrame):
             self._mostrar_toast("Mensaje de voz descartado")
 
         ctk.CTkButton(
-            fila_botones, text="✓ Enviar", width=110, corner_radius=8,
-            fg_color=COLOR_BTN_DESPERTAR, hover_color=COLOR_BTN_DESPERTAR_HOVER,
+            fila_botones,
+            text="✓ Enviar",
+            width=110,
+            corner_radius=8,
+            fg_color=COLOR_BTN_DESPERTAR,
+            hover_color=COLOR_BTN_DESPERTAR_HOVER,
             command=confirmar_y_enviar
         ).pack(side="left", padx=(0, 10))
 
         ctk.CTkButton(
-            fila_botones, text="✕ Cancelar", width=110, corner_radius=8,
-            fg_color="transparent", border_width=1, border_color="gray40", text_color="gray70",
+            fila_botones,
+            text="✕ Cancelar",
+            width=110,
+            corner_radius=8,
+            fg_color="transparent",
+            border_width=1,
+            border_color="gray40",
+            text_color="gray70",
             hover_color="#242424",
             command=cancelar
         ).pack(side="left")
@@ -1428,15 +1977,11 @@ class ChatTab(ctk.CTkFrame):
         ventana.bind("<Return>", lambda _e: confirmar_y_enviar())
 
     def recibir_texto_de_voz(self, texto: str):
-        """Se llama desde app_window.py cuando el pipeline de voz (Vosk +
-        verificación de hablante) ya transcribió y etiquetó un mensaje.
-        Se mete el texto en el campo de entrada, igual que si el usuario
-        lo hubiera tecleado, y se envía por el mismo camino de siempre
-        (_enviar_mensaje) -- así no se duplica lógica de inyección de
-        identidad, adjuntos, modo código, etc."""
+        """
+        Se llama desde app_window.py cuando el pipeline de voz ya transcribió
+        y etiquetó un mensaje.
+        """
         if self.btn_enviar.cget("state") == "disabled":
-            # Hay una generación en curso; no se pisa el campo de entrada
-            # ni se dispara un segundo envío mientras Zerai sigue pensando.
             self._mostrar_toast("Zerai sigue procesando, espera un momento")
             return
 
@@ -1455,18 +2000,17 @@ class ChatTab(ctk.CTkFrame):
             return
 
         modo_codigo = self.chk_modo_codigo.get() == 1
-
         mensaje = inyectar_identidad_oculta(mensaje_crudo)
 
         texto_burbuja = mensaje
         if ruta_adjunto:
             texto_burbuja += f"\n📄 Adjunto: {os.path.basename(ruta_adjunto)}"
 
-        # Al usar la variable 'mensaje' ya modificada, se pintará en tu pantalla
         self._agregar_burbuja("Tú", texto_burbuja.strip(), tipo="usuario")
 
         self.entry_mensaje.delete(0, "end")
         self._quitar_archivo()
+
         self._bloquear_ui(procesando=True)
 
         threading.Thread(
@@ -1477,6 +2021,7 @@ class ChatTab(ctk.CTkFrame):
 
     def _hilo_extraccion_e_inferencia(self, mensaje: str, ruta_archivo: str, modo_codigo: bool):
         texto_extraido = ""
+
         if ruta_archivo:
             try:
                 texto_extraido = extraer_texto_archivo(ruta_archivo)
@@ -1484,19 +2029,27 @@ class ChatTab(ctk.CTkFrame):
                 self.after(0, self._finalizar_respuesta, "⚠️ Error I/O", f"Fallo al procesar documento: {str(e)}")
                 return
 
-        # Se guarda para que "Regenerar" pueda volver a pedir exactamente
-        # esta misma pregunta (con el mismo adjunto ya extraído y el mismo
-        # modo) si la respuesta no le gustó al usuario.
         self.ultimo_mensaje_usuario = mensaje
         self.ultimo_texto_adjunto = texto_extraido
         self.ultimo_modo_codigo = modo_codigo
+        self.ultimo_modo_investigacion = False
 
-        self._obtener_respuesta(mensaje, es_saludo_oculto=False, texto_adjunto=texto_extraido, modo_codigo=modo_codigo)
+        self._obtener_respuesta(
+            mensaje,
+            es_saludo_oculto=False,
+            texto_adjunto=texto_extraido,
+            modo_codigo=modo_codigo
+        )
 
     def _obtener_respuesta(self, mensaje: str, es_saludo_oculto: bool = False, texto_adjunto: str = "", modo_codigo: bool = False):
         autor = self.config.get("nombre_ia", "ZeraiME")
+
         try:
-            respuesta = invocar_ia(mensaje, texto_adjunto=texto_adjunto, modo_codigo=modo_codigo)
+            respuesta = invocar_ia(
+                mensaje,
+                texto_adjunto=texto_adjunto,
+                modo_codigo=modo_codigo
+            )
         except Exception as e:
             autor = "⚠️ Sistema"
             respuesta = f"Excepción en LLM: {str(e)}"
@@ -1506,8 +2059,7 @@ class ChatTab(ctk.CTkFrame):
     def _finalizar_respuesta(self, autor: str, respuesta: str):
         if self.generacion_abortada:
             self.generacion_abortada = False
-            # Si se abortó mientras la cajita rápida decía "pensando...",
-            # hay que devolverla a modo escritura o queda trabada.
+
             if self.caja_rapida_externa is not None:
                 self.caja_rapida_externa._volver_a_modo_escritura()
             return
@@ -1515,26 +2067,26 @@ class ChatTab(ctk.CTkFrame):
         self._agregar_burbuja(autor, respuesta, tipo="ia")
         self._desbloquear_ui()
 
-        # La cajita de escritura rápida (junto al avatar) muestra ahora la
-        # respuesta en modo teleprompter. Esto también reactiva su entry,
-        # que quedó deshabilitado con "Zerai está pensando...". Se llama
-        # SIEMPRE (incluso si hubo error) para que nunca se quede trabada.
         if self.caja_rapida_externa is not None:
             self.caja_rapida_externa.mostrar_respuesta(respuesta)
 
         if self.voz_activada and not autor.startswith("⚠️"):
             hablar(
-                respuesta, self.config.get("voz_tts"),
+                respuesta,
+                self.config.get("voz_tts"),
                 self.config.get("voz_velocidad", 1.0),
                 self.config.get("voz_tono", 0.0),
             )
 
     def _mostrar_alerta_autonoma(self, texto: str):
         autor = self.config.get("nombre_ia", "IA")
+
         self.after(0, self._agregar_burbuja, autor, texto, "ia")
+
         if self.voz_activada:
             self.after(0, lambda: hablar(
-                texto, self.config.get("voz_tts"),
+                texto,
+                self.config.get("voz_tts"),
                 self.config.get("voz_velocidad", 1.0),
                 self.config.get("voz_tono", 0.0),
             ))
