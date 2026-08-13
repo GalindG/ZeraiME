@@ -1,93 +1,7 @@
-"""
-corrector_genero.py
-====================
-Post-procesador gramatical para las respuestas de un asistente de IA en
-español (corrige concordancia de género IA/usuario, persona verbal,
-número y participios).
-
-QUÉ CAMBIÓ RESPECTO A LA VERSIÓN ANTERIOR
-------------------------------------------
-1. BUG CRÍTICO CORREGIDO: `flags=re.IGNOREaCASE` (typo) hacía que
-   `corregir_genero()` lanzara `AttributeError` en TODAS las llamadas.
-   Esos dos bucles regex quedaron eliminados por completo: lo que hacían
-   ("tú tiene" -> "tú tienes", "yo quieres" -> "yo quiero" sólo cuando el
-   sujeto está pegado al verbo) ahora lo hace, mejor, el motor de
-   dependencias de más abajo, que no necesita que estén pegados.
-
-2. BUG DE ORTOGRAFÍA CORREGIDO: en el participio invariable, las
-   terminaciones "adas"/"idas" se recortaban con `forma[:-3]` en vez de
-   `forma[:-2]`, lo que producía basura tipo "cansadas" -> "cansao" en
-   vez de "cansado".
-
-3. SE ELIMINÓ EL DICCIONARIO FIJO DE ~40 PALABRAS (MASC_A_FEM/FEM_A_MASC)
-   y se reemplazó por un INFLECTOR MORFOLÓGICO POR REGLAS
-   (`inflect_gender`): maneja automáticamente cualquier adjetivo regular
-   (-o/-a, -or/-ora, -ón/-ona) en vez de solo los ~38 que alguien haya
-   escrito a mano, y sólo usa diccionario para las pocas excepciones
-   genuinamente irregulares del español (hombre/mujer, rey/reina...).
-
-4. SE ELIMINÓ LA "MÁQUINA DE ESTADOS POR PALABRA DISPARADORA CERCANA"
-   (el PASO C original). Ahora el referente (IA / Usuario) se determina
-   con el ÁRBOL DE DEPENDENCIAS real de la oración, igual que ya hacías
-   en `_corregir_persona_verbal`, generalizado a género y número.
-
-5. SE FUSIONARON 5 PASADAS DE spaCy SOBRE EL MISMO TEXTO EN 1 SOLA.
-
-6. LA HEURÍSTICA POR DISTANCIA DE PALABRAS de
-   `_concordancia_estado_dispositivo` se sustituyó por la relación de
-   dependencia real (sujeto de la cópula).
-
-7. BUG CORREGIDO: "mayor"/"menor" (y toda la familia de comparativos y
-   adjetivos de posición terminados en "-or": mejor, peor, superior,
-   inferior, anterior, posterior, exterior, interior, ulterior) se
-   autocorregían a "mayora"/"menora" porque la regla genérica
-   `endswith("or") -> +"a"` no distingue entre el "-or" AGENTIVO
-   (trabajador->trabajadora, sí tiene forma femenina) y el "-or"
-   COMPARATIVO/DE POSICIÓN (mayor, no tiene forma femenina). Se agregó
-   `_ADJETIVOS_OR_INVARIABLES` con esa lista, comprobada ANTES de
-   aplicar la regla "+a". Mismo problema con "cortés"/"descortés"
-   (invariables) frente a gentilicios reales como "francés"->"francesa",
-   que sí cambian: se agregó `_ADJETIVOS_ES_INVARIABLES`.
-
-8. PALABRAS AMPLIADAS EN LOS DICCIONARIOS/CONJUNTOS DE EXCEPCIONES, para
-   cubrir más casos que podían romperse igual que "mayor/menor":
-   - `_IRREG_MASC_A_FEM`: se agregaron pares irregulares reales que
-     antes NO estaban (jefe/jefa, presidente/presidenta, cliente/
-     clienta, dependiente/dependienta, sirviente/sirvienta, monje/monja,
-     conde/condesa, duque/duquesa, príncipe/princesa, sacerdote/
-     sacerdotisa, profeta/profetisa, poeta/poetisa, emperador/
-     emperatriz, macho/hembra, padrastro/madrastra, compadre/comadre,
-     barón/baronesa, héroe/heroína, tigre/tigresa, zar/zarina, abad/
-     abadesa, sultán/sultana). Varias de estas terminan en "e", que es
-     justo el sufijo que la regla `_SUFIJOS_INVARIABLES_CORTOS` marca
-     como invariable por defecto -- sin estar en el diccionario, "jefe"
-     se quedaba sin corregir nunca a "jefa". Al estar en el diccionario
-     quedan excluidas de esa regla genérica automáticamente.
-   - `_MASCULINOS_TERMINADOS_EN_A`: se agregaron más sustantivos de
-     origen griego que NO deben convertirse a "-o" (axioma, emblema,
-     fonema, lexema, melodrama, monograma, organigrama, pentagrama,
-     epigrama, anagrama, holograma).
-   - `_ADJETIVOS_ON_INVARIABLES`: colores/adjetivos terminados en "-ón"
-     que no llevan "-ona" (marrón).
-
-QUÉ NO CAMBIÓ (Y POR QUÉ SIGUE USANDO REGEX)
-----------------------------------------------
-`FRASES_RARAS_BASE` y las tablas de "escudo de identidad" /
-"silenciador técnico" (`_obtener_frases_dinamicas`) se dejaron con
-regex, a propósito: son sustituciones de FRASES FIJAS conocidas que el
-modelo pequeño repite ("me mueres", "para usted", etc.), no decisiones
-gramaticales. Regex es la herramienta correcta ahí.
-
-MODO DE RESPALDO SIN spaCy
-----------------------------
-Si el modelo `es_core_news_md` no está disponible, el motor de
-dependencias se salta y sólo se aplican las tablas de frases fijas y
-los ajustes de número/artículo por regex ligero que ya tenías. Se
-avisa por consola.
-"""
-
 import re
 import difflib
+import subprocess
+import sys
 
 try:
     import spacy
@@ -165,6 +79,28 @@ _SUFIJOS_INVARIABLES_CORTOS = ("ente", "ante", "az", "iz", "e")
 
 _PATRON_BIENVENIDA = re.compile(r"\bbienvenid[oa]s?\b", re.IGNORECASE)
 
+
+def _cargar_o_descargar_spacy():
+    try:
+        import spacy
+        return spacy.load("es_core_news_md")
+    except OSError:
+        print("[SPACY] Modelo 'es_core_news_md' no encontrado, descargando (una sola vez)...")
+        try:
+            subprocess.run(
+                [sys.executable, "-m", "spacy", "download", "es_core_news_md"],
+                check=True,
+            )
+            import spacy
+            return spacy.load("es_core_news_md")
+        except Exception as e:
+            print(f"[AVISO] No se pudo descargar el modelo de spaCy: {e}")
+            return None
+    except Exception as e:
+        print(f"[AVISO] spaCy no disponible, se usa el corrector de respaldo (menos preciso): {e}")
+        return None
+
+_nlp_es = _cargar_o_descargar_spacy()
 
 def _corregir_bienvenida(texto: str, sexo_usuario: str) -> str:
     """'Bienvenido/a' casi siempre es un saludo dirigido al usuario, sin

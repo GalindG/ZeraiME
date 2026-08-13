@@ -1,23 +1,191 @@
 import subprocess
 import requests
 import time
+import os
+import re
+import glob
+import shutil
+import json
 
 from model.constantes import MODELO_CHAT, MODELO_CODIGO
 
-# Modelos que ZeraiME necesita para funcionar. Antes era una copia literal
-# de MODELO_CHAT/MODELO_CODIGO de ai_agent.py que había que mantener
-# sincronizada a mano; ahora ambos archivos leen de model/constantes.py,
-# así que un cambio de modelo solo se hace en un lugar.
 MODELOS_REQUERIDOS = (MODELO_CHAT, MODELO_CODIGO)
+
+RUTA_OLLAMA_EXE = r"C:\Ollama\ollama.exe"
+
+CREATE_NO_WINDOW = 0x08000000
+
+PATRONES_GPU_INTEGRADA = (
+    re.compile(r"AMD Radeon\(TM\) Graphics", re.IGNORECASE),
+    re.compile(r"AMD Radeon Graphics", re.IGNORECASE),
+    re.compile(r"Radeon\s*\(?TM\)?\s*Vega\s*\d+\s*Graphics", re.IGNORECASE),
+    re.compile(r"\b\d{3}M\b", re.IGNORECASE),
+)
+
+TABLA_GFX_OVERRIDE = (
+    (re.compile(r"RX\s*90\d{2}", re.IGNORECASE), None),
+    (re.compile(r"RX\s*7\d{3}", re.IGNORECASE), "11.0.0"),
+    (re.compile(r"RX\s*6[89]00", re.IGNORECASE), None),
+    (re.compile(r"RX\s*6\d{3}", re.IGNORECASE), "10.3.0"),
+    (re.compile(r"RX\s*5[5-7]00", re.IGNORECASE), "10.1.0"),
+    (re.compile(r"Radeon VII", re.IGNORECASE), None),
+    (re.compile(r"Vega\s*(56|64)", re.IGNORECASE), "9.0.0"),
+    (re.compile(r"Instinct MI\d+", re.IGNORECASE), None),
+    (re.compile(r"Radeon Pro W\d+", re.IGNORECASE), None),
+)
+
+
+def _resolver_ejecutable_ollama() -> str:
+    if os.path.exists(RUTA_OLLAMA_EXE):
+        return RUTA_OLLAMA_EXE
+    return shutil.which("ollama") or "ollama"
+
+
+def _listar_gpus_amd() -> list:
+    try:
+        salida = subprocess.check_output(
+            ["wmic", "path", "win32_VideoController", "get", "name"],
+            stderr=subprocess.DEVNULL,
+            creationflags=CREATE_NO_WINDOW,
+            text=True,
+        )
+    except Exception:
+        return []
+
+    nombres = [l.strip() for l in salida.splitlines() if l.strip() and l.strip().lower() != "name"]
+    return [n for n in nombres if "amd" in n.lower() or "radeon" in n.lower()]
+
+
+def _carpeta_rocm(ejecutable: str) -> str:
+    if not os.path.isabs(ejecutable) or not os.path.exists(ejecutable):
+        return ""
+    base = os.path.dirname(ejecutable)
+    candidatos = glob.glob(os.path.join(base, "lib", "ollama", "rocm_v*"))
+    return os.path.basename(candidatos[0]) if candidatos else ""
+
+
+def _config_gpu_amd(ejecutable: str):
+    carpeta_rocm = _carpeta_rocm(ejecutable)
+    if not carpeta_rocm:
+        return None
+
+    for nombre in _listar_gpus_amd():
+        if any(p.search(nombre) for p in PATRONES_GPU_INTEGRADA):
+            continue
+        for patron, override in TABLA_GFX_OVERRIDE:
+            if patron.search(nombre):
+                env = {"OLLAMA_LLM_LIBRARY": carpeta_rocm}
+                if override:
+                    env["HSA_OVERRIDE_GFX_VERSION"] = override
+                return env
+    return None
+
+
+def _pid_escuchando_puerto(puerto: int):
+    try:
+        salida = subprocess.check_output(
+            ["netstat", "-ano", "-p", "TCP"],
+            stderr=subprocess.DEVNULL,
+            creationflags=CREATE_NO_WINDOW,
+            text=True,
+        )
+    except Exception:
+        return None
+
+    for linea in salida.splitlines():
+        partes = linea.split()
+        if len(partes) < 4:
+            continue
+        proto, local, estado = partes[0], partes[1], partes[3]
+        pid_str = partes[-1]
+        if proto == "TCP" and estado == "LISTENING" and local.endswith(f":{puerto}") and pid_str.isdigit():
+            return int(pid_str)
+    return None
+
+
+def _ruta_ejecutable_por_pid(pid: int) -> str:
+    try:
+        salida = subprocess.check_output(
+            ["wmic", "process", "where", f"ProcessId={pid}", "get", "ExecutablePath", "/format:csv"],
+            stderr=subprocess.DEVNULL,
+            creationflags=CREATE_NO_WINDOW,
+            text=True,
+        )
+    except Exception:
+        return ""
+
+    lineas = [l for l in salida.strip().splitlines() if l.strip()]
+    if len(lineas) < 2:
+        return ""
+    encabezado = lineas[0].split(",")
+    try:
+        idx_ruta = encabezado.index("ExecutablePath")
+    except ValueError:
+        return ""
+    partes = lineas[1].split(",")
+    if len(partes) <= idx_ruta:
+        return ""
+    return partes[idx_ruta].strip()
+
+
+def _liberar_puerto_si_es_incorrecto(ejecutable: str, puerto: int = 11434):
+    if not os.path.isabs(ejecutable) or not os.path.exists(ejecutable):
+        return
+
+    pid = _pid_escuchando_puerto(puerto)
+    if pid is None:
+        return
+
+    ruta = _ruta_ejecutable_por_pid(pid)
+
+    if ruta and os.path.normcase(ruta) == os.path.normcase(ejecutable):
+        return
+
+    try:
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/F", "/T"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=CREATE_NO_WINDOW,
+        )
+    except Exception:
+        pass
+
+    time.sleep(1.5)
+
+
+def _iniciar_ollama_en_segundo_plano(ejecutable: str):
+    env = os.environ.copy()
+    env.pop("HSA_OVERRIDE_GFX_VERSION", None)
+    env.pop("OLLAMA_LLM_LIBRARY", None)
+
+    config_gpu = _config_gpu_amd(ejecutable)
+    if config_gpu:
+        env.update(config_gpu)
+    else:
+        env["OLLAMA_VULKAN"] = "0"
+
+    cwd = os.path.dirname(ejecutable) if os.path.isabs(ejecutable) and os.path.exists(ejecutable) else None
+
+    ruta_log = os.path.join(os.environ.get("APPDATA", "."), "ZeraiME", "ollama_server.log")
+    os.makedirs(os.path.dirname(ruta_log), exist_ok=True)
+    log_file = open(ruta_log, "a", encoding="utf-8")
+    log_file.write(
+        f"\n----- Arranque {time.strftime('%Y-%m-%d %H:%M:%S')} "
+        f"(ejecutable={ejecutable}, cwd={cwd}, config_gpu={config_gpu}) -----\n"
+    )
+    log_file.flush()
+
+    return subprocess.Popen(
+        [ejecutable, "serve"],
+        creationflags=CREATE_NO_WINDOW,
+        stdout=log_file,
+        stderr=subprocess.STDOUT,
+        env=env,
+        cwd=cwd,
+    )
 
 
 def verificar_modelos_descargados(url_base: str = "http://localhost:11434") -> list:
-    """Consulta qué modelos tiene Ollama descargados y devuelve la lista de
-    los que FALTAN de MODELOS_REQUERIDOS (lista vacía = todo completo).
-
-    Se asume que Ollama ya está activo (llamar después de que
-    asegurar_ollama_activo() devuelva True) -- si el servidor no responde,
-    devuelve MODELOS_REQUERIDOS completa, ya que no se pudo verificar nada."""
     try:
         resp = requests.get(f"{url_base}/api/tags", timeout=3)
         resp.raise_for_status()
@@ -34,69 +202,116 @@ def verificar_modelos_descargados(url_base: str = "http://localhost:11434") -> l
     return faltantes
 
 
-def asegurar_ollama_activo():
-    """
-    Verifica si el servidor de Ollama ya está respondiendo en el puerto 11434.
-    Si no responde, lo lanza automáticamente en segundo plano de forma silenciosa.
+def descargar_modelo(nombre_modelo: str, url_base: str = "http://localhost:11434", callback_progreso=None) -> bool:
+    print(f"[SISTEMA] Descargando modelo '{nombre_modelo}'...")
+    if callback_progreso:
+        callback_progreso(None, f"Descargando '{nombre_modelo}'...")
 
-    Devuelve:
-        True             -> Ollama está activo y listo.
-        "no_instalado"   -> No se encontró el ejecutable 'ollama' (no está
-                             instalado o no está en el PATH). CAMBIO: antes
-                             devolvía False aquí, igual que cualquier otro
-                             fallo -- ahora se distingue este caso porque es
-                             el único donde tiene sentido mostrarle al
-                             usuario un botón para ir a descargar Ollama, en
-                             vez de un error genérico.
-        False            -> Ollama está instalado pero no logró levantar
-                             (timeout, puerto ocupado por otra cosa, etc.).
+    try:
+        with requests.post(
+                f"{url_base}/api/pull",
+                json={"model": nombre_modelo, "stream": True},
+                stream=True,
+                timeout=1800,
+        ) as resp:
+            resp.raise_for_status()
+            ultimo_porcentaje = -1
+            for linea in resp.iter_lines():
+                if not linea:
+                    continue
+                try:
+                    datos = json.loads(linea)
+                except json.JSONDecodeError:
+                    continue
 
-    NOTA: este True solo confirma que el SERVIDOR responde -- no que los
-    modelos estén descargados. Llama a verificar_modelos_descargados()
-    después de recibir True para saber si falta descargar algo.
-    """
+                if "error" in datos:
+                    print(f"[ERROR] Falló la descarga de '{nombre_modelo}': {datos['error']}")
+                    if callback_progreso:
+                        callback_progreso(None, f"Error descargando '{nombre_modelo}'")
+                    return False
+
+                completado = datos.get("completed")
+                total = datos.get("total")
+                if completado and total:
+                    porcentaje = round((completado / total) * 100)
+                    if porcentaje != ultimo_porcentaje:
+                        ultimo_porcentaje = porcentaje
+                        print(f"[SISTEMA] '{nombre_modelo}': {porcentaje}%")
+                        if callback_progreso:
+                            callback_progreso(porcentaje, f"Descargando '{nombre_modelo}'... {porcentaje}%")
+
+        print(f"[SISTEMA] Modelo '{nombre_modelo}' descargado con éxito.")
+        if callback_progreso:
+            callback_progreso(100, f"'{nombre_modelo}' listo.")
+        return True
+    except Exception as e:
+        print(f"[ERROR] Falló la descarga de '{nombre_modelo}': {e}")
+        if callback_progreso:
+            callback_progreso(None, f"Error descargando '{nombre_modelo}'")
+        return False
+
+
+def asegurar_modelos_descargados(url_base: str = "http://localhost:11434", callback_progreso=None) -> bool:
+    faltantes = verificar_modelos_descargados(url_base)
+    if not faltantes:
+        return True
+
+    exito_total = True
+    for modelo in faltantes:
+        if not descargar_modelo(modelo, url_base, callback_progreso=callback_progreso):
+            exito_total = False
+
+    return exito_total
+
+
+def asegurar_ollama_activo(callback_progreso=None):
     url_base = "http://localhost:11434"
+    ejecutable = _resolver_ejecutable_ollama()
 
-    # 1. Comprobación rápida: ¿Ya está activo?
+    _liberar_puerto_si_es_incorrecto(ejecutable)
+
     try:
         resp = requests.get(f"{url_base}/", timeout=1)
         if resp.status_code == 200:
             print("[SISTEMA] Ollama ya se encuentra activo en segundo plano.")
+            if callback_progreso:
+                callback_progreso(None, "Verificando modelos...")
+            asegurar_modelos_descargados(url_base, callback_progreso=callback_progreso)
             return True
     except requests.RequestException:
-        pass  # No está activo, procedemos a encenderlo
+        pass
 
     print("[SISTEMA] Ollama no está activo. Iniciando servidor automáticamente...")
+    if callback_progreso:
+        callback_progreso(None, "Iniciando servidor de Ollama...")
 
     try:
-        # 2. Configuración para Windows: CREATE_NO_WINDOW evita
-        # que aparezca la molesta ventana negra de la terminal (CMD).
-        CREATE_NO_WINDOW = 0x08000000
+        _iniciar_ollama_en_segundo_plano(ejecutable)
 
-        subprocess.Popen(
-            ["ollama", "serve"],
-            creationflags=CREATE_NO_WINDOW,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL
-        )
-
-        # 3. Bucle de espera inteligente: damos unos segundos para que
-        # el servidor cargue en memoria antes de dejar pasar a Zerai.
         for intento in range(1, 11):
             try:
                 resp = requests.get(f"{url_base}/", timeout=1)
                 if resp.status_code == 200:
                     print(f"[SISTEMA] Ollama iniciado con éxito (Intento {intento}/10).")
+                    if callback_progreso:
+                        callback_progreso(None, "Verificando modelos...")
+                    asegurar_modelos_descargados(url_base, callback_progreso=callback_progreso)
                     return True
             except requests.RequestException:
-                time.sleep(1)  # Espera 1 segundo y vuelve a intentar
+                time.sleep(1)
 
         print("[ERROR] El servidor de Ollama tardó demasiado tiempo en responder.")
+        if callback_progreso:
+            callback_progreso(None, "Error: Ollama tardó demasiado en responder.")
         return False
 
     except FileNotFoundError:
         print("[ERROR CRÍTICO] No se encontró el ejecutable 'ollama'. ¿Está agregado al PATH del sistema?")
+        if callback_progreso:
+            callback_progreso(None, "Error: no se encontró Ollama.")
         return "no_instalado"
     except Exception as e:
         print(f"[ERROR CRÍTICO] Falló el arranque automático de Ollama: {e}")
+        if callback_progreso:
+            callback_progreso(None, f"Error: {e}")
         return False

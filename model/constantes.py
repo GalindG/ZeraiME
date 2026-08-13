@@ -1,17 +1,3 @@
-# model/constantes.py
-#
-# Constantes compartidas que NO deben arrastrar imports pesados (nada de
-# langchain, requests, etc.), porque ollama_launcher.py las necesita muy
-# temprano en el arranque, antes de cargar el resto de la app.
-#
-# Los modelos ahora se leen desde un JSON en AppData del usuario:
-#   %APPDATA%\ZeraiME\config_modelos.json
-#
-# Esto permite cambiar de modelo sin tocar código ni recompilar el .exe.
-# Si el archivo no existe (primera ejecución), se crea con los valores
-# por defecto definidos abajo. Si el archivo está corrupto o falta una
-# clave, se usa el default correspondiente sin tronar el arranque.
-
 import os
 import json
 from pathlib import Path

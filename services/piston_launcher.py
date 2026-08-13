@@ -1,32 +1,3 @@
-"""
-services/piston_launcher.py
-
-Antes 'piston_packages/' vivía dentro del proyecto e 'instalar_lenguajes.py'
-lo poblaba a mano con requests.post() sueltos. Igual que con el modelo de
-Whisper, eso da problemas en producción: la carpeta del .exe es de solo
-lectura, y tampoco tiene sentido distribuir los paquetes de lenguaje dentro
-del instalador (pesan mucho y no todos los usuarios usan todos).
-
-Este archivo envuelve todo el ciclo de vida de Piston para que app_window.py
-solo tenga que llamar a una función, igual que main.py hace con Ollama:
-
-    1) Los paquetes de Piston se guardan en AppData (no en el proyecto),
-       vía un volumen de Docker que apunta ahí en vez de a una ruta
-       relativa del repo.
-    2) docker-compose.yml SÍ viaja empaquetado con el .exe (es solo
-       config, no datos), así que se resuelve con ruta_recurso_empaquetado().
-    3) Si es la primera vez que se corre en esta máquina (o falta algún
-       paquete), se instalan los lenguajes configurados y se reporta el
-       progreso via callback -- mismo patrón "indeterminado" que
-       descargar_modelo_voz(), porque Piston tampoco da un porcentaje
-       exacto fácil de leer mientras instala cada paquete.
-
-IMPORTANTE sobre versiones: a diferencia de consultar runtimes existentes,
-INSTALAR un paquete en Piston requiere la versión EXACTA tal cual aparece
-en su catálogo (GET /api/v2/packages te da la lista completa). No acepta
-comodines como "*".
-"""
-
 import os
 import subprocess
 import time

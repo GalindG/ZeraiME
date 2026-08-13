@@ -1,25 +1,7 @@
-"""
-controller/voice_model_downloader.py
-
-Antes descargábamos un modelo de Vosk a mano (zip + extraer). Con
-faster-whisper ya no hace falta: la librería descarga el modelo sola la
-primera vez que se instancia WhisperModel(), y lo cachea en disco para
-las siguientes veces. Este archivo solo envuelve eso para:
-
-  1) Guardar el modelo en AppData (no en la carpeta del proyecto, por lo
-     mismo de siempre: en producción el proyecto es un .exe empaquetado).
-  2) Poder mostrar un diálogo de carga mientras se descarga la primera vez,
-     en vez de que la app se quede "congelada" sin explicación.
-  3) Cachear el objeto WhisperModel ya cargado en memoria, para que
-     voice_input.py no tenga que recargarlo en cada transcripción.
-"""
-
 import os
 import threading
 
-TAMANO_MODELO = "small"  # tiny / base / small / medium / large-v3 -- "base"
-# es el punto dulce de precisión vs. peso para
-# frases cortas de un asistente de voz casero.
+TAMANO_MODELO = "small"
 
 CARPETA_DATOS_USUARIO = os.path.join(
     os.getenv("APPDATA", os.path.expanduser("~")), "ZeraiME"
