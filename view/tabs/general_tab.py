@@ -25,15 +25,12 @@ class GeneralTab(ctk.CTkFrame):
         self._construir_widgets()
 
     def _construir_widgets(self):
-        # Si ya habia widgets (ej. venimos de un cambio de perfil que
-        # reconstruye todo), los tiramos primero para no duplicar.
         for widget in self.winfo_children():
             widget.destroy()
 
         scroll = ctk.CTkScrollableFrame(self, fg_color="transparent")
         scroll.pack(fill="both", expand=True, padx=0, pady=0)
 
-        # --- SELECTOR DE PERFIL ---
         ctk.CTkLabel(
             scroll, text="Perfil activo", anchor="w",
             font=ctk.CTkFont(size=13, weight="bold")
@@ -74,7 +71,6 @@ class GeneralTab(ctk.CTkFrame):
         self.lbl_estado_perfil.pack(fill="x", padx=10, pady=(0, 5))
 
         ctk.CTkFrame(scroll, height=2, fg_color="gray30").pack(fill="x", padx=10, pady=(0, 15))
-        # --- FIN SELECTOR DE PERFIL ---
 
         ctk.CTkLabel(
             scroll, text="Avatar", anchor="w",
@@ -113,7 +109,6 @@ class GeneralTab(ctk.CTkFrame):
         self.entry_nombre_usuario.insert(0, self.config.get("nombre_usuario", ""))
         self.entry_nombre_usuario.pack(fill="x", padx=10, pady=(0, 15))
 
-        # --- SECCIÓN: GÉNEROS ---
         frame_generos = ctk.CTkFrame(scroll, fg_color="transparent")
         frame_generos.pack(fill="x", padx=10, pady=(0, 15))
         frame_generos.grid_columnconfigure(0, weight=1)
@@ -134,7 +129,6 @@ class GeneralTab(ctk.CTkFrame):
         self.combo_sexo_usuario = ctk.CTkComboBox(frame_generos, values=["Masculino", "Femenino"])
         self.combo_sexo_usuario.set(self.config.get("sexo_usuario", "Masculino"))
         self.combo_sexo_usuario.grid(row=1, column=1, sticky="ew")
-        # -----------------------------
 
         ctk.CTkLabel(
             scroll, text="Personalidad", anchor="w",
@@ -168,7 +162,6 @@ class GeneralTab(ctk.CTkFrame):
         self.entry_tono.insert(0, self.config.get("tono_respuesta", ""))
         self.entry_tono.pack(fill="x", padx=10, pady=(0, 15))
 
-        # --- SECCIÓN: MENSAJES AUTOMÁTICOS ---
         ctk.CTkFrame(scroll, height=2, fg_color="gray30").pack(fill="x", padx=10, pady=(15, 10))
 
         ctk.CTkLabel(
@@ -207,7 +200,6 @@ class GeneralTab(ctk.CTkFrame):
 
         ctk.CTkFrame(scroll, height=2, fg_color="gray30").pack(fill="x", padx=10, pady=(0, 10))
 
-        # --- SECCIÓN: VOZ DE LA IA (TTS, para que Zerai hable) ---
         frame_titulo_tts = ctk.CTkFrame(scroll, fg_color="transparent")
         frame_titulo_tts.pack(fill="x", padx=10, pady=(0, 2))
 
@@ -250,7 +242,6 @@ class GeneralTab(ctk.CTkFrame):
             font=ctk.CTkFont(size=12, weight="bold")
         ).pack(fill="x", padx=10, pady=(0, 6))
 
-        # --- Velocidad ---
         fila_velocidad = ctk.CTkFrame(scroll, fg_color="transparent")
         fila_velocidad.pack(fill="x", padx=10, pady=(0, 2))
         fila_velocidad.grid_columnconfigure(0, weight=1)
@@ -282,7 +273,6 @@ class GeneralTab(ctk.CTkFrame):
         self.slider_velocidad.pack(fill="x", padx=10, pady=(2, 10))
         self.lbl_valor_velocidad.configure(text=f"{valor_velocidad_inicial:.1f}x")
 
-        # --- Tono ---
         fila_tono = ctk.CTkFrame(scroll, fg_color="transparent")
         fila_tono.pack(fill="x", padx=10, pady=(0, 2))
         fila_tono.grid_columnconfigure(0, weight=1)
@@ -332,9 +322,7 @@ class GeneralTab(ctk.CTkFrame):
         ).pack(padx=10, pady=(0, 15))
 
         ctk.CTkFrame(scroll, height=2, fg_color="gray30").pack(fill="x", padx=10, pady=(0, 10))
-        # --- FIN SECCIÓN TTS ---
 
-        # --- SELECTOR DE CARPETA ---
         ctk.CTkLabel(
             scroll, text="Carpeta de trabajo (Archivos)", anchor="w",
             font=ctk.CTkFont(size=13, weight="bold")
@@ -362,7 +350,6 @@ class GeneralTab(ctk.CTkFrame):
 
         ctk.CTkFrame(scroll, height=2, fg_color="gray30").pack(fill="x", padx=10, pady=(0, 10))
 
-        # --- SECCIÓN: PERFIL DE VOZ (para el micrófono) ---
         ctk.CTkLabel(
             scroll, text="Perfil de voz (micrófono)", anchor="w",
             font=ctk.CTkFont(size=13, weight="bold")
@@ -385,9 +372,7 @@ class GeneralTab(ctk.CTkFrame):
         self.lbl_estado_voz.pack(pady=(0, 5))
 
         ctk.CTkFrame(scroll, height=2, fg_color="gray30").pack(fill="x", padx=10, pady=(0, 10))
-        # --- FIN SECCIÓN DE VOZ ---
 
-        # --- SECCIÓN: VOCABULARIO APRENDIDO (voz) ---
         frame_titulo_vocab = ctk.CTkFrame(scroll, fg_color="transparent")
         frame_titulo_vocab.pack(fill="x", padx=10, pady=(0, 2))
 
@@ -428,7 +413,6 @@ class GeneralTab(ctk.CTkFrame):
         self.lbl_estado_vocab.pack(pady=(0, 5))
 
         ctk.CTkFrame(scroll, height=2, fg_color="gray30").pack(fill="x", padx=10, pady=(0, 10))
-        # --- FIN SECCIÓN VOCABULARIO ---
 
         ctk.CTkButton(
             scroll, text="Guardar Cambios", command=self._guardar
@@ -436,7 +420,6 @@ class GeneralTab(ctk.CTkFrame):
 
         ctk.CTkFrame(scroll, height=2, fg_color="gray30").pack(fill="x", padx=10, pady=(0, 15))
 
-        # --- SECCIÓN DE MEMORIA ---
         frame_titulo_memoria = ctk.CTkFrame(scroll, fg_color="transparent")
         frame_titulo_memoria.pack(fill="x", padx=10, pady=(0, 2))
 
@@ -487,9 +470,6 @@ class GeneralTab(ctk.CTkFrame):
         if self.on_avatar_cambiado:
             self.on_avatar_cambiado(nombre_avatar)
 
-    # ========================================================================
-    # PERFILES
-    # ========================================================================
     def _mostrar_estado_perfil(self, texto: str, color: str = "#3CB371"):
         self.lbl_estado_perfil.configure(text=texto, text_color=color)
         self.after(2500, lambda: self.lbl_estado_perfil.configure(text=""))
@@ -498,9 +478,6 @@ class GeneralTab(ctk.CTkFrame):
         establecer_perfil_activo(nombre_perfil)
         nueva_config = cargar_configuracion(nombre_perfil)
 
-        # Mutamos el MISMO dict en vez de reasignar self.config, para que
-        # Programas y Chat (que reciben esta misma referencia) vean el
-        # cambio de perfil sin tener que reiniciar la app.
         self.config.clear()
         self.config.update(nueva_config)
 
@@ -532,8 +509,6 @@ class GeneralTab(ctk.CTkFrame):
         if not nombre or not nombre.strip():
             return
 
-        # basado_en usa la config YA guardada (self._guardar la deja al dia
-        # cada vez que el usuario guarda cambios en este perfil).
         crear_perfil(nombre.strip(), basado_en=self.config)
         establecer_perfil_activo(nombre.strip())
         nueva_config = cargar_configuracion(nombre.strip())
@@ -560,9 +535,6 @@ class GeneralTab(ctk.CTkFrame):
         self._construir_widgets()
         self._mostrar_estado_perfil(f"Perfil '{perfil_actual}' eliminado, ahora activo: '{nuevo_activo}'")
 
-    # ========================================================================
-    # CONFIG GENERAL / MEMORIA (sin cambios de comportamiento)
-    # ========================================================================
     def _seleccionar_carpeta(self):
         ruta = filedialog.askdirectory(title="Selecciona la carpeta para organizar")
         if ruta:
@@ -608,9 +580,6 @@ class GeneralTab(ctk.CTkFrame):
             )
         self.after(3000, lambda: self.lbl_estado_voz.configure(text=""))
 
-    # ========================================================================
-    # VOZ DE LA IA (TTS)
-    # ========================================================================
     def _mostrar_estado_tts(self, texto: str, color: str = "#3CB371"):
         self.lbl_estado_tts.configure(text=texto, text_color=color)
         self.after(2500, lambda: self.lbl_estado_tts.configure(text=""))
@@ -641,8 +610,6 @@ class GeneralTab(ctk.CTkFrame):
         self.after(0, self._refrescar_voces_tts)
 
     def _on_voz_tts_seleccionada(self, nombre_voz: str):
-        # Se guarda al instante -- es una preferencia, no queremos que el
-        # usuario tenga que acordarse de tocar "Guardar Cambios" aparte.
         self.config["voz_tts"] = nombre_voz
         guardar_configuracion(self.config)
         self._mostrar_estado_tts(f"Voz '{nombre_voz}' activada")
@@ -658,8 +625,6 @@ class GeneralTab(ctk.CTkFrame):
         self._guardar_ajuste_voz_debounced()
 
     def _guardar_ajuste_voz_debounced(self):
-        # Igual que el resize de ChatTab: guarda 400ms después del último
-        # movimiento del slider, no en cada pixel arrastrado.
         if getattr(self, "_guardado_voz_after_id", None):
             self.after_cancel(self._guardado_voz_after_id)
         self._guardado_voz_after_id = self.after(400, lambda: guardar_configuracion(self.config))
@@ -723,9 +688,6 @@ class GeneralTab(ctk.CTkFrame):
         eliminar_nota(clave)
         self._refrescar_memoria()
 
-    # ========================================================================
-    # VOCABULARIO APRENDIDO (voz)
-    # ========================================================================
     def _mostrar_estado_vocab(self, texto: str, color: str = "#3CB371"):
         self.lbl_estado_vocab.configure(text=texto, text_color=color)
         self.after(2500, lambda: self.lbl_estado_vocab.configure(text=""))

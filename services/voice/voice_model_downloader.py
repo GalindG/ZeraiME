@@ -13,15 +13,10 @@ _modelo_lock = threading.Lock()
 
 
 class ErrorDescargaModelo(Exception):
-    """Se lanza si la descarga/carga del modelo falla, para que quien
-    llame (voice_input.py / la UI) decida cómo avisarle al usuario."""
     pass
 
 
 def modelo_ya_existe() -> bool:
-    """Intenta cargar el modelo SOLO desde caché local (sin tocar
-    internet). Si funciona, ya está descargado Y de paso lo dejamos
-    cacheado en memoria para no cargarlo dos veces."""
     global _modelo_whisper
     if _modelo_whisper is not None:
         return True
@@ -40,13 +35,6 @@ def modelo_ya_existe() -> bool:
 
 
 def descargar_modelo_voz(callback_progreso=None) -> None:
-    """Descarga (si hace falta) y carga el modelo de Whisper en memoria.
-
-    A diferencia del zip de Vosk, aquí no hay un porcentaje exacto fácil
-    de obtener (la librería descarga varios archivos internamente), así
-    que callback_progreso se usa en modo "indeterminado": solo se llama
-    una vez al inicio con un mensaje, para que la UI muestre una barra
-    animada en vez de congelarse sin explicación."""
     global _modelo_whisper
 
     if modelo_ya_existe():
@@ -68,9 +56,6 @@ def descargar_modelo_voz(callback_progreso=None) -> None:
 
 
 def obtener_modelo():
-    """Devuelve el WhisperModel ya cargado. Asume que modelo_ya_existe()
-    o descargar_modelo_voz() ya corrieron antes (voice_input.py se
-    encarga de eso)."""
     if _modelo_whisper is None:
         raise ErrorDescargaModelo("El modelo de voz todavía no se ha cargado.")
     return _modelo_whisper

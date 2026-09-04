@@ -25,7 +25,6 @@ from model.code_verifier import verificar_codigo
 from view.floating_bubble import ClipboardWatcher
 import difflib
 
-# Paleta de colores para el diseño de ZeraiME
 COLOR_BG_CHAT = "#15181C"
 COLOR_BUBBLE_USUARIO = "#22303C"
 COLOR_BUBBLE_IA = "#16302E"
@@ -59,7 +58,7 @@ MARGEN_BURBUJA_PX = 160
 WRAPLENGTH_MINIMO_PX = 220
 
 class ChatTab(ctk.CTkFrame):
-    def __init__(self, master, config: dict):
+    def __init__(self, master, config: dict, on_voz_cambiada=None):
         super().__init__(master, fg_color="transparent")
         self.config = config
         self.archivo_adjunto = None
@@ -74,6 +73,7 @@ class ChatTab(ctk.CTkFrame):
         self.ultimo_modo_codigo = False
         self.ultimo_modo_investigacion = False
         self.voz_activada = True
+        self._on_voz_cambiada = on_voz_cambiada
         self._construir_widgets()
         self._desbloquear_ui()
         self.btn_despertar.configure(state="normal")
@@ -185,11 +185,7 @@ class ChatTab(ctk.CTkFrame):
 
         ctk.CTkButton(ventana, text="Enviar al asistente el código", command=ensamblar_y_enviar).pack(pady=(0, 20))
 
-    # ======================================================================
-    # CONSTRUCCIÓN DE LA UI
-    # ======================================================================
     def _construir_widgets(self):
-        # --- BARRA SUPERIOR ---
         barra_superior = ctk.CTkFrame(self, fg_color="transparent")
         barra_superior.pack(fill="x", padx=14, pady=(14, 8))
 
@@ -210,9 +206,6 @@ class ChatTab(ctk.CTkFrame):
         )
         self.btn_apagar.pack(side="left", padx=(0, 8))
 
-        # Antes había DOS bloques idénticos creando "btn_detener" (el
-        # segundo pisaba la referencia del primero, pero ambos quedaban
-        # empacados en pantalla -> dos botones visibles). Se deja uno solo.
         self.btn_detener = ctk.CTkButton(
             grupo_izq, text="🛑 Detener", width=90, corner_radius=8,
             fg_color=COLOR_BTN_DETENER, hover_color=COLOR_BTN_DETENER_HOVER, state="disabled",
@@ -266,15 +259,12 @@ class ChatTab(ctk.CTkFrame):
         )
         self.btn_regenerar.pack(side="right", padx=(0, 8))
 
-        # --- ÁREA DE CHAT ---
         self.scroll_chat = ctk.CTkScrollableFrame(self, fg_color=COLOR_BG_CHAT, corner_radius=12)
         self.scroll_chat.pack(fill="both", expand=True, padx=14, pady=(0, 8))
 
-        # --- TOAST de feedback ---
         self.lbl_toast = ctk.CTkLabel(self, text="", font=ctk.CTkFont(size=11), text_color="gray50")
         self.lbl_toast.pack(fill="x", padx=18)
 
-        # --- BARRA INFERIOR ---
         frame_inferior = ctk.CTkFrame(self, fg_color="transparent")
         frame_inferior.pack(fill="x", padx=14, pady=(4, 14))
         frame_inferior.grid_columnconfigure(1, weight=1)
@@ -352,12 +342,7 @@ class ChatTab(ctk.CTkFrame):
         )
         self.btn_investigar.grid(row=0, column=7, padx=(8, 0))
 
-    # ======================================================================
-    # TAMAÑO DE VENTANA / WRAPLENGTH DINÁMICO
-    # ======================================================================
     def _fijar_tamano_minimo_ventana(self):
-        """Evita que la ventana arranque tan angosta que el chat quede
-        cortado -- antes había que estirarla manualmente para ver todo."""
         try:
             self.winfo_toplevel().minsize(960, 640)
         except Exception:
@@ -377,13 +362,11 @@ class ChatTab(ctk.CTkFrame):
 
     def _calcular_wraplength(self) -> int:
         ancho = self.scroll_chat.winfo_width()
-        if ancho < 100:  # aún no se ha renderizado (primer frame)
+        if ancho < 100:
             ancho = self.winfo_toplevel().winfo_width() or 900
         return max(WRAPLENGTH_MINIMO_PX, ancho - MARGEN_BURBUJA_PX)
 
     def _on_chat_resize(self, event=None):
-        # Debounce: solo reajusta 120ms después del último evento de resize,
-        # para no recalcular en cada pixel mientras el usuario arrastra.
         if self._resize_after_id is not None:
             self.after_cancel(self._resize_after_id)
         self._resize_after_id = self.after(120, self._reajustar_burbujas)
@@ -397,9 +380,6 @@ class ChatTab(ctk.CTkFrame):
             except Exception:
                 pass
 
-    # ======================================================================
-    # MENÚS DE HERRAMIENTAS (código / imagen)
-    # ======================================================================
     def _abrir_menu_codigo(self):
         ventana_codigo = ctk.CTkToplevel(self)
         ventana_codigo.title("Depurador de Código")
@@ -437,8 +417,6 @@ class ChatTab(ctk.CTkFrame):
             self._agregar_burbuja("Tú", mensaje_final, tipo="usuario")
             self._bloquear_ui(procesando=True)
 
-            # Se guarda para que "Regenerar" pueda reenviar exactamente lo
-            # mismo si el usuario no queda conforme con la respuesta.
             self.ultimo_mensaje_usuario = mensaje_final
             self.ultimo_texto_adjunto = ""
             self.ultimo_modo_codigo = True
@@ -452,7 +430,6 @@ class ChatTab(ctk.CTkFrame):
         ctk.CTkButton(ventana_codigo, text="🚀 Enviar a Zerai", command=ensamblar_y_enviar).pack(pady=(0, 20))
 
 
-    # --- INICIO MODIFICACIONES PARA PROCESAMIENTO DE IMAGEN EN HILO ---
     def _abrir_menu_imagen(self):
         ventana_imagen = ctk.CTkToplevel(self)
         ventana_imagen.title("Enviar imagen")
@@ -503,15 +480,12 @@ class ChatTab(ctk.CTkFrame):
 
             ventana_imagen.destroy()
 
-            # 1. Agregamos la burbuja del usuario inmediatamente
             self._agregar_burbuja("Tú", f"{instruccion} 📷 (imagen adjunta)", tipo="usuario")
 
-            # 2. Bloqueamos la UI y mostramos que estamos procesando la imagen
             self._bloquear_ui(procesando=True)
             self._set_estado_modelo("pensando")
             self.lbl_estado.configure(text="🖼️ Analizando imagen (esto puede tardar si se descarga el modelo)...", text_color=COLOR_ACCENT_SISTEMA)
 
-            # 3. Lanzamos el proceso pesado en un HILO SEPARADO
             threading.Thread(
                 target=self._hilo_procesar_imagen,
                 args=(ruta, instruccion),
@@ -521,7 +495,6 @@ class ChatTab(ctk.CTkFrame):
         ctk.CTkButton(ventana_imagen, text="🚀 Enviar a Zerai", command=ensamblar_y_enviar).pack(pady=(0, 20))
 
     def _hilo_procesar_imagen(self, ruta: str, instruccion: str):
-        """Ejecuta la generación de descripción visual en segundo plano para no congelar Tkinter"""
         try:
             descripcion_visual = generar_descripcion_visual(
                 ruta,
@@ -544,11 +517,7 @@ class ChatTab(ctk.CTkFrame):
 
         except Exception as e:
             self.after(0, self._finalizar_respuesta, "⚠️ Error de Visión", f"Fallo al procesar la imagen: {str(e)}")
-    # --- FIN MODIFICACIONES ---
 
-    # ======================================================================
-    # NUEVO: BUSCADOR DE ARCHIVOS ULTRARRÁPIDO
-    # ======================================================================
     def _abrir_menu_buscador_archivos(self):
         ruta_raiz = self.config.get("ruta_archivos") or os.path.expanduser("~/Downloads")
         indexador = FileIndexer()
@@ -607,7 +576,6 @@ class ChatTab(ctk.CTkFrame):
         tree.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
 
-        # --- Construcción del árbol (carga perezosa: solo lo que se expande) ---
         def _hijos_ordenados(carpeta: str) -> list:
             carpeta = os.path.normpath(carpeta)
             entradas = []
@@ -624,7 +592,7 @@ class ChatTab(ctk.CTkFrame):
             iid = tree.insert(parent_iid, "end", iid=ruta_real, text=f"{'📁' if tipo == 'carpeta' else '📄'} {nombre}",
                               values=(formatear_tamano(tam), detalle), tags=(tipo,))
             if tipo == "carpeta":
-                tree.insert(iid, "end", iid=f"{ruta_real}::dummy", text="")  # placeholder para mostrar la flecha
+                tree.insert(iid, "end", iid=f"{ruta_real}::dummy", text="")
             return iid
 
         def poblar_arbol_raiz():
@@ -682,7 +650,6 @@ class ChatTab(ctk.CTkFrame):
 
         tree.bind("<Button-3>", mostrar_menu_contextual)
 
-        # --- Overlay de carga (spinner) ---
         SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
         estado["spinner_after_id"] = None
         estado["spinner_indice"] = 0
@@ -711,17 +678,12 @@ class ChatTab(ctk.CTkFrame):
                 estado["spinner_after_id"] = None
             overlay.place_forget()
 
-        # --- Indexado + cálculo de estructura (TODO en hilos, con overlay) ---
         def iniciar_calculo_estructura(mensaje: str = "Calculando pesos de carpetas..."):
             mostrar_carga(mensaje)
             btn_reindexar.configure(state="disabled")
             threading.Thread(target=hilo_calcular_estructura, daemon=True).start()
 
         def hilo_calcular_estructura():
-            # Esto es lo que antes se llamaba directo en el hilo principal
-            # y congelaba la ventana ("No responde") mientras sumaba los
-            # pesos de todas las carpetas de un índice grande (ej. disco
-            # C: completo). Ahora corre en segundo plano.
             pesos, archivos_directos, subcarpetas = calcular_estructura_carpetas(indexador.archivos, estado["ruta"])
 
             def terminar():
@@ -758,7 +720,6 @@ class ChatTab(ctk.CTkFrame):
 
         iniciar_carga_inicial()
 
-        # --- Barra inferior: filtro instantáneo + búsqueda con IA ---
         frame_inferior = ctk.CTkFrame(ventana, fg_color="transparent")
         frame_inferior.pack(fill="x", padx=16, pady=(0, 14))
 
@@ -828,13 +789,9 @@ class ChatTab(ctk.CTkFrame):
                       fg_color=COLOR_BTN_DESPERTAR, hover_color=COLOR_BTN_DESPERTAR_HOVER,
                       command=buscar_con_ia).pack(side="left")
 
-    # ======================================================================
-    # DIFF VISUAL Y BURBUJAS DE CHAT
-    # ======================================================================
     _PATRON_BLOQUE_CODIGO = re.compile(r"```(\w*)\n?(.*?)```", re.DOTALL)
 
     def _extraer_bloque_codigo(self, texto: str):
-        """Busca el PRIMER bloque de código markdown en texto."""
         match = self._PATRON_BLOQUE_CODIGO.search(texto)
         if not match:
             return None
@@ -893,7 +850,6 @@ class ChatTab(ctk.CTkFrame):
         txt_diff.configure(height=alto_final * 20)
 
     def _agregar_burbuja(self, autor: str, texto: str, tipo: str = "ia"):
-        """tipo: 'usuario' | 'ia' | 'sistema'"""
         hora_str = datetime.now().strftime("%H:%M")
 
         self.transcript_lines.append(f"[{hora_str}] {autor}: {texto}")
@@ -916,9 +872,6 @@ class ChatTab(ctk.CTkFrame):
         alineacion = "e" if es_usuario else "w"
         inicial = "T" if es_usuario else (autor[:1].upper() if autor else "IA")
 
-        # --- Detección temprana: ¿trae un bloque de código? Si sí, la burbuja
-        # usa layout ancho (fill/expand) en vez del margen angosto normal,
-        # para que el código no se vea apretado y no dependa de scroll horizontal. ---
         segmento_codigo = self._extraer_bloque_codigo(texto) if tipo == "ia" else None
         es_burbuja_ancha = segmento_codigo is not None
 
@@ -1000,7 +953,6 @@ class ChatTab(ctk.CTkFrame):
         ).pack(side="right", padx=(0, 4))
 
         if segmento_codigo is None:
-            # Camino normal: texto plano en un CTkLabel
             label_texto = ctk.CTkLabel(
                 burbuja, text=texto, justify="left", wraplength=self._calcular_wraplength(), anchor="w"
             )
@@ -1061,9 +1013,6 @@ class ChatTab(ctk.CTkFrame):
             self.scroll_chat._parent_canvas.yview_moveto(1.0)
         except Exception:
             pass
-    # ======================================================================
-    # NUEVO: EDITAR UNA RESPUESTA DE ZERAI YA EN PANTALLA
-    # ======================================================================
     def _repetir_en_voz_alta(self, item: dict):
         hablar(
             item["texto"], self.config.get("voz_tts"),
@@ -1072,9 +1021,6 @@ class ChatTab(ctk.CTkFrame):
         )
 
     def _iniciar_edicion_burbuja(self, item: dict):
-        """Reemplaza temporalmente el texto de una burbuja de Zerai por un
-        cuadro editable, para que el usuario corrija a mano errores de la
-        respuesta sin tener que regenerarla por completo."""
         if item.get("_editando"):
             return
         item["_editando"] = True
@@ -1126,10 +1072,6 @@ class ChatTab(ctk.CTkFrame):
         ).pack(side="left")
 
     def _aplicar_edicion_burbuja(self, item: dict, nuevo_texto: str):
-        """Actualiza la burbuja/transcripción en pantalla y, si esta era la
-        ÚLTIMA respuesta de Zerai en la conversación, también corrige el
-        historial interno que usa el modelo (para que el contexto de los
-        próximos turnos sea consistente con lo que el usuario aprobó)."""
         item["texto"] = nuevo_texto
         item["label"].configure(text=nuevo_texto)
 
@@ -1145,9 +1087,6 @@ class ChatTab(ctk.CTkFrame):
             editar_ultimo_mensaje_ia(nuevo_texto)
 
         self._mostrar_toast("✎ Mensaje editado")
-    # ======================================================================
-    # NUEVO: REGENERAR LA ÚLTIMA RESPUESTA DE ZERAI
-    # ======================================================================
     def _regenerar_ultima_respuesta(self):
         if self.btn_enviar.cget("state") == "disabled":
             return
@@ -1183,8 +1122,6 @@ class ChatTab(ctk.CTkFrame):
         if 0 <= idx < len(self.transcript_lines):
             self.transcript_lines[idx] = ""
 
-        # Investigación profunda NO se guarda en historial de IA normal.
-        # Por eso solo deshacemos turno si NO era investigación.
         if not self.ultimo_modo_investigacion:
             deshacer_ultimo_turno()
 
@@ -1209,13 +1146,7 @@ class ChatTab(ctk.CTkFrame):
                 daemon=True,
             ).start()
 
-    # ======================================================================
-    # INVESTIGACIÓN PROFUNDA (BOTÓN 🧠)
-    # ======================================================================
     def _enviar_investigacion(self):
-        """
-        Envía el texto actual del entry como investigación profunda.
-        """
         if self.btn_enviar.cget("state") == "disabled":
             return
 
@@ -1250,9 +1181,6 @@ class ChatTab(ctk.CTkFrame):
         ).start()
 
     def _hilo_investigacion(self, mensaje: str):
-        """
-        Hilo que ejecuta la investigación profunda sin congelar la UI.
-        """
         try:
             print(f"[CHAT] Lanzando investigación profunda: {mensaje}")
             resultado = generar_investigacion_profunda(mensaje)
@@ -1265,9 +1193,6 @@ class ChatTab(ctk.CTkFrame):
         self.after(0, self._finalizar_investigacion, resultado)
 
     def _finalizar_investigacion(self, resultado: dict):
-        """
-        Callback en hilo principal para mostrar el resultado de investigación.
-        """
         if self.generacion_abortada:
             self.generacion_abortada = False
             if self.caja_rapida_externa is not None:
@@ -1315,10 +1240,6 @@ class ChatTab(ctk.CTkFrame):
             )
 
     def _formatear_investigacion_texto(self, resultado: dict) -> str:
-        """
-        Convierte la investigación a texto plano para copiar/transcripción.
-        Versión mejorada con soporte para campos especializados.
-        """
         datos = resultado.get("datos", {})
         fuentes = resultado.get("fuentes", [])
 
@@ -1337,19 +1258,16 @@ class ChatTab(ctk.CTkFrame):
             lineas.append(datos["resumen"])
             lineas.append("")
 
-        # Notación matemática
         if datos.get("notacion_matematica"):
             lineas.append("Definición formal / Fórmula:")
             lineas.append(datos["notacion_matematica"])
             lineas.append("")
 
-        # Ejemplo práctico
         if datos.get("ejemplo_practico"):
             lineas.append("Ejemplo práctico paso a paso:")
             lineas.append(datos["ejemplo_practico"])
             lineas.append("")
 
-        # Ejemplo de código
         if datos.get("ejemplo_codigo"):
             lineas.append("Ejemplo de código:")
             lineas.append(datos["ejemplo_codigo"])
@@ -1361,14 +1279,12 @@ class ChatTab(ctk.CTkFrame):
                 lineas.append(f"- {punto}")
             lineas.append("")
 
-        # Aplicaciones
         if datos.get("aplicaciones"):
             lineas.append("Aplicaciones prácticas:")
             for app in datos["aplicaciones"]:
                 lineas.append(f"→ {app}")
             lineas.append("")
 
-        # Mejores prácticas (programación)
         if datos.get("mejores_practicas"):
             lineas.append("Mejores prácticas:")
             for practica in datos["mejores_practicas"]:
@@ -1399,10 +1315,6 @@ class ChatTab(ctk.CTkFrame):
         return "\n".join(lineas).strip()
 
     def _agregar_burbuja_investigacion(self, resultado: dict):
-        """
-        Burbuja especial para investigación profunda.
-        Versión mejorada con soporte para ejemplos matemáticos y código.
-        """
         autor = self.config.get("nombre_ia", "Zerai")
         hora_str = datetime.now().strftime("%H:%M")
 
@@ -1493,7 +1405,6 @@ class ChatTab(ctk.CTkFrame):
             self._bubble_labels.append(lbl_texto)
 
         def agregar_seccion_monoespaciada(titulo_seccion: str, texto_seccion: str):
-            """Para código y matemáticas que necesitan alineación fija."""
             if not texto_seccion:
                 return
 
@@ -1509,7 +1420,6 @@ class ChatTab(ctk.CTkFrame):
             labels_extra.append(lbl_titulo)
             self._bubble_labels.append(lbl_titulo)
 
-            # Frame con fondo oscuro para código/matemáticas
             frame_codigo = ctk.CTkFrame(
                 contenido,
                 fg_color="#0F1215",
@@ -1569,21 +1479,18 @@ class ChatTab(ctk.CTkFrame):
         if datos.get("resumen"):
             agregar_seccion("Resumen", datos["resumen"])
 
-        # Notación matemática (con formato especial)
         if datos.get("notacion_matematica"):
             agregar_seccion_monoespaciada(
                 "Definición formal / Fórmula",
                 datos["notacion_matematica"]
             )
 
-        # Ejemplo práctico (con formato especial)
         if datos.get("ejemplo_practico"):
             agregar_seccion_monoespaciada(
                 "Ejemplo práctico paso a paso",
                 datos["ejemplo_practico"]
             )
 
-        # Ejemplo de código (con formato especial)
         if datos.get("ejemplo_codigo"):
             agregar_seccion_monoespaciada(
                 "Ejemplo de código",
@@ -1615,7 +1522,6 @@ class ChatTab(ctk.CTkFrame):
                 labels_extra.append(lbl_punto)
                 self._bubble_labels.append(lbl_punto)
 
-        # Aplicaciones
         if datos.get("aplicaciones"):
             lbl_apps_titulo = ctk.CTkLabel(
                 contenido,
@@ -1697,9 +1603,6 @@ class ChatTab(ctk.CTkFrame):
         self._mensajes.append(item)
         self._auto_scroll()
 
-    # ======================================================================
-    # COPIAR AL PORTAPAPELES
-    # ======================================================================
     def _copiar_texto(self, texto: str, mensaje_toast: str = "Copiado"):
         self.clipboard_clear()
         self.clipboard_append(texto)
@@ -1718,9 +1621,6 @@ class ChatTab(ctk.CTkFrame):
         self.lbl_toast.configure(text=texto)
         self.after(2500, lambda: self.lbl_toast.configure(text=""))
 
-    # ======================================================================
-    # ESTADO DEL MODELO / CONTROLES
-    # ======================================================================
     def _set_estado_modelo(self, estado: str):
         mapa = {
             "dormido": ("⚪ Modelo dormido", "gray60"),
@@ -1751,6 +1651,9 @@ class ChatTab(ctk.CTkFrame):
         else:
             detener_habla()
             self.btn_toggle_voz.configure(text="Voz desactivada", fg_color=COLOR_BTN_APAGAR)
+
+        if self._on_voz_cambiada:
+            self._on_voz_cambiada(self.voz_activada)
 
     def _hilo_liberar_ram(self):
         exito = liberar_vram()
@@ -1838,9 +1741,6 @@ class ChatTab(ctk.CTkFrame):
         if self.lbl_estado.cget("text") == "🟡 Pensando...":
             self._set_estado_modelo("listo")
 
-    # ======================================================================
-    # RAG LIGERO (ADJUNTOS)
-    # ======================================================================
     def _adjuntar_archivo(self):
         ruta = filedialog.askopenfilename(
             title="Selecciona un archivo para el RAG",
@@ -1858,9 +1758,6 @@ class ChatTab(ctk.CTkFrame):
         self.lbl_archivo.configure(text="")
         self.frame_chip.grid_forget()
 
-    # ======================================================================
-    # FLUJO PRINCIPAL DE CHAT
-    # ======================================================================
     def _nuevo_chat(self):
         reiniciar_memoria()
 
@@ -1879,10 +1776,6 @@ class ChatTab(ctk.CTkFrame):
         self._agregar_burbuja("Sistema", "Historial limpiado. Contexto en cero.", tipo="sistema")
 
     def solicitar_confirmacion_voz(self, resultado: dict):
-        """
-        Muestra un cuadro para confirmar o corregir una palabra que el
-        micrófono no transcribió con suficiente confianza.
-        """
         texto_completo = resultado.get("texto", "")
         palabra_dudosa = resultado.get("palabra_dudosa", "")
         sugerencia = resultado.get("sugerencia")
@@ -1977,10 +1870,6 @@ class ChatTab(ctk.CTkFrame):
         ventana.bind("<Return>", lambda _e: confirmar_y_enviar())
 
     def recibir_texto_de_voz(self, texto: str):
-        """
-        Se llama desde app_window.py cuando el pipeline de voz ya transcribió
-        y etiquetó un mensaje.
-        """
         if self.btn_enviar.cget("state") == "disabled":
             self._mostrar_toast("Zerai sigue procesando, espera un momento")
             return

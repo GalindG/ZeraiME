@@ -36,14 +36,12 @@ _lock_setup = threading.Lock()
 _cola = queue.Queue()
 _detener_flag = threading.Event()
 _hilo_habla = None
+_lock_hilo = threading.Lock()
 
 _callback_inicio = None
 _callback_fin = None
 
 def establecer_callbacks_animacion(on_inicio=None, on_fin=None):
-    """on_inicio() se llama justo antes de reproducir el audio, on_fin()
-    siempre después (incluso si hubo error), para que la boca del avatar
-    nunca se quede abierta a medias."""
     global _callback_inicio, _callback_fin
     _callback_inicio = on_inicio
     _callback_fin = on_fin
@@ -58,12 +56,7 @@ def _limpiar_para_voz(texto: str) -> str:
     return texto.strip()
 
 
-# ============================================================================
-# CATÁLOGO DE VOCES (carpeta appdata/voces)
-# ============================================================================
 def listar_voces_disponibles() -> list:
-    """Nombres (sin extensión) de todas las voces .onnx en la carpeta de
-    voces, ordenados alfabéticamente."""
     if not os.path.isdir(RUTA_VOCES_DIR):
         return []
     return sorted(
@@ -79,21 +72,12 @@ def voz_existe(nombre_voz: str) -> bool:
     return bool(nombre_voz) and os.path.exists(ruta_voz(nombre_voz))
 
 
-# ============================================================================
-# DESCARGA / PRIMER ARRANQUE
-# ============================================================================
 def asegurar_piper_y_voz_default(callback_progreso=None) -> bool:
-    """Llamar en un hilo de fondo. Descarga el motor Piper si falta y, si
-    la carpeta de voces está vacía, descarga una voz en español por
-    defecto. Idempotente y a prueba de llamadas concurrentes (varias
-    pestañas pueden dispararla a la vez al arrancar)."""
     with _lock_setup:
         os.makedirs(RUTA_VOCES_DIR, exist_ok=True)
         os.makedirs(RUTA_PIPER_DIR, exist_ok=True)
 
         try:
-            # Re-chequeo DENTRO del lock: si otro hilo ya terminó de
-            # descargar mientras esperábamos el lock, no repetimos el trabajo.
             if not os.path.exists(RUTA_PIPER_EXE):
                 _avisar(callback_progreso, "Descargando motor de voz (una sola vez, ~50MB)...")
                 _descargar_y_extraer_piper()
@@ -129,8 +113,6 @@ def _descargar_y_extraer_piper():
         if os.path.exists(ruta_zip):
             os.remove(ruta_zip)
 
-    # El zip trae todo dentro de una subcarpeta "piper/"; si quedó así,
-    # subimos el contenido un nivel para que RUTA_PIPER_EXE sea válido.
     subcarpeta = os.path.join(RUTA_PIPER_DIR, "piper")
     if os.path.isdir(subcarpeta) and not os.path.exists(RUTA_PIPER_EXE):
         for nombre in os.listdir(subcarpeta):
@@ -138,8 +120,6 @@ def _descargar_y_extraer_piper():
         shutil.rmtree(subcarpeta, ignore_errors=True)
 
 def descargar_voz_por_url(nombre_voz: str, url_onnx: str, url_json: str, callback_progreso=None) -> bool:
-    """Para agregar voces nuevas desde la UI: descarga el par .onnx +
-    .onnx.json a la carpeta de voces con el nombre dado."""
     try:
         os.makedirs(RUTA_VOCES_DIR, exist_ok=True)
         _avisar(callback_progreso, f"Descargando voz '{nombre_voz}'...")
@@ -151,20 +131,12 @@ def descargar_voz_por_url(nombre_voz: str, url_onnx: str, url_json: str, callbac
         return False
 
 
-# ============================================================================
-# REPRODUCCIÓN
-# ============================================================================
 def voz_por_defecto_disponible() -> str:
-    """Primera voz disponible en la carpeta (alfabéticamente), o None."""
     disponibles = listar_voces_disponibles()
     return disponibles[0] if disponibles else None
 
 
 def hablar(texto: str, nombre_voz: str = None, velocidad: float = 1.0, tono: float = 0.0):
-    """velocidad: 1.0 = normal, <1.0 = más lento, >1.0 = más rápido.
-    tono: semitonos a desplazar (positivo = más agudo, negativo = más
-    grave). Ambos vienen normalmente de config['voz_velocidad'] y
-    config['voz_tono'] del perfil activo."""
     texto_limpio = _limpiar_para_voz(texto)
     if not texto_limpio:
         return
@@ -179,20 +151,21 @@ def detener_habla():
     _detener_flag.set()
     with _cola.mutex:
         _cola.queue.clear()
+    try:
+        import sounddevice as sd
+        sd.stop()
+    except Exception:
+        pass
 
 
 def _asegurar_hilo():
     global _hilo_habla
-    if _hilo_habla is None or not _hilo_habla.is_alive():
-        _hilo_habla = threading.Thread(target=_bucle_habla, daemon=True)
-        _hilo_habla.start()
+    with _lock_hilo:
+        if _hilo_habla is None or not _hilo_habla.is_alive():
+            _hilo_habla = threading.Thread(target=_bucle_habla, daemon=True)
+            _hilo_habla.start()
 
 def _aplicar_tono(ruta_wav_original: str, semitonos: float) -> str:
-    """Desplaza el tono N semitonos SIN cambiar la duración, usando
-    ffmpeg (asetrate + atempo inverso). Si no hay ffmpeg instalado en el
-    PATH, o el tono es 0, devuelve la ruta original sin tocar -- el tono
-    es un extra, nunca debe romper la reproducción si falta la
-    herramienta."""
     if not semitonos or shutil.which("ffmpeg") is None:
         return ruta_wav_original
 
@@ -212,13 +185,22 @@ def _aplicar_tono(ruta_wav_original: str, semitonos: float) -> str:
         return ruta_wav_original
 
 def _bucle_habla():
-    import winsound
+    import wave
+    import numpy as np
+    import sounddevice as sd
+
+    global _hilo_habla
 
     while True:
         try:
             texto, nombre_voz, velocidad, tono = _cola.get(timeout=2)
         except queue.Empty:
-            return
+            with _lock_hilo:
+                if _cola.empty():
+                    _hilo_habla = None
+                    return
+                else:
+                    continue
 
         if not os.path.exists(RUTA_PIPER_EXE):
             continue
@@ -230,7 +212,7 @@ def _bucle_habla():
             fd, ruta_wav = tempfile.mkstemp(suffix=".wav")
             os.close(fd)
 
-            length_scale = 1.0 / max(velocidad, 0.1)  # invertido: velocidad alta = length_scale baja
+            length_scale = 1.0 / max(velocidad, 0.1)
             proceso = subprocess.run(
                 [
                     RUTA_PIPER_EXE, "--model", ruta_voz(nombre_voz),
@@ -247,9 +229,25 @@ def _bucle_habla():
                 continue
 
             ruta_reproducir = _aplicar_tono(ruta_wav, tono)
+
+            with wave.open(ruta_reproducir, "rb") as wf:
+                frecuencia = wf.getframerate()
+                canales = wf.getnchannels()
+                ancho_muestra = wf.getsampwidth()
+                cuadros = wf.readframes(wf.getnframes())
+
+            dtype = {1: np.uint8, 2: np.int16, 4: np.int32}.get(ancho_muestra, np.int16)
+            datos = np.frombuffer(cuadros, dtype=dtype)
+            if canales > 1:
+                datos = datos.reshape(-1, canales)
+
+            if _detener_flag.is_set():
+                continue
+
             if _callback_inicio:
                 _callback_inicio()
-            winsound.PlaySound(ruta_reproducir, winsound.SND_FILENAME)
+            sd.play(datos, frecuencia)
+            sd.wait()
         except Exception as e:
             print(f"[TTS] Excepción: {e}")
         finally:

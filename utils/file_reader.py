@@ -1,28 +1,11 @@
-"""
-file_reader.py
---------------
-Extracción de texto para el sistema RAG ligero de ZeraiME.
-Soporta PDF (PyMuPDF), DOCX (python-docx) y TXT plano.
-
-Se ejecuta SIEMPRE en un hilo secundario desde chat_tab.py para no congelar
-la interfaz mientras se procesan archivos grandes (requerimiento de UI I/O
-asíncrona del stack de customtkinter).
-
-Dependencias nuevas requeridas:
-    pip install pymupdf python-docx
-"""
 
 import os
 
-# Tope de seguridad ANTES de que el texto llegue a ai_agent.py. ai_agent.py
-# vuelve a truncar a su propio límite (MAX_CARACTERES_ARCHIVO_ADJUNTO,
-# pensado para no desbordar el num_ctx del modelo); este tope aquí solo
-# evita cargar a memoria un PDF/DOCX gigante completo antes de truncarlo.
 MAX_CARACTERES_EXTRACCION = 20000
 
 
 def _extraer_pdf(ruta: str) -> str:
-    import fitz  # PyMuPDF
+    import fitz  
 
     texto_partes = []
     documento = fitz.open(ruta)
@@ -50,9 +33,6 @@ def _extraer_txt(ruta: str) -> str:
 
 
 def extraer_texto_archivo(ruta: str) -> str:
-    """Punto de entrada único. Devuelve el texto extraído (truncado a un
-    tope de seguridad) o lanza una excepción si el formato no es soportado
-    o falla la lectura. Diseñado para llamarse desde un hilo secundario."""
     extension = os.path.splitext(ruta)[1].lower()
 
     if extension == ".pdf":

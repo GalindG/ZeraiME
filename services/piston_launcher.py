@@ -9,14 +9,10 @@ PISTON_URL = "http://localhost:2000"
 TIMEOUT_ARRANQUE_SEGUNDOS = 60
 INTERVALO_PING_SEGUNDOS = 1.5
 
-# Paquetes reales del catálogo de Piston. El "language" aquí es el
-# identificador del PAQUETE (no siempre coincide con el lenguaje que luego
-# se usa en /execute -- ej. C# se ejecuta pidiendo "csharp", pero el
-# paquete que hay que instalar se llama "mono").
 LENGUAJES_REQUERIDOS = [
     ("java", "15.0.2"),
-    ("mono", "6.12.0"),   # motor para C#
-    ("gcc", "10.2.0"),    # motor para C/C++
+    ("mono", "6.12.0"),   
+    ("gcc", "10.2.0"),    
     ("python", "3.10.0"),
     ("sqlite3", "3.36.0"),
 ]
@@ -25,8 +21,6 @@ CARPETA_PISTON_PACKAGES = carpeta_datos("piston_packages")
 
 
 class ErrorPiston(Exception):
-    """Se lanza si Docker/Piston no arrancan o no se pueden instalar los
-    lenguajes, para que quien llame (app_window.py) decida cómo avisar."""
     pass
 
 
@@ -41,7 +35,6 @@ def _docker_disponible() -> bool:
 
 
 def _piston_responde() -> bool:
-    """Ping simple: si el contenedor ya está arriba, /runtimes responde."""
     try:
         resp = requests.get(f"{PISTON_URL}/api/v2/runtimes", timeout=2)
         return resp.status_code == 200
@@ -50,9 +43,6 @@ def _piston_responde() -> bool:
 
 
 def _levantar_contenedor() -> None:
-    """Arranca (o reutiliza, si ya está corriendo) el contenedor de Piston
-    vía docker-compose, apuntando el volumen de paquetes a AppData en vez
-    de a una ruta relativa del proyecto empaquetado."""
     ruta_compose = ruta_recurso_empaquetado("docker-compose.yml")
     if not os.path.exists(ruta_compose):
         raise ErrorPiston(f"No se encontró docker-compose.yml en '{ruta_compose}'.")
@@ -72,10 +62,6 @@ def _levantar_contenedor() -> None:
         raise ErrorPiston(f"Fallo al ejecutar docker compose: {e}")
 
 def docker_disponible() -> bool:
-    """Verifica si Docker está instalado y corriendo. Público (antes era
-    _docker_disponible) porque app_window.py necesita consultarlo ANTES de
-    intentar nada, para decidir si muestra el aviso de instalación o
-    procede directo a levantar el contenedor."""
     try:
         resultado = subprocess.run(
             ["docker", "info"], capture_output=True, timeout=10
@@ -85,7 +71,6 @@ def docker_disponible() -> bool:
         return False
 
 
-# Alias interno por compatibilidad con el resto del archivo.
 _docker_disponible = docker_disponible
 
 def _esperar_a_que_piston_responda() -> None:
@@ -98,9 +83,6 @@ def _esperar_a_que_piston_responda() -> None:
 
 
 def _lenguajes_instalados() -> set:
-    """Devuelve el set de (language, version) YA instalados en el
-    contenedor -- Piston distingue paquetes por versión exacta, así que
-    la comparación también debe ser exacta."""
     try:
         resp = requests.get(f"{PISTON_URL}/api/v2/packages", timeout=5)
         resp.raise_for_status()
@@ -114,9 +96,6 @@ def _lenguajes_instalados() -> set:
 
 
 def piston_ya_listo() -> bool:
-    """Verifica SOLO estado local (sin instalar nada): ¿el contenedor
-    responde Y ya tiene todos los paquetes requeridos? Se usa para decidir
-    si hace falta mostrar el diálogo de instalación o no."""
     if not _piston_responde():
         return False
     faltantes = set(LENGUAJES_REQUERIDOS) - _lenguajes_instalados()
@@ -124,10 +103,6 @@ def piston_ya_listo() -> bool:
 
 
 def iniciar_piston(callback_progreso=None) -> None:
-    """Levanta Docker+Piston y, si hace falta, instala los paquetes que
-    todavía no estén presentes. callback_progreso(mensaje: str) se llama
-    en cada etapa relevante para que la UI muestre un diálogo de carga en
-    vez de congelarse -- mismo contrato que descargar_modelo_voz()."""
 
     def avisar(mensaje: str):
         if callback_progreso:
@@ -157,7 +132,7 @@ def iniciar_piston(callback_progreso=None) -> None:
             resp = requests.post(
                 f"{PISTON_URL}/api/v2/packages",
                 json={"language": lang, "version": ver},
-                timeout=300,  # los paquetes grandes (java, gcc) tardan
+                timeout=300,  
             )
             if resp.status_code not in (200, 201):
                 raise ErrorPiston(f"Piston rechazó instalar '{lang} {ver}': {resp.text}")

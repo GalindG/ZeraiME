@@ -1,9 +1,3 @@
-"""
-chistes_manager.py
---------------------
-Obtiene un chiste (general o por tema), primero online y luego offline, con rotación por uso.
-Incluye la Opción Nuclear para aniquilar títulos SEO y filtros contra fragmentos huérfanos.
-"""
 
 import difflib
 import json
@@ -24,7 +18,6 @@ RUTA_CHISTES = os.path.join(get_appdata_dir(), "data", "chistes.json")
 _lock_chistes = threading.Lock()
 TIMEOUT_SCRAPE = 4
 
-# Guardaremos en memoria el último chiste contado para poder borrarlo si lo pides
 _ultimo_chiste_mostrado = ""
 
 _FRASES_NO_CHISTE = (
@@ -46,13 +39,11 @@ _FRASES_NO_CHISTE = (
     "comparte este", "te ha gustado", "síguenos", "siguenos", "leer más", "leer mas",
     "me he olvidado del chiste",
 
-    # --- LA OPCIÓN NUCLEAR: AUTO-REFERENCIAS Y SEO ---
     "un chiste", "este chiste", "el chiste", "chistes", "soltar carcajadas",
     "te hará reír", "te hara reir", "morir de risa", "para reír", "para reir",
     "broma para"
 )
 
-# LISTA NEGRA: Evita chistes infantiles de juegos de palabras o antichistes.
 _PALABRAS_CHISTES_MALOS = (
     "taza", "tomate", "pera", "manzana", "plátano", "platano", "uva",
     "limón", "limon", "pez", "pecesito", "pollito", "colmo", "cuchara",
@@ -109,28 +100,22 @@ def _chiste_esta_completo(texto: str) -> bool:
     return False
 
 def _parece_chiste(texto: str, estricto: bool = False) -> bool:
-    # NUEVO: Límite de 80 caracteres mínimo para matar fragmentos
     if not texto or len(texto) < 80 or len(texto) > 800:
         return False
     texto_l = texto.lower()
 
-    # REGLA DE ORO: Filtramos cualquier frase de la lista negra
     if any(f in texto_l for f in _FRASES_NO_CHISTE):
         return False
 
-    # FILTRO LISTA NEGRA: Busca palabras exactas, no fragmentos
     patron_malos = r'\b(?:' + '|'.join(_PALABRAS_CHISTES_MALOS) + r')\b'
     if re.search(patron_malos, texto_l):
         return False
 
-    # NUEVO: FILTRO CONTRA FRAGMENTOS HUÉRFANOS DE DIÁLOGO
-    # Si el texto empieza con guion, pero solo tiene un guion en todo el texto, es un fragmento cortado.
     empieza_con_guion = bool(re.match(r'^[-–—]', texto.strip()))
     cantidad_guiones = len(re.findall(r'[-–—]', texto))
     if empieza_con_guion and cantidad_guiones == 1:
         return False
 
-    # REGLA ESTRUCTURAL: Signos ortográficos
     tiene_exclamacion = '¡' in texto or '!' in texto
     tiene_interrogacion = '¿' in texto or '?' in texto
 
@@ -183,7 +168,6 @@ def _scrape_y_extraer_chistes(url: str) -> list:
 
             if _parece_chiste(texto, estricto=True) and _chiste_esta_completo(texto):
                 texto_limpio = _limpiar_chiste_extraido(texto)
-                # NUEVO: Límite aplicado también en la extracción
                 if texto_limpio and len(texto_limpio) >= 80:
                     chistes_encontrados.append(texto_limpio)
 
@@ -223,7 +207,6 @@ def _buscar_chiste_online(chistes_guardados: list = None, tema: str = "") -> str
     return ""
 
 def borrar_ultimo_chiste() -> bool:
-    """Borra el último chiste contado del archivo JSON."""
     global _ultimo_chiste_mostrado
     if not _ultimo_chiste_mostrado:
         print("[CHISTE] No hay un chiste reciente en memoria para borrar.")
@@ -233,7 +216,6 @@ def borrar_ultimo_chiste() -> bool:
         chistes = _cargar_chistes()
         chistes_filtrados = [c for c in chistes if c.get("chiste") != _ultimo_chiste_mostrado]
 
-        # Si la lista cambió de tamaño, sí lo encontramos y lo borramos
         if len(chistes) != len(chistes_filtrados):
             _guardar_chistes(chistes_filtrados)
             _ultimo_chiste_mostrado = ""

@@ -21,7 +21,6 @@ _PATRONES_LLAVE_FALTANTE = (
 
 
 def extraer_codigo(mensaje: str):
-    """Busca bloques de código en formato markdown y extrae el lenguaje y el contenido."""
     patron = re.compile(r"```(\w+)\s*\n(.*?)```", re.DOTALL)
     match = patron.search(mensaje)
     if match:
@@ -32,7 +31,6 @@ def extraer_codigo(mensaje: str):
 
 
 def _quitar_strings_y_comentarios(codigo: str) -> str:
-    """Elimina comentarios y contenido de strings/chars para no contar llaves dentro de literales."""
     sin_comentarios = re.sub(r'//.*', '', codigo)
     sin_comentarios = re.sub(r'/\*.*?\*/', '', sin_comentarios, flags=re.DOTALL)
     sin_strings = re.sub(r'"(?:\\.|[^"\\])*"', '""', sin_comentarios)
@@ -77,7 +75,6 @@ def sugerir_ubicacion_llave_faltante(codigo: str, ancho_indentacion: int = 4) ->
 
 
 def verificar_codigo(mensaje_usuario: str) -> str:
-    """Envía el código a Piston y devuelve la salida o los errores de ejecución."""
     lenguaje_md, codigo = extraer_codigo(mensaje_usuario)
 
     if not lenguaje_md or not codigo:

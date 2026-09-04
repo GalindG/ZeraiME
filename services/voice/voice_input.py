@@ -10,22 +10,16 @@ from services.voice.voice_model_downloader import (
     descargar_modelo_voz, obtener_modelo, ErrorDescargaModelo,
 )
 
-# ============================================================================
-# CONFIGURACION
-# ============================================================================
 
 CARPETA_DATOS_USUARIO = os.path.join(
     os.getenv("APPDATA", os.path.expanduser("~")), "ZeraiME"
 )
 PERFIL_VOZ_RUTA = os.path.join(CARPETA_DATOS_USUARIO, "perfil_voz_usuario.npy")
 SAMPLE_RATE = 16000
-UMBRAL_SIMILITUD = 0.80  # ajustar tras probar con audio real del usuario
+UMBRAL_SIMILITUD = 0.80  
 
-# Colchón de audio previo al clic, para no perder las primeras sílabas
-# (ver precalentar_microfono() / _callback_audio()).
 PREROLL_SEGUNDOS = 1.0
 
-# --- Stream de audio persistente (se abre una sola vez, no en cada clic) ---
 _stream = None
 _stream_lock = threading.Lock()
 
@@ -54,9 +48,6 @@ def _callback_audio(indata, _frames, _time_info, _status):
 
 
 def precalentar_microfono() -> None:
-    """Abre el stream de audio de una vez, ANTES de que el usuario use el
-    micrófono por primera vez. Pensado para llamarse en un hilo de fondo
-    al arrancar la app."""
     global _stream
     with _stream_lock:
         if _stream is not None:
@@ -72,16 +63,13 @@ def precalentar_microfono() -> None:
             print(f"[VOZ] No se pudo precalentar el micrófono: {e}")
 
 
-# ============================================================================
-# CAPTURA DE AUDIO
-# ============================================================================
 def iniciar_grabacion() -> None:
     global _grabacion_frames, _grabacion_activa
 
-    precalentar_microfono()  # respaldo, por si el precalentado inicial no corrió
+    precalentar_microfono()  
 
     with _grabacion_lock:
-        _grabacion_frames = list(_preroll_buffer)  # semilla con el colchón
+        _grabacion_frames = list(_preroll_buffer)  
         _grabacion_activa = True
 
     print("[VOZ] Grabación iniciada.")
@@ -103,9 +91,6 @@ def detener_grabacion() -> np.ndarray:
     return audio
 
 
-# ============================================================================
-# HUELLA DE VOZ (MFCC + similitud coseno)
-# ============================================================================
 def _extraer_huella(audio: np.ndarray) -> np.ndarray:
     import librosa
 
@@ -145,70 +130,31 @@ def _es_voz_del_usuario(audio: np.ndarray):
     return similitud >= UMBRAL_SIMILITUD
 
 
-# ============================================================================
-# TRANSCRIPCION (faster-whisper)
-# ============================================================================
-UMBRAL_CONFIANZA_PALABRA = 0.55  # por debajo de esto, se marca como "dudosa"
-UMBRAL_CONFIANZA_PROMEDIO = 0.45       # por debajo de esto, se sospecha de TODA la transcripción
-SILENCIO_ARTIFICIAL_SEGUNDOS = 0.35  # silencio real (no ambiente) prepended al audio
-RAMPA_ENTRADA_SEGUNDOS = 0.05        # fade-in en el empalme padding -> audio real
+UMBRAL_CONFIANZA_PALABRA = 0.55  
+UMBRAL_CONFIANZA_PROMEDIO = 0.45       
+SILENCIO_ARTIFICIAL_SEGUNDOS = 0.35  
+RAMPA_ENTRADA_SEGUNDOS = 0.05        
 
-# CAMBIO: bajado de 12 a 6. hotwords no es un simple "reconoce esto si
-# aparece" -- es un sesgo ACTIVO en las probabilidades del modelo hacia
-# esos términos, en CADA transcripción, diga o no diga el usuario algo
-# relacionado. Una lista larga y acumulada de palabras sueltas sin
-# relación entre sí (nombres de Pokémon, videojuegos, el nombre del
-# asistente...) compite por sesgar audio que puede no tener nada que ver
-# con ninguna de ellas -- eso es lo que probablemente se sentía como "se
-# pone más tonto mientras más lo uso". Una ventana más chica reduce ese
-# ruido, a costa de "olvidar" antes las correcciones más viejas.
 MAX_HOTWORDS_ACTIVOS = 6
 
-# Umbral de similitud (difflib, 0-1) para SUGERIR un término ya conocido
-# en vez de la transcripción cruda cuando una palabra sale marcada como
-# dudosa. Ver _sugerir_correccion_vocabulario() y BUG #6 arriba.
 UMBRAL_SUGERENCIA_VOCABULARIO = 0.55
 
-# Pico de amplitud (audio normalizado float32, rango -1.0 a 1.0) por
-# debajo del cual se sospecha de un problema de ganancia del micrófono
-# en vez de un problema de reconocimiento. Ver BUG #7.
 UMBRAL_AMPLITUD_SOSPECHA = 0.05
 
-# Parámetros anti-repetición / anti-alucinación de faster-whisper. Se
-# aplican SOLO si la versión instalada los soporta (ver
-# _construir_kwargs_transcribe_extra) -- si no, se ignoran sin romper
-# nada. Ver BUG #8.
 REPETITION_PENALTY = 1.2
 NO_REPEAT_NGRAM_SIZE = 3
 HALLUCINATION_SILENCE_THRESHOLD = 2.0
 
-# Conectores/muletillas que Whisper suele "inventar" cuando el segmento
-# arranca con un tramo de silencio/ambiente que el decoder se ve obligado
-# a rellenar con algo. Se usan SOLO como señal de diagnóstico (para dejar
-# rastro en el log de por qué se sospecha de la primera palabra) -- NO se
-# borran automáticamente del texto, porque a veces el usuario sí dijo
-# "y" o "este" de verdad. La confirmación real la sigue haciendo
-# identificar_palabra_dudosa() en base a la probabilidad reportada.
 _MULETILLAS_SOSPECHOSAS = {
     "y", "es", "este", "esto", "esta", "pues", "o", "ah", "eh",
     "entonces", "osea", "digo", "bueno", "vale", "bien",
     "hola", "oye", "eso", "a ver", "mira",
 }
 
-# Bajo este umbral (más estricto que UMBRAL_CONFIANZA_PALABRA), si la
-# palabra dudosa además está en _MULETILLAS_SOSPECHOSAS y es la PRIMERA
-# de la frase, se la trata como "probable palabra fantasma" -- es decir,
-# no una mala transcripción que haya que corregir por otra palabra, sino
-# una palabra que Whisper inventó de la nada y que debería poder
-# ELIMINARSE en vez de corregirse. Ver identificar_palabra_dudosa().
 UMBRAL_PALABRA_FANTASMA = 0.25
 
 
 def _quitar_nombre_ia_duplicado(texto: str, nombre_ia: str) -> str:
-    """Si el nombre de la IA aparece más de una vez en la misma
-    transcripción, se asume que la(s) repetición(es) son alucinación del
-    sesgo de reconocimiento (ver hotwords arriba) y se quitan, dejando
-    solo la primera aparición (el vocativo real, ej. 'Hola Zerai')."""
     if not nombre_ia:
         return texto
 
@@ -228,14 +174,6 @@ def _quitar_nombre_ia_duplicado(texto: str, nombre_ia: str) -> str:
 
 
 def _construir_kwargs_transcribe_extra(modelo) -> dict:
-    """Detecta en tiempo de ejecución qué parámetros anti-repetición /
-    anti-alucinación soporta la versión instalada de faster-whisper
-    (repetition_penalty, no_repeat_ngram_size, hallucination_silence_threshold
-    -- se agregaron en versiones relativamente recientes de la librería).
-    Se usa inspect en vez de asumir una versión fija para no romper en
-    instalaciones más viejas que todavía no los exponen (ver BUG #8):
-    en ese caso, simplemente no se agregan y todo sigue funcionando como
-    antes, sin lanzar TypeError por un kwarg desconocido."""
     try:
         firma = inspect.signature(modelo.transcribe)
     except (TypeError, ValueError):
@@ -252,29 +190,12 @@ def _construir_kwargs_transcribe_extra(modelo) -> dict:
 
 
 def _transcribir(audio: np.ndarray) -> dict:
-    """Devuelve un dict con:
-     - texto: la transcripción completa
-     - palabras: lista de (texto_palabra, probabilidad, indice) para CADA
-      palabra, para poder marcar cuáles fueron dudosas.
-     - nombre_ia: el nombre_ia del perfil activo en el momento de la
-      transcripción, para que identificar_palabra_dudosa() pueda excluirlo
-      del pool de candidatas a "dudosa" sin tener que recargar la config.
-    """
     try:
         modelo = obtener_modelo()
     except ErrorDescargaModelo:
         descargar_modelo_voz()
         modelo = obtener_modelo()
 
-    # BUG #5 (ver changelog arriba): "vocabulario_extra_activo" nunca se
-    # escribía desde ningún lado del proyecto (ni DEFAULT_CONFIG ni la UI
-    # de general_tab.py lo tocaban), así que con el default anterior
-    # (False) el vocabulario aprendido NUNCA se forzaba como hotword --
-    # solo nombre_ia. Se cambia el default a True para que el aprendizaje
-    # de vocabulario_extra sirva de verdad. La salvaguarda contra forzar
-    # demasiados términos sueltos sigue siendo MAX_HOTWORDS_ACTIVOS (6)
-    # más abajo, así que no se reintroduce el problema de "inventa
-    # palabras" que se vio con la ventana vieja de 12.
     config = cargar_configuracion()
     nombre_ia = config.get("nombre_ia", "").strip()
     vocabulario_extra_activo = config.get("vocabulario_extra_activo", True)
@@ -285,15 +206,8 @@ def _transcribir(audio: np.ndarray) -> dict:
         terminos_hotwords.insert(0, nombre_ia)
     hotwords = " ".join(terminos_hotwords) if terminos_hotwords else None
 
-    # CAMBIO: se elimina initial_prompt por completo (ver bloque de
-    # comentarios al inicio del archivo, BUG #3). hotwords ya cubre el
-    # refuerzo de vocabulario sin condicionar el arranque del texto.
     initial_prompt = None
 
-    # BUG #7: diagnóstico de amplitud, ANTES de tocar el audio (padding,
-    # etc.) para que refleje lo que realmente capturó el micrófono. Una
-    # confianza baja repartida en TODA la frase (no solo en una palabra)
-    # es más señal de esto que de un problema del modelo o del VAD.
     if audio.size > 0:
         pico = float(np.abs(audio).max())
         rms = float(np.sqrt(np.mean(np.square(audio))))
@@ -324,10 +238,10 @@ def _transcribir(audio: np.ndarray) -> dict:
         temperature=0.0,
         vad_filter=True,
         vad_parameters=dict(
-            threshold=0.20,              # <- BAJAMOS de 0.25 a 0.20 (detectará inicios de habla más suaves)
-            min_speech_duration_ms=40,   # <- BAJAMOS de 80 a 40 (para que no ignore sílabas muy cortas)
+            threshold=0.20,              
+            min_speech_duration_ms=40,   
             min_silence_duration_ms=300,
-            speech_pad_ms=450,           # <- SUBIMOS de 350 a 450 (le da 100ms más de "aire" antes de la palabra para no guillotinar la C)
+            speech_pad_ms=450,           
         ),
         condition_on_previous_text=False,
         hotwords=hotwords,
@@ -340,7 +254,6 @@ def _transcribir(audio: np.ndarray) -> dict:
     )
     segmentos = list(segmentos)
 
-    # BUG #7: antes solo se imprimía el primer segmento.
     if segmentos:
         print(f"[DEBUG VOZ] {len(segmentos)} segmento(s) detectado(s) "
               f"(audio total: {len(audio) / SAMPLE_RATE:.2f}s):")
@@ -385,11 +298,6 @@ def _transcribir(audio: np.ndarray) -> dict:
     }
 
 def identificar_palabra_dudosa(resultado_transcripcion: dict) -> dict | None:
-    """De todas las palabras transcritas, devuelve la de MENOR confianza si
-    está por debajo del umbral -- o, si el promedio de confianza de TODA la
-    transcripción es muy bajo, devuelve la transcripción completa como
-    "dudosa" (con la palabra de menor probabilidad como referencia).
-    """
     palabras = resultado_transcripcion.get("palabras", [])
     if not palabras:
         return None
@@ -436,12 +344,6 @@ def identificar_palabra_dudosa(resultado_transcripcion: dict) -> dict | None:
 
 
 def _sugerir_correccion_vocabulario(palabra_dudosa: str, vocabulario: list, nombre_ia: str) -> str | None:
-    """BUG #6: cuando una palabra sale marcada como dudosa, busca si se
-    PARECE (por similitud de texto, proxy barato de similitud fonética) a
-    algún término ya conocido -- nombre_ia o vocabulario_extra -- para
-    poder precargar esa sugerencia en el cuadro de confirmación en vez de
-    la transcripción cruda tal cual salió de Whisper.
-    """
     limpia = palabra_dudosa.strip(",.!¿?").lower()
     if len(limpia) < 3:
         return None
@@ -470,9 +372,6 @@ def _sugerir_correccion_vocabulario(palabra_dudosa: str, vocabulario: list, nomb
 
 
 def guardar_correccion_vocabulario(palabra_corregida: str) -> None:
-    """Cuando el usuario corrige una palabra dudosa, la agrega al
-    vocabulario_extra del perfil activo para que la próxima vez esté en
-    hotwords y sea reconocida directamente."""
     palabra_corregida = palabra_corregida.strip(" ,.!¿?")
     if not palabra_corregida:
         return
@@ -488,7 +387,6 @@ def guardar_correccion_vocabulario(palabra_corregida: str) -> None:
 
 
 def agregar_terminos_vocabulario(terminos: list[str]) -> None:
-    """Precarga de vocabulario PROACTIVA (no reactiva)."""
     config = cargar_configuracion()
     vocabulario = config.get("vocabulario_extra", [])
     vocabulario_lower = [v.lower() for v in vocabulario]
@@ -510,9 +408,6 @@ def agregar_terminos_vocabulario(terminos: list[str]) -> None:
 
 
 def _corregir_nombre_asistente(texto: str, nombre_ia: str) -> str:
-    """Red de seguridad extra: aunque hotwords ayuda, Whisper a veces igual
-    transcribe algo fonéticamente parecido al nombre de la IA en vez del
-    nombre real."""
     if not nombre_ia:
         return texto
 
@@ -560,24 +455,7 @@ def _corregir_nombre_asistente(texto: str, nombre_ia: str) -> str:
 
     return " ".join(palabras)
 
-# ============================================================================
-# PUNTO DE ENTRADA
-# ============================================================================
 def procesar_audio(audio: np.ndarray) -> dict:
-    """Ahora devuelve un dict en vez de un string plano, para que la UI
-    sepa si necesita pedir confirmación antes de enviar el mensaje.
-
-    Formato de retorno:
-      {"estado": "listo", "texto": "..."}
-        -> enviar directo
-
-      {"estado": "confirmar", "texto": "...", "palabra_dudosa": "...",
-       "sugerencia": "..." | None, "posible_fantasma": bool}
-        -> mostrar cuadro de confirmación. "sugerencia" (BUG #6) es un
-           término del vocabulario aprendido que se parece a la palabra
-           dudosa -- si no es None, la UI puede precargarlo en vez de la
-           transcripción cruda.
-    """
     if audio.size == 0:
         return {"estado": "listo", "texto": ""}
 

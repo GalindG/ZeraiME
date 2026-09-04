@@ -62,14 +62,9 @@ def _es_peticion_edicion_pura(texto: str) -> bool:
     return _texto_contiene_palabra(texto.lower(), _VERBOS_EDICION_PURA)
 
 def _quitar_etiqueta_voz(mensaje: str) -> str:
-    """Quita la etiqueta de identidad de voz..."""
     return _PATRON_ETIQUETA_VOZ.sub('', mensaje).strip()
 
 def _quitar_saludo_vocativo(texto: str, nombre_ia: str) -> str:
-    """Quita saludos/vocativos al INICIO del mensaje (ej. 'Hola Zerai,',
-    'Zerai,', 'Hola Zerai.') -- igual que _quitar_etiqueta_voz limpia el
-    final, esta limpia el arranque. El nombre_ia es dinámico por perfil,
-    nunca hardcodeado."""
     if not nombre_ia:
         return texto.strip()
     patron = re.compile(
@@ -99,11 +94,9 @@ _VERBOS_DEPURACION = (
     "corrige", "corrígeme", "corrigeme", "soluciona", "solucióname", "solucioname",
     "arregla", "depura", "revisa el error", "revisa este código", "revisa este codigo",
     "checa el error", "checa este código", "checa este código",
-    # NUEVOS VERBOS PARA CREAR DESDE CERO:
     "crea un codigo", "crea un script", "programa un", "escribe un codigo", "escribe un script"
 )
 
-# PALABRAS CLAVE DEL SISTEMA OPERATIVO Y HERRAMIENTAS
 _PALABRAS_OS = (
     "volumen", "organiza", "organizar", "ordena", "ordenar", "acomoda", "acomodar",
     "archivos", "archivo", "renombra", "avión", "avion", "tarea", "tareas", "recordatorio",
@@ -136,7 +129,6 @@ _PATRON_FECHA = re.compile(
     re.IGNORECASE
 )
 
-# --- BATERÍA: consulta instantánea (bypass del LLM, igual que la hora) ---
 _PALABRAS_BATERIA = ("bateria", "batería", "pila")
 _PALABRAS_CONSULTA_ESTADO_BATERIA = (
     "cuanto", "cuánto", "cuanta", "cuánta", "que", "qué", "como", "cómo",
@@ -145,7 +137,6 @@ _PALABRAS_CONSULTA_ESTADO_BATERIA = (
 )
 _PALABRAS_ABRIR_CONFIG_BATERIA = ("configuracion", "configuración", "ajustes", "ahorro")
 
-# --- CLIMA: dispara consulta a Open-Meteo con control dinámico de temperatura ---
 _PALABRAS_CLIMA = (
     "clima", "va a llover", "esta lloviendo", "está lloviendo",
     "hace calor", "hace frio", "hace frío", "pronostico del tiempo",
@@ -166,19 +157,10 @@ _PATRON_UBICACION = re.compile(
 )
 
 def _extraer_descripcion_visual(mensaje: str) -> str:
-    """Saca el texto crudo que devolvió el modelo de visión (VLM) desde el
-    marcador que arma image_vision.py, sin las instrucciones de alrededor
-    que van dirigidas a Gemma."""
     match = _PATRON_DESCRIPCION_VISUAL.search(mensaje)
     return match.group(1).strip() if match else mensaje.strip()
 
 def _responder_descripcion_imagen(mensaje_usuario: str, nombre: str, nombre_usuario: str, personalidad: str, tono: str) -> str:
-    """Turno dedicado para cuando el usuario comparte una imagen. En vez de
-    pasar por la instrucción de personalidad completa con temperatura
-    normal (0.7) -- que invitaba a Gemma a divagar o inventar detalles que
-    la imagen no tenía -- aquí se le pide ÚNICAMENTE traducir/relatar al
-    español la descripción objetiva que ya generó el modelo de visión, con
-    temperatura baja para que sea fiel al dato real."""
     descripcion_cruda = _extraer_descripcion_visual(mensaje_usuario)
 
     instruccion_sistema = (
@@ -220,7 +202,6 @@ def _responder_descripcion_imagen(mensaje_usuario: str, nombre: str, nombre_usua
 def _es_consulta_ubicacion(texto: str) -> bool:
     return bool(_PATRON_UBICACION.search(texto))
 
-# --- GROUNDING: detector de preguntas sobre el mundo real (no sobre la relación IA-usuario) ---
 _PATRON_PREGUNTA_FACTUAL = re.compile(
     r'\b(qu[eé] es|qu[eé] son|qui[eé]n es|qui[eé]n fue|qui[eé]nes son|'
     r'cu[aá]ndo (fue|es|naci[oó]|muri[oó])|d[oó]nde (queda|est[aá]|se ubica)|'
@@ -243,12 +224,10 @@ _PALABRAS_CONECTORAS_RECORDATORIO = {
 
 
 def _quitar_vocativo_inicial(texto: str) -> str:
-    """Quita uno o más apodos/nombres encadenados al inicio del mensaje."""
     return re.sub(r'^(?:[a-záéíóúñ ]{1,25},\s*)+', '', texto.strip(), flags=re.IGNORECASE)
 
 
 def liberar_vram():
-    """Fuerza a Ollama a descargar los modelos de la VRAM y aborta cualquier generación en curso."""
     try:
         requests.post("http://localhost:11434/api/generate", json={"model": MODELO_CHAT, "keep_alive": 0}, timeout=2)
         requests.post("http://localhost:11434/api/generate", json={"model": MODELO_CODIGO, "keep_alive": 0}, timeout=2)
@@ -260,18 +239,6 @@ def liberar_vram():
 
 
 def precargar_modelo_chat() -> bool:
-    """Precarga el modelo calentando el PREFIJO REAL (system prompt completo
-    + bloque de memoria), no un mensaje de relleno desconectado.
-
-    El warmup anterior mandaba un system+human genérico que no compartía
-    ni un token con el prefijo real de la conversación, así que Ollama no
-    podía reutilizar nada: pagabas el prompt-eval DOS veces (warmup inútil
-    + saludo real). Ahora se arma el mismo [system + memoria] que usará el
-    saludo real de chat_tab.py, con num_predict=1 (no interesa el texto
-    generado, solo que Ollama procese y deje cacheado ese prefijo). Cuando
-    el saludo real llegue con ese mismo prefijo, reutiliza el trabajo ya
-    hecho y solo evalúa el mensaje humano nuevo.
-    """
     try:
         config = cargar_configuracion()
         nombre = config.get("nombre_ia", "Zerai")
@@ -314,10 +281,6 @@ def _detectar_apertura_directa(mensaje: str, programas: dict):
     return None
 
 def _construir_descripcion_recordatorio(texto_limpio: str, texto_fecha: str) -> str:
-    """Quita la fecha detectada (y el conector que a veces queda pegado justo
-    antes, ej. 'a la ___ que...') y cualquier palabra conectora sobrante al
-    inicio. Trabaja por palabras en vez de un solo regex frágil, así que no
-    importa si quedan espacios dobles o conectores sueltos donde estaba la fecha."""
     patron_fecha_con_prefijo = (
             r'(?:\b(?:a\s+la[s]?|al|el|la)\s+)?' + re.escape(texto_fecha)
     )
@@ -355,10 +318,8 @@ def _es_consulta_bateria(texto: str) -> bool:
         return False
 
     if tiene_pila and not tiene_bateria_clara:
-        # "pila" ambigua: si huele a archivos/carpetas, NO es batería
         if _texto_contiene_palabra(texto, ("archivos", "archivo", "carpeta", "carpetas", "documentos", "pilas")):
             return False
-        # y solo cuela si hay pregunta o palabra de estado explícita
         return "?" in texto or _texto_contiene_palabra(texto, _PALABRAS_CONSULTA_ESTADO_BATERIA)
 
     return True
@@ -367,7 +328,6 @@ def _es_consulta_bateria(texto: str) -> bool:
 def _es_consulta_clima(texto: str) -> bool:
     return _texto_contiene_palabra(texto, _PALABRAS_CLIMA)
 
-# CAMBIO 2: Sistema de Memoria Inteligente (Ventana Deslizante Selectiva)
 _VENTANA_OBJETIVO = 12
 _VENTANA_DISPARO = 16
 
@@ -400,11 +360,6 @@ def _gestionar_ventana_deslizante(historial: list, max_mensajes: int = _VENTANA_
     print(f"[CACHE-KV][Gemma] Historial podado: {len(protegidos)} protegidos + {len(recientes)} recientes = {len(historial)} mensajes.")
 
 def _marcar_ultimo_turno(es_tecnico: bool) -> None:
-    """Registra si el turno que se acaba de guardar en el historial fue
-    técnico (Qwen, _historial_tecnico) o conversacional (Gemma,
-    _historial_chat). SIEMPRE se llama dentro del mismo bloque
-    `with _historial_lock:` en el que se hizo el append correspondiente,
-    para que quede sincronizado con el estado real del historial."""
     global _ultimo_turno_tecnico
     _ultimo_turno_tecnico = es_tecnico
 
@@ -418,40 +373,15 @@ def reiniciar_memoria() -> None:
     _ultimo_turno_tecnico = False
 
 def deshacer_ultimo_turno() -> bool:
-    """Elimina el último par (Human, AI) del historial que se usó en el
-    último turno (chat o técnico), sin tocar nada más.
-
-    La usa el botón 'Regenerar' de la interfaz: primero se borra aquí el
-    turno anterior (para no duplicarlo en el contexto que ve el modelo) y
-    luego chat_tab.py vuelve a llamar a `invocar_ia` con el MISMO mensaje
-    del usuario para pedir una respuesta nueva.
-
-    Devuelve True si había un turno completo (Human+AI) para borrar, False
-    si el historial ya estaba vacío o en un estado inesperado (por ejemplo,
-    justo después de "limpia el chat").
-    """
     with _historial_lock:
         historial = _historial_tecnico if _ultimo_turno_tecnico else _historial_chat
         if len(historial) >= 2 and isinstance(historial[-1], AIMessage) and isinstance(historial[-2], HumanMessage):
-            historial.pop()  # AIMessage
-            historial.pop()  # HumanMessage
+            historial.pop()  
+            historial.pop()  
             return True
         return False
 
 def editar_ultimo_mensaje_ia(nuevo_texto: str) -> bool:
-    """Sobrescribe el contenido del último AIMessage guardado (en el
-    historial de chat o el técnico, el que se haya usado en el último
-    turno) con el texto que el usuario corrigió a mano en la interfaz.
-
-    Así, cuando el usuario edita en pantalla una respuesta de Zerai para
-    arreglar un error, el modelo también "ve" la versión corregida en los
-    próximos turnos -- no solo la pantalla queda bonita, el contexto real
-    de la conversación queda consistente con lo que el usuario aprobó.
-
-    Devuelve True si se pudo aplicar el cambio, False si el último mensaje
-    del historial no era un AIMessage (nada que editar) o si nuevo_texto
-    llegó vacío.
-    """
     nuevo_texto = (nuevo_texto or "").strip()
     if not nuevo_texto:
         return False
@@ -528,7 +458,6 @@ def _construir_instruccion_sistema(nombre: str, nombre_usuario: str, personalida
             "DEBES responder ESTRICTAMENTE siguiendo el formato técnico usando Markdown."
         )
 
-    # --- BLOQUE GEMMA (CONVERSACIONAL): CACHÉ PROTEGIDA ---
     sexo_ia = cargar_configuracion().get("sexo_ia", "Femenino").lower()
     sexo_usuario = cargar_configuracion().get("sexo_usuario", "Masculino").lower()
 
@@ -719,9 +648,6 @@ _PALABRAS_BASURA_RECETA = (
     "por favor", "porfa", "porfavor", "ya", "ahorita", "ahora",
     "mi amor", "amor", "mi vida", "vida", "corazón", "corazon", "cariño", "carino", "querida",
 )
-# --- RECETAS: "receta" sola es ambigua ("qué es una receta de X" es una
-# pregunta factual normal). Solo cuenta como PETICIÓN de receta completa
-# si además trae un verbo de petición delante (dame, quiero, etc.). ---
 _PALABRAS_RECETA = ("receta", "recetas")
 _VERBOS_PETICION_RECETA = (
     "dame", "quiero", "necesito", "pasame", "pásame", "comparteme", "compárteme",
@@ -735,8 +661,6 @@ def _es_peticion_de_receta(texto: str) -> bool:
     return _texto_contiene_palabra(texto, _VERBOS_PETICION_RECETA)
 
 def _construir_query_receta(texto_lower: str) -> str:
-    """Limpia el mensaje completo para armar una consulta de búsqueda tipo
-    'receta de brownie', quitando verbos de petición y muletillas."""
     texto = texto_lower
     for verbo in _VERBOS_PETICION_RECETA:
         texto = re.sub(r'\b' + re.escape(verbo) + r'\b', ' ', texto, flags=re.IGNORECASE)
@@ -869,7 +793,6 @@ def _obtener_prefill_memoria(mensaje: str) -> str:
         return ""
     if not memoria: return ""
 
-    # Detecta si el usuario está haciendo una pregunta
     es_pregunta = bool(re.search(r'\b(dime|cu[aá]l|qu[eé]|c[oó]mo|recuerdas|sabes)\b|\?|¿', texto))
     if not es_pregunta: return ""
 
@@ -882,19 +805,15 @@ def _obtener_prefill_memoria(mensaje: str) -> str:
             _memoria_prefill_reciente[clave] = ahora
             return False
 
-    # === LECTURA DINÁMICA DE FAVORITOS ===
-    # Si el usuario pregunta por un favorito, buscamos si la categoría coincide con la memoria
     if "favorito" in texto or "favorita" in texto:
         for clave_mem, valor in memoria.items():
             if clave_mem.startswith("favorito_"):
                 categoria = clave_mem.split("_", 1)[1]
-                # Si la categoría (ej. "pokemon", "auto", "serie") está en la pregunta
                 if categoria in texto:
                     if _en_cooldown(clave_mem):
                         return ""
                     return f"Tu {categoria} favorit@ es {valor}."
 
-    # Mapeo clásico para datos estáticos
     mapeo = {
         "trabajo": ("trabajo", "Tu trabajo es"),
         "edad": ("edad", "Tienes"),
@@ -920,7 +839,6 @@ def _obtener_prefill_memoria(mensaje: str) -> str:
                 return f"{frase} {texto_valor} años."
             return f"{frase} {texto_valor}."
 
-    # LECTURA DINÁMICA DE MASCOTAS
     for clave_mem in memoria.keys():
         if clave_mem.startswith("mascota_"):
             tipo_animal = clave_mem.split("_", 1)[1]
@@ -967,7 +885,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
             _gestionar_ventana_deslizante(_historial_chat)
         return respuesta_imagen
 
-    # === RAG LIGERO: contenido de archivo adjunto (si lo hay) ===
     contexto_archivo = (texto_adjunto or "").strip()
     if len(contexto_archivo) > MAX_CARACTERES_ARCHIVO_ADJUNTO:
         contexto_archivo = (
@@ -1004,14 +921,10 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     accion_detectada = None
     termino_busqueda = None
 
-    # ------------------------------------------------------------------
-    # 1. Comandos directos: hora, batería, tareas, OS...
-    # ------------------------------------------------------------------
     es_consulta_tiempo = False
     es_hora = False
 
     if not es_tecnico and not contexto_archivo and not _texto_contiene_palabra(texto_lower, ["archivos", "carpeta", "descargas"]):
-        # Usamos los patrones compilados (que incluyen "horazón")
         if _PATRON_HORA.search(texto_lower):
             es_consulta_tiempo = True
             es_hora = True
@@ -1019,7 +932,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
             es_consulta_tiempo = True
             es_hora = False
 
-    # Si fue una consulta de tiempo, armamos la respuesta y cortamos la ejecución
     if es_consulta_tiempo:
         from datetime import datetime
         ahora = datetime.now()
@@ -1101,11 +1013,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
             except Exception:
                 pass
 
-    # ------------------------------------------------------------------
-    # 1b. Recetas: bypass del flujo normal -- el bloque de ingredientes/
-    #     pasos se arma EN CÓDIGO con datos reales, el LLM solo escribe
-    #     una frase de introducción corta. Así se elimina la alucinación.
-    # ------------------------------------------------------------------
     if not es_tecnico and not contexto_archivo and not mensaje_sistema_oculto and _es_peticion_de_receta(texto_lower):
         query_receta = _construir_query_receta(texto_lower)
         print(f"[DEBUG] Petición de receta. Buscando: '{query_receta}'...")
@@ -1178,9 +1085,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
         elif _texto_contiene_palabra(texto_lower, ["busca", "buscar", "buscame", "búscame", "encuentra", "encuéntrame", "encuentrame"]):
             if (_texto_contiene_palabra(texto_lower, ["archivo", "archivos", "foto", "fotos"])
                     and not _texto_contiene_palabra(texto_lower, ["carpeta", "descargas"])):
-                # NUEVO: búsqueda ultrarrápida (índice en caché), separada de
-                # gestionar_archivos_ia (que reescanea disco y es para
-                # ORGANIZAR, no para encontrar). Ver system_tools.py.
                 accion = "buscar_archivo_inteligente"
                 params = mensaje_usuario
             elif not _texto_contiene_palabra(texto_lower, ["carpeta", "descargas"]):
@@ -1201,9 +1105,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                 params = re.sub(r'\s{2,}', ' ', params).strip(' ,.:;-')
 
         elif _texto_contiene_palabra(texto_lower, ["archivos", "descargas", "carpeta"]):
-            # Señal robusta: si el mensaje trae números (500MB, 5 a 100MB,
-            # "en 7 días", etc.) casi nunca es un pedido simple -- es una
-            # regla condicional que necesita razonamiento, no keywords.
             contiene_numero = bool(re.search(r'\d', texto_lower))
 
             palabras_criterio_complejo = [
@@ -1278,7 +1179,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
 
     contiene_cifras_sistema = bool(mensaje_sistema_oculto and re.search(r'\d', mensaje_sistema_oculto))
 
-    # Aqui es donde se elige que modelo vamos a usar para responder la petición
     es_edicion_pura = False
     if es_tecnico:
         modelo_elegido = MODELO_CODIGO
@@ -1312,9 +1212,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
 
     memoria_para_sistema = memoria_texto if not frase_prefill else ""
 
-    # ------------------------------------------------------------------
-    # 3. Detección de chiste / clima / pregunta factual
-    # ------------------------------------------------------------------
     contexto_chiste = ""
     forzar_temperatura_baja = False
     if not es_tecnico and not contexto_archivo and not mensaje_sistema_oculto and not frase_prefill:
@@ -1342,12 +1239,10 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                 _gestionar_ventana_deslizante(_historial_chat)
             return respuesta_borrado
 
-        # NUEVO: Lógica más inteligente para saber si realmente PIDE un chiste, o solo comenta.
         match_tema = re.search(r'\b(?:chiste|chistes|broma|bromas)\s+(?:de|sobre|acerca de)\s+([a-záéíóúñ\s]+)', texto_lower, re.IGNORECASE)
 
         quiere_chiste = False
 
-        # 1. Petición explícita con verbo
         if _texto_contiene_palabra(texto_lower, [
             "cuenta un chiste", "cuéntame un chiste", "cuentame un chiste",
             "dime un chiste", "otro chiste", "cuenta otro", "cuéntame otro", "cuentame otro",
@@ -1357,11 +1252,9 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
         ]):
             quiere_chiste = True
 
-        # 2. Pide un tema específico (ej. "un chiste de pepito")
         elif match_tema and _texto_contiene_palabra(texto_lower, ["cuenta", "cuéntame", "cuentame", "dime", "quiero", "sabes", "un", "otro"]):
             quiere_chiste = True
 
-        # 3. Solo escribió la palabra exacta sin más contexto
         elif texto_lower.strip(" .!,¿?¡") in ["chiste", "un chiste", "broma", "una broma", "otro", "otro chiste"]:
             quiere_chiste = True
 
@@ -1396,9 +1289,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
         es_consulta_clima = False
         es_pregunta_de_mundo_real = False
 
-    # ------------------------------------------------------------------
-    # 4. Obtener contexto factual (clima / web)
-    # ------------------------------------------------------------------
     if es_consulta_clima:
         print("[DEBUG] Consulta de clima detectada. Consultando Open-Meteo...")
         contexto_factual = obtener_clima_actual()
@@ -1411,9 +1301,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     else:
         contexto_factual = ""
 
-    # ------------------------------------------------------------------
-    # 5. Ajuste de temperatura y tokens
-    # ------------------------------------------------------------------
     temperatura_final = temperatura
     if contexto_factual:
         if es_consulta_clima:
@@ -1475,7 +1362,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                 f"No inventes datos que no estén en el texto.\n\n"
             )
 
-    # Inyección de acciones del sistema (comandos OS, etc.)
     if mensaje_sistema_oculto and not es_tecnico:
         if accion_detectada == "buscar_web" and termino_busqueda:
             texto_inyeccion += (
@@ -1497,7 +1383,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                     f"Prohibido usar palabras corporativas como 'confirmación' o 'aviso'.\n\n"
                 )
 
-    # Inyección de clima / pregunta factual
     if es_consulta_clima or es_pregunta_de_mundo_real:
         if contexto_factual:
             etiqueta_fuente = (
@@ -1516,7 +1401,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                 f"que no tienes ese dato confirmado ahora mismo.\n\n"
             )
 
-    # Inyección de chiste (igual que un dato verificado)
     if contexto_chiste:
         texto_inyeccion += (
             f"[DATO VERIFICADO - CHISTE]: \"{contexto_chiste}\"\n"
@@ -1526,7 +1410,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
             f"Tono: {tono}, pero el texto se respeta al 100%.\n\n"
         )
 
-    # Inyección técnica (Piston)
     if es_tecnico and resultado_verificacion:
         texto_inyeccion += (
             f"--- RECORDATORIO OBLIGATORIO: SALIDA EXACTA DE PISTON PARA ESTE CÓDIGO ---\n"
@@ -1534,14 +1417,12 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
             f"El error real es EXACTAMENTE el de arriba. No propongas otro distinto.\n\n"
         )
 
-    # Prefill de memoria
     if frase_prefill:
         texto_inyeccion += (
             f"[INSTRUCCIÓN]: El dato que debes comentar es: '{frase_prefill}'\n"
             f"Reacciona a este dato de forma {tono}. TÚ ERES SOFTWARE, NUNCA digas 'yo también' ni te apropies del dato.\n\n"
         )
 
-    # Construcción final del mensaje humano
     if es_tecnico:
         cuerpo_para_llm = bloque_archivo + texto_inyeccion
         contenido_mensaje_final = f"{cuerpo_para_llm}Mensaje del usuario: {mensaje_usuario}" if cuerpo_para_llm else mensaje_usuario
@@ -1563,9 +1444,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
               f"(deberían coincidir con lo que Ollama ya procesó y así evitar reprocesar todo).")
         mensajes.append(HumanMessage(content=contenido_mensaje_final))
 
-    # ------------------------------------------------------------------
-    # 7. Generación de respuesta y post-procesado
-    # ------------------------------------------------------------------
     respuestas_previas_ia = []
     if not es_tecnico and historial_previo:
         for turno in historial_previo:
@@ -1590,7 +1468,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     respuesta = (resultado.content or "").strip()
 
     if not es_tecnico:
-        # PASAMOS EL PARÁMETRO es_chiste PARA QUE NO CORTE EL TEXTO
         respuesta = _limpiar_respuesta_chat(respuesta, nombre, nombre_usuario, tono, mensaje_usuario, es_chiste=bool(contexto_chiste))
         sexo_ia = config.get("sexo_ia", "Femenino")
         sexo_usuario = config.get("sexo_usuario", "Masculino")
@@ -1611,7 +1488,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                     t_reintento = time.perf_counter()
                     resultado_reintento = llm.invoke(mensajes)
                     print(f"[TIEMPO] Reintento anti-repetición #{intentos_antirepeticion}: {time.perf_counter() - t_reintento:.1f}s")
-                # TAMBIÉN PASAMOS EL PARÁMETRO es_chiste AQUÍ POR SI ACASO REINTENTA
                 candidato = _limpiar_respuesta_chat((resultado_reintento.content or "").strip(), nombre, nombre_usuario, tono, mensaje_usuario, es_chiste=bool(contexto_chiste))
                 if candidato:
                     respuesta = candidato
@@ -1670,14 +1546,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     return respuesta_para_pantalla
 
 
-# ======================================================================
-# INVESTIGACIÓN PROFUNDA CON QWEN CODER
-# ======================================================================
-# - Sin contexto previo.
-# - Sin historial.
-# - Respuesta JSON estructurada.
-# - Optimizado para CPU.
-# ======================================================================
 
 INVESTIGACION_MAX_TOKENS = 1000
 INVESTIGACION_NUM_CTX = 4096
@@ -1686,10 +1554,6 @@ INVESTIGACION_KEEP_ALIVE = "2m"
 
 
 def _extraer_json_investigacion(raw: str) -> dict:
-    """
-    Intenta extraer JSON de la respuesta de Qwen.
-    Tolera markdown accidental y texto alrededor.
-    """
     import json as _json
 
     raw = (raw or "").strip()
@@ -1722,16 +1586,6 @@ def _extraer_json_investigacion(raw: str) -> dict:
     return {}
 
 def generar_investigacion_profunda(consulta: str) -> dict:
-    """
-    Función principal para el botón de investigación.
-
-    Flujo mejorado:
-    1. Obtiene fuentes reales desde web_search.obtener_investigacion_profunda
-    2. Detecta automáticamente el tipo de tema (matemáticas, historia, etc.)
-    3. Construye un prompt especializado según el tipo
-    4. Llama a Ollama sin historial
-    5. Devuelve JSON saneado + fuentes
-    """
     from services.web_search import obtener_investigacion_profunda
     import json as _json
 
@@ -1775,15 +1629,9 @@ def generar_investigacion_profunda(consulta: str) -> dict:
             "mensaje": "Encontré la consulta, pero no pude construir contexto suficiente."
         }
 
-    # ======================================================================
-    # DETECCIÓN AUTOMÁTICA DE TIPO DE TEMA
-    # ======================================================================
     tipo_tema = _detectar_tipo_tema(consulta)
     print(f"[INVESTIGACION] Tipo de tema detectado: {tipo_tema}")
 
-    # ======================================================================
-    # CONSTRUCCIÓN DE PROMPT ESPECIALIZADO
-    # ======================================================================
     prompt_investigacion = _construir_prompt_especializado(
         consulta,
         contexto,
@@ -1887,9 +1735,6 @@ def generar_investigacion_profunda(consulta: str) -> dict:
 
 
 def _detectar_tipo_tema(consulta: str) -> str:
-    """
-    Detecta automáticamente el tipo de tema para adaptar el prompt.
-    """
     texto = consulta.lower()
 
     palabras_matematicas = [
@@ -1940,9 +1785,6 @@ def _detectar_tipo_tema(consulta: str) -> str:
 
 
 def _construir_prompt_especializado(consulta: str, contexto: str, tipo_tema: str) -> str:
-    """
-    Construye un prompt especializado según el tipo de tema detectado.
-    """
 
     base_prompt = (
         "Eres un investigador profesional, analista de información y redactor técnico.\n"
@@ -2085,7 +1927,7 @@ def _construir_prompt_especializado(consulta: str, contexto: str, tipo_tema: str
             "}\n\n"
         )
 
-    else:  # general
+    else:  
         instrucciones_especificas = (
             "INSTRUCCIONES ESPECÍFICAS PARA TEMA GENERAL:\n"
             "1. Proporciona una explicación clara y completa.\n"
@@ -2119,10 +1961,6 @@ def _construir_prompt_especializado(consulta: str, contexto: str, tipo_tema: str
 
 
 def _sanear_datos_investigacion(data) -> dict:
-    """
-    Sanea la respuesta JSON de Qwen para que la UI siempre tenga campos útiles.
-    Versión mejorada que maneja campos opcionales según el tipo de tema.
-    """
     if not isinstance(data, dict):
         data = {}
 
@@ -2157,7 +1995,6 @@ def _sanear_datos_investigacion(data) -> dict:
     if not titulo:
         titulo = "Resultado de investigación"
 
-    # Campos opcionales según tipo de tema
     resultado = {
         "titulo": titulo,
         "resumen": resumen,
@@ -2167,7 +2004,6 @@ def _sanear_datos_investigacion(data) -> dict:
         "nivel_confianza": confianza,
     }
 
-    # Matemáticas
     if data.get("notacion_matematica"):
         resultado["notacion_matematica"] = str(data["notacion_matematica"]).strip()
     if data.get("ejemplo_practico"):
@@ -2178,7 +2014,6 @@ def _sanear_datos_investigacion(data) -> dict:
             apps = [apps]
         resultado["aplicaciones"] = [str(a).strip() for a in apps if str(a).strip()]
 
-    # Programación
     if data.get("ejemplo_codigo"):
         resultado["ejemplo_codigo"] = str(data["ejemplo_codigo"]).strip()
     if data.get("mejores_practicas"):
@@ -2187,7 +2022,6 @@ def _sanear_datos_investigacion(data) -> dict:
             practicas = [practicas]
         resultado["mejores_practicas"] = [str(p).strip() for p in practicas if str(p).strip()]
 
-    # Historia
     if data.get("linea_temporal"):
         resultado["linea_temporal"] = data["linea_temporal"]
     if data.get("personajes_clave"):
@@ -2195,13 +2029,11 @@ def _sanear_datos_investigacion(data) -> dict:
     if data.get("causas_consecuencias"):
         resultado["causas_consecuencias"] = data["causas_consecuencias"]
 
-    # Ciencia
     if data.get("formula_cientifica"):
         resultado["formula_cientifica"] = str(data["formula_cientifica"]).strip()
     if data.get("metodo_experimental"):
         resultado["metodo_experimental"] = str(data["metodo_experimental"]).strip()
 
-    # Tecnología
     if data.get("especificaciones"):
         resultado["especificaciones"] = data["especificaciones"]
     if data.get("como_funciona"):

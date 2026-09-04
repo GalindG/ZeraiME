@@ -1,17 +1,3 @@
-"""
-view/dialogo_docker_faltante.py
-
-Diálogo informativo (NO de carga/progreso) que se muestra cuando el
-usuario intenta usar el "Modo código" pero Docker no está instalado en su
-equipo. A diferencia de DialogoCarga (que anima una tarea en curso), este
-diálogo es estático: explica el porqué, da instrucciones paso a paso, dos
-líneas de términos/condición del uso de Docker, y ofrece un botón directo
-a la página oficial de descarga.
-
-Se muestra UNA sola vez por instalación (a menos que el usuario borre la
-carpeta de datos de la app), controlado por marcar_aviso_docker_visto()
-en utils/paths_utils.py.
-"""
 
 import webbrowser
 import customtkinter as ctk

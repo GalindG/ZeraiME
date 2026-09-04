@@ -35,7 +35,6 @@ class SystemMonitor:
             except Exception:
                 pass
 
-            # 2. Monitoreo de Tareas y Cronómetros
             try:
                 vencidas = obtener_tareas_vencidas()
                 for t in vencidas:

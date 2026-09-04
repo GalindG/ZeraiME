@@ -31,38 +31,32 @@ ctk.set_window_scaling(1.0)
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
 
-# ============================================================================
-# DESIGN TOKENS
-# ============================================================================
-COLOR_FONDO = "#121417"
-COLOR_BORDE = "#2A303C"
-COLOR_ACENTO = "#2D6A66"
-COLOR_ACENTO_HOVER = "#255955"
-COLOR_TEXTO = "#D7DCE2"
-COLOR_TEXTO_TENUE = "#8A93A1"
 
-COLOR_PESTANA_FONDO = COLOR_FONDO
+COLOR_INDICADOR_VOZ_ON = "#3BA55D"
+COLOR_INDICADOR_VOZ_OFF = "#C0392B"
+COLOR_FONDO = "#0F1216"
+COLOR_BORDE = "#27303C"
+COLOR_ACENTO = "#35786F"
+COLOR_ACENTO_HOVER = "#2A615A"
+COLOR_TEXTO = "#E9EDF3"
+COLOR_TEXTO_TENUE = "#94A1B2"
+COLOR_PESTANA_FONDO = "#151B22"
 COLOR_PESTANA_BORDE = COLOR_ACENTO
 COLOR_PESTANA_TEXTO = COLOR_TEXTO
 COLOR_PESTANA_TEXTO_ACTIVO = "#FFFFFF"
-
 COLOR_TRANSPARENTE = "#010102"
 
 ANIMACION_PASO_MS = 10
 ANIMACION_INCREMENTO = 8
-
 DOBLE_CLIC_MS = 260
 INTERVALO_HOVER_MS = 100
 
-RADIO_PESTANA = 14
-ANCHO_PESTANA_LATERAL = 44
-ALTO_PESTANA_LATERAL = 150
-ANCHO_PESTANA_INFERIOR = 120
-ALTO_PESTANA_INFERIOR = 60
+RADIO_PESTANA = 16
+ANCHO_PESTANA_LATERAL = 46
+ALTO_PESTANA_LATERAL = 158
+ANCHO_PESTANA_INFERIOR = 128
+ALTO_PESTANA_INFERIOR = 62
 
-# ============================================================================
-# UTILIDADES WIN32 -- ownership / topmost / layered para ventanas flotantes
-# ============================================================================
 GWL_HWNDPARENT = -8
 GWL_EXSTYLE = -20
 GW_OWNER = 4
@@ -99,13 +93,6 @@ def _forzar_topmost_real(hwnd: int):
         pass
 
 
-# NOTA: ya NO desvinculamos el owner (GWL_HWNDPARENT) de estas ventanas.
-# Una Toplevel(root) ya se mantiene nativamente por encima de su owner
-# en Windows; romper el parentesco solo desincronizaba a Tk (foco,
-# hover, geometría) sin necesidad real. _desvincular_propietario se deja
-# definida arriba por si se necesita en el futuro, pero no se usa.
-
-
 def _obtener_alto_trabajo(alto_pantalla: int) -> int:
     try:
         class RECT(ctypes.Structure):
@@ -140,18 +127,18 @@ def _obtener_factor_escala() -> float:
             return 1.0
 
 
-# ============================================================================
-# CAJÓN DESLIZANTE
-# ============================================================================
 class CajonDeslizante:
     def __init__(self, root, borde: str, titulo: str,
-                 constructor_contenido, ancho: int, alto: int, escala: float = 1.0):
+                 constructor_contenido, ancho: int, alto: int, escala: float = 1.0,
+                 con_indicador: bool = False, indicador_inicial: bool = True):
         self.root = root
         self.borde = borde
         self.titulo = titulo
         self.ancho = ancho
         self.alto = alto
         self.escala = escala
+        self.con_indicador = con_indicador
+        self._indicador_activo = indicador_inicial
 
         self.expandido = False
         self.visible_globalmente = True
@@ -187,6 +174,7 @@ class CajonDeslizante:
     def _dibujar_pestana(self, resaltado: bool):
         c = self.tab_canvas
         c.delete("all")
+
         w, h = self.tab_w, self.tab_h
         r = self._e(RADIO_PESTANA)
 
@@ -195,26 +183,24 @@ class CajonDeslizante:
         texto_color = COLOR_PESTANA_TEXTO_ACTIVO if resaltado else COLOR_PESTANA_TEXTO
         acento_color = "#FFFFFF" if resaltado else COLOR_ACENTO
 
-        stipple = "" if resaltado else "gray75"
-
         puntos = [
             r, 0, w - r, 0, w, 0, w, r,
             w, h - r, w, h, w - r, h, r, h,
             0, h, 0, h - r, 0, r, 0, 0,
-        ]
+                  ]
+
         c.create_polygon(
-            puntos, smooth=True, fill=fondo, outline=borde_color, width=1,
-            stipple=stipple
+            puntos, smooth=True, fill=fondo, outline=borde_color, width=1
         )
 
         margen = self._e(14)
         grosor_linea = max(1, self._e(3))
 
         if self.borde == "left":
-            x_linea = w - self._e(7)
+            x_linea = w - self._e(8)
             c.create_line(
                 x_linea, margen, x_linea, h - margen, fill=acento_color,
-                width=grosor_linea, capstyle="round", stipple=stipple
+                width=grosor_linea, capstyle="round"
             )
             c.create_text(
                 w / 2 + self._e(2), h / 2, text=self.titulo,
@@ -222,10 +208,10 @@ class CajonDeslizante:
             )
 
         elif self.borde == "right":
-            x_linea = self._e(7)
+            x_linea = self._e(8)
             c.create_line(
                 x_linea, margen, x_linea, h - margen, fill=acento_color,
-                width=grosor_linea, capstyle="round", stipple=stipple
+                width=grosor_linea, capstyle="round"
             )
             c.create_text(
                 w / 2 - self._e(2), h / 2, text=self.titulo,
@@ -233,14 +219,19 @@ class CajonDeslizante:
             )
 
         else:
+            y_linea = self._e(9)
             c.create_line(
-                w / 2 - margen, margen, w / 2 + margen, margen, fill=acento_color,
-                width=grosor_linea, capstyle="round", stipple=stipple
+                w / 2 - margen, y_linea, w / 2 + margen, y_linea, fill=acento_color,
+                width=grosor_linea, capstyle="round"
             )
             c.create_text(
-                w / 2, h / 2 + self._e(1), text=self.titulo,
+                w / 2, h / 2 + self._e(2), text=self.titulo,
                 font=("Segoe UI", self._e(10), "bold"), fill=texto_color
             )
+
+    def set_indicador(self, activo: bool):
+        self._indicador_activo = activo
+        self._dibujar_pestana(resaltado=self.expandido)
 
     def actualizar_hover_por_posicion(self, x: int, y: int):
         if not self.visible_globalmente:
@@ -334,31 +325,25 @@ class CajonDeslizante:
             self._pos_objetivo = 0.0
             self.frame_panel.place_forget()
 
-
-# ============================================================================
-# CAJITA DE ESCRITURA RÁPIDA
-# ============================================================================
 class CajaEscrituraRapida:
-    ANCHO = 300
-    ALTO = 96
+    ANCHO = 320
+    ALTO = 108
     TAMANO_FUENTE = 15
-    CARACTERES_POR_LINEA = 30
+    CARACTERES_POR_LINEA = 32
     TIEMPO_ANTES_DE_VOLVER_MS = 3500
-
-    ALPHA_REPOSO = 0.38
-    ALPHA_ACTIVO = 0.97
+    ALPHA_REPOSO = 0.42
+    ALPHA_ACTIVO = 0.98
     PASO_FADE = 0.07
     INTERVALO_FADE_MS = 18
-
-    COLOR_FONDO_CAJA = "#171B20"
-    COLOR_BORDE_REPOSO = "#2A303C"
+    COLOR_FONDO_CAJA = "#12161B"
+    COLOR_BORDE_REPOSO = "#29323D"
+    COLOR_BORDE_ACTIVO = "#35786F"
 
     def __init__(self, root, on_enviar_callback, x_inicial: int, y_inicial: int,
                  on_regenerar_callback=None):
         self.root = root
         self.on_enviar_callback = on_enviar_callback
         self.on_regenerar_callback = on_regenerar_callback
-
         self._modo = "escribir"
         self._lineas = []
         self._indice_linea = 0
@@ -368,28 +353,25 @@ class CajaEscrituraRapida:
         self._alpha_objetivo = self.ALPHA_REPOSO
         self._mouse_dentro = False
         self._entry_enfocado = False
+        self._minimizada = False
         self._arrastre = {"activo": False, "x0": 0, "y0": 0, "v_x0": 0, "v_y0": 0}
 
         ancho_px = root.esc(self.ANCHO)
         alto_px = root.esc(self.ALTO)
+        self.ancho_normal = ancho_px
+        self.alto_normal = alto_px
+        self.ancho_mini = root.esc(180)
+        self.alto_mini = root.esc(38)
 
-        # 1. Ventana pura OS-level primero
         self.ventana = tk.Toplevel(root)
         self.ventana.withdraw()
         self.ventana.overrideredirect(True)
         self.ventana.geometry(f"{ancho_px}x{alto_px}+{x_inicial}+{y_inicial}")
 
-        # 2. Forzar HWND. NO rompemos GWL_HWNDPARENT: una ventana
-        #    Toplevel(root) ya queda por encima de su owner de forma
-        #    nativa en Windows, y desvincularla desincroniza a Tk (foco,
-        #    hover, geometría) sin necesidad real. Con topmost forzado
-        #    basta.
         self.ventana.update_idletasks()
         hwnd = self.ventana.winfo_id()
         _forzar_topmost_real(hwnd)
 
-        # 3. Configurar Tkinter y Transparencia Alfa (mecanismos nativos
-        #    de Tk, funcionan correctamente sin tocar el parentesco)
         self.ventana.configure(bg=self.COLOR_FONDO_CAJA)
         self.ventana.attributes("-topmost", True)
         try:
@@ -397,49 +379,52 @@ class CajaEscrituraRapida:
         except Exception:
             pass
 
-        # 4. Construir Widgets CustomTkinter
         self.contenedor = ctk.CTkFrame(
             self.ventana, width=ancho_px, height=alto_px,
-            corner_radius=root.esc(18), fg_color=self.COLOR_FONDO_CAJA,
+            corner_radius=root.esc(20), fg_color=self.COLOR_FONDO_CAJA,
             border_width=1, border_color=self.COLOR_BORDE_REPOSO,
         )
         self.contenedor.pack(fill="both", expand=True)
         self.contenedor.pack_propagate(False)
 
-        fila_grip = ctk.CTkFrame(self.contenedor, fg_color="transparent", height=root.esc(16), cursor="fleur")
-        fila_grip.pack(fill="x", pady=(root.esc(5), 0))
-        fila_grip.pack_propagate(False)
+        fila_superior = ctk.CTkFrame(self.contenedor, fg_color="transparent", height=root.esc(26))
+        fila_superior.pack(fill="x", padx=root.esc(12), pady=(root.esc(9), 0))
+        fila_superior.pack_propagate(False)
 
         self.grip = ctk.CTkLabel(
-            fila_grip, text="▬▬", font=ctk.CTkFont(size=root.esc(8)),
+            fila_superior, text="⠿⠿", font=ctk.CTkFont(size=root.esc(9)),
             text_color=COLOR_TEXTO_TENUE, cursor="fleur",
         )
-        self.grip.place(relx=0.5, rely=0.5, anchor="center")
-
-        for widget in (self.grip, fila_grip):
-            widget.bind("<Button-1>", self._iniciar_arrastre, add="+")
-            widget.bind("<B1-Motion>", self._arrastrar, add="+")
-
-        # --- NUEVO: fila de acciones (regenerar) ---
-        fila_acciones = ctk.CTkFrame(self.contenedor, fg_color="transparent", height=root.esc(22))
-        fila_acciones.pack(fill="x", padx=root.esc(10))
-        fila_acciones.pack_propagate(False)
+        self.grip.pack(side="left", padx=(0, root.esc(6)))
 
         self.boton_regenerar = ctk.CTkButton(
-            fila_acciones, text="🔄 Regenerar", width=root.esc(90), height=root.esc(18),
-            corner_radius=root.esc(9), fg_color="transparent", hover_color=COLOR_ACENTO_HOVER,
+            fila_superior, text="↻ Regenerar", width=root.esc(96), height=root.esc(20),
+            corner_radius=root.esc(10), fg_color="#1B222A", hover_color=COLOR_ACENTO_HOVER,
             border_width=1, border_color=self.COLOR_BORDE_REPOSO,
             font=ctk.CTkFont(size=root.esc(10)), text_color=COLOR_TEXTO_TENUE,
-            command=self._click_regenerar,
+            cursor="hand2", command=self._click_regenerar,
         )
         self.boton_regenerar.pack(side="right")
 
+        self.boton_minimizar = ctk.CTkButton(
+            fila_superior, text="—", width=root.esc(26), height=root.esc(20),
+            corner_radius=root.esc(10), fg_color="#1B222A", hover_color=COLOR_ACENTO_HOVER,
+            border_width=1, border_color=self.COLOR_BORDE_REPOSO,
+            font=ctk.CTkFont(size=root.esc(11), weight="bold"), text_color=COLOR_TEXTO_TENUE,
+            cursor="hand2", command=self._minimizar_caja,
+        )
+        self.boton_minimizar.pack(side="right", padx=(0, root.esc(6)))
+
+        for widget in (self.grip, fila_superior):
+            widget.bind("<Button-1>", self._iniciar_arrastre, add="+")
+            widget.bind("<B1-Motion>", self._arrastrar, add="+")
+
         self.zona_contenido = ctk.CTkFrame(self.contenedor, fg_color="transparent")
-        self.zona_contenido.pack(fill="both", expand=True, padx=root.esc(10), pady=(0, root.esc(8)))
+        self.zona_contenido.pack(fill="both", expand=True, padx=root.esc(12), pady=(root.esc(6), root.esc(10)))
 
         self.entry = ctk.CTkEntry(
             self.zona_contenido, placeholder_text="Escríbele a Zerai...",
-            fg_color="#20262B", border_width=0, corner_radius=root.esc(12),
+            fg_color="#1A2129", border_width=1, border_color="#2C3742", corner_radius=root.esc(13),
             font=ctk.CTkFont(size=root.esc(self.TAMANO_FUENTE)),
         )
         self.entry.pack(fill="both", expand=True)
@@ -451,13 +436,28 @@ class CajaEscrituraRapida:
         self.label = ctk.CTkLabel(
             self.zona_contenido, text="", font=ctk.CTkFont(size=root.esc(self.TAMANO_FUENTE)),
             text_color="#DDE3E8", anchor="w", justify="left",
-            wraplength=root.esc(self.ANCHO - 28),
+            wraplength=root.esc(self.ANCHO - 36),
         )
 
         self.ventana.bind("<Enter>", self._on_mouse_enter)
         self.ventana.bind("<Leave>", self._on_mouse_leave)
 
-        # 5. Mostrar
+        self.contenedor_mini = ctk.CTkFrame(
+            self.ventana, width=self.ancho_mini, height=self.alto_mini,
+            corner_radius=root.esc(19), fg_color=self.COLOR_FONDO_CAJA,
+            border_width=1, border_color=self.COLOR_BORDE_ACTIVO,
+        )
+        self.contenedor_mini.pack_propagate(False)
+
+        self.boton_restaurar_caja = ctk.CTkButton(
+            self.contenedor_mini, text="✳ Escribir",
+            corner_radius=root.esc(14), fg_color=COLOR_ACENTO, hover_color=COLOR_ACENTO_HOVER,
+            border_width=0, font=ctk.CTkFont(size=root.esc(11), weight="bold"), text_color="#FFFFFF",
+            cursor="hand2", command=self._restaurar_caja,
+        )
+        self.boton_restaurar_caja.pack(fill="both", expand=True, padx=root.esc(5), pady=root.esc(4))
+
+        self._actualizar_alpha_objetivo()
         self.ventana.deiconify()
 
     def _forzar_foco_os(self):
@@ -494,24 +494,22 @@ class CajaEscrituraRapida:
         self._actualizar_alpha_objetivo()
 
     def _actualizar_alpha_objetivo(self):
-        activa = self._modo == "mensaje" or self._mouse_dentro or self._entry_enfocado
+        activa = self._modo == "mensaje" or self._mouse_dentro or self._entry_enfocado or self._minimizada
         if activa:
             self._programar_fade(self.ALPHA_ACTIVO)
-            self.contenedor.configure(border_color=COLOR_ACENTO)
+            self.contenedor.configure(border_color=self.COLOR_BORDE_ACTIVO)
+            if hasattr(self, "contenedor_mini"):
+                self.contenedor_mini.configure(border_color=self.COLOR_BORDE_ACTIVO)
         else:
             self._programar_fade(self.ALPHA_REPOSO)
             self.contenedor.configure(border_color=self.COLOR_BORDE_REPOSO)
+            if hasattr(self, "contenedor_mini"):
+                self.contenedor_mini.configure(border_color=self.COLOR_BORDE_REPOSO)
 
     def _programar_fade(self, objetivo: float):
         self._alpha_objetivo = objetivo
         if self._fade_after_id is None:
             self._paso_fade()
-
-    def _click_regenerar(self):
-        if self.boton_regenerar.cget("state") == "disabled":
-            return
-        if self.on_regenerar_callback:
-            self.on_regenerar_callback()
 
     def _paso_fade(self):
         diferencia = self._alpha_objetivo - self._alpha_actual
@@ -519,14 +517,22 @@ class CajaEscrituraRapida:
             self._alpha_actual = self._alpha_objetivo
         else:
             self._alpha_actual += self.PASO_FADE if diferencia > 0 else -self.PASO_FADE
+
         try:
             self.ventana.attributes("-alpha", self._alpha_actual)
         except Exception:
             pass
+
         if abs(self._alpha_objetivo - self._alpha_actual) > 0.005:
             self._fade_after_id = self.ventana.after(self.INTERVALO_FADE_MS, self._paso_fade)
         else:
             self._fade_after_id = None
+
+    def _click_regenerar(self):
+        if self.boton_regenerar.cget("state") == "disabled":
+            return
+        if self.on_regenerar_callback:
+            self.on_regenerar_callback()
 
     def _iniciar_arrastre(self, event):
         self._arrastre["activo"] = False
@@ -538,7 +544,6 @@ class CajaEscrituraRapida:
     def _arrastrar(self, event):
         dx = event.x_root - self._arrastre["x0"]
         dy = event.y_root - self._arrastre["y0"]
-
         nuevo_x = self._arrastre["v_x0"] + dx
         nuevo_y = self._arrastre["v_y0"] + dy
 
@@ -555,31 +560,42 @@ class CajaEscrituraRapida:
     def _enviar(self):
         if self.entry.cget("state") == "disabled":
             return
+
         texto = self.entry.get().strip()
         if not texto:
             return
+
         self.entry.delete(0, "end")
         self.entry.configure(state="disabled", placeholder_text="Zerai está pensando...")
         self.boton_regenerar.configure(state="disabled")
+
         if self.on_enviar_callback:
             self.on_enviar_callback(texto)
 
     def _volver_a_modo_escritura(self):
         self._cancelar_timer()
         self._modo = "escribir"
+
         self.label.pack_forget()
         self.label.configure(text="")
+
         self.entry.configure(state="normal")
         self.entry.delete(0, "end")
         self.entry.configure(placeholder_text="Escríbele a Zerai...")
         self.entry.pack(fill="both", expand=True)
-        self.boton_regenerar.configure(state="normal")  # NUEVO
+
+        self.boton_regenerar.configure(state="normal")
         self._actualizar_alpha_objetivo()
 
-        self.ventana.after(30, self._forzar_foco_os)
+        if not self._minimizada:
+            self.ventana.after(30, self._forzar_foco_os)
 
     def mostrar_respuesta(self, texto: str):
         texto = (texto or "").strip()
+
+        if self._minimizada:
+            self._restaurar_caja()
+
         if not texto:
             self._volver_a_modo_escritura()
             return
@@ -628,17 +644,62 @@ class CajaEscrituraRapida:
                 pass
         self._after_id = None
 
+    def _minimizar_caja(self):
+        if self._minimizada:
+            return
+
+        self._minimizada = True
+        x = self.ventana.winfo_x()
+        y = self.ventana.winfo_y()
+
+        self.contenedor.pack_forget()
+        self.contenedor_mini.pack(fill="both", expand=True)
+        self._ajustar_geometria(self.ancho_mini, self.alto_mini, x, y)
+
+        self._actualizar_alpha_objetivo()
+        self.ventana.update_idletasks()
+        _forzar_topmost_real(self.ventana.winfo_id())
+
+    def _restaurar_caja(self):
+        if not self._minimizada:
+            return
+
+        self._minimizada = False
+        x = self.ventana.winfo_x()
+        y = self.ventana.winfo_y()
+
+        self.contenedor_mini.pack_forget()
+        self.contenedor.pack(fill="both", expand=True)
+        self._ajustar_geometria(self.ancho_normal, self.alto_normal, x, y)
+
+        self._actualizar_alpha_objetivo()
+        self.ventana.update_idletasks()
+        _forzar_topmost_real(self.ventana.winfo_id())
+        self.ventana.after(30, self._forzar_foco_os)
+
+    def _ajustar_geometria(self, ancho: int, alto: int, x: int, y: int):
+        ancho_pantalla = self.root._ancho_pantalla
+        alto_pantalla = self.root._alto_pantalla
+        x = max(0, min(x, ancho_pantalla - ancho))
+        y = max(0, min(y, alto_pantalla - alto))
+        self.ventana.geometry(f"{ancho}x{alto}+{x}+{y}")
+
     def ocultar(self):
         self.ventana.withdraw()
 
     def mostrar(self):
+        if self._minimizada:
+            self.contenedor.pack_forget()
+            self.contenedor_mini.pack(fill="both", expand=True)
+        else:
+            self.contenedor_mini.pack_forget()
+            self.contenedor.pack(fill="both", expand=True)
+
         self.ventana.deiconify()
+        self.ventana.update_idletasks()
         _forzar_topmost_real(self.ventana.winfo_id())
 
 
-# ============================================================================
-# VENTANA PRINCIPAL
-# ============================================================================
 class InterfazZerai(ctk.CTk):
     def __init__(self):
         super().__init__()
@@ -769,7 +830,7 @@ class InterfazZerai(ctk.CTk):
         self.chat_tab_ref = None
 
         def _crear_chat_tab(master):
-            self.chat_tab_ref = ChatTab(master, self.config)
+            self.chat_tab_ref = ChatTab(master, self.config, on_voz_cambiada=self._on_voz_cambiada)
             return self.chat_tab_ref
 
         self._cajones = [
@@ -789,54 +850,69 @@ class InterfazZerai(ctk.CTk):
                 self, borde="bottom", titulo="Chat",
                 constructor_contenido=_crear_chat_tab,
                 ancho=self.esc(1000), alto=alto_chat, escala=self.escala,
+                con_indicador=True, indicador_inicial=True,
             ),
         ]
 
+        self.cajon_chat = self._cajones[2]
+        if self.chat_tab_ref is not None:
+            self.cajon_chat.set_indicador(self.chat_tab_ref.voz_activada)
+
+    def _on_voz_cambiada(self, activo: bool):
+        if hasattr(self, "cajon_chat"):
+            self.cajon_chat.set_indicador(activo)
+
     def _construir_boton_maestro(self):
         self.contenedor_boton = ctk.CTkFrame(
-            self, fg_color=COLOR_FONDO, corner_radius=self.esc(20),
+            self, fg_color=COLOR_FONDO, corner_radius=self.esc(24),
             border_width=1, border_color=COLOR_BORDE
         )
 
         self.frame_botones_superiores = ctk.CTkFrame(self.contenedor_boton, fg_color="transparent")
-        self.frame_botones_superiores.pack(padx=self.esc(10), pady=(self.esc(8), 0), fill="x")
+        self.frame_botones_superiores.pack(padx=self.esc(12), pady=(self.esc(10), 0), fill="x")
 
         self.boton_microfono = ctk.CTkButton(
             self.frame_botones_superiores, text="🎙", width=self.esc(30), height=self.esc(30),
-            corner_radius=self.esc(15), fg_color="transparent", hover_color=COLOR_ACENTO_HOVER,
-            font=ctk.CTkFont(size=self.esc(18)), text_color=COLOR_TEXTO_TENUE,
-            command=self._alternar_microfono
+            corner_radius=self.esc(15), fg_color="#1A2129", hover_color=COLOR_ACENTO_HOVER,
+            border_width=1, border_color=COLOR_BORDE,
+            font=ctk.CTkFont(size=self.esc(16)), text_color=COLOR_TEXTO_TENUE,
+            cursor="hand2", command=self._alternar_microfono
         )
         self.boton_microfono.pack(side="left")
 
         self.boton_minimizar = ctk.CTkButton(
             self.frame_botones_superiores, text="➖", width=self.esc(24), height=self.esc(24),
-            corner_radius=self.esc(12), fg_color="transparent", hover_color=COLOR_ACENTO_HOVER,
-            font=ctk.CTkFont(size=self.esc(12)), text_color=COLOR_TEXTO_TENUE,
-            command=self._minimizar_todo
+            corner_radius=self.esc(12), fg_color="#1A2129", hover_color=COLOR_ACENTO_HOVER,
+            border_width=1, border_color=COLOR_BORDE,
+            font=ctk.CTkFont(size=self.esc(11)), text_color=COLOR_TEXTO_TENUE,
+            cursor="hand2", command=self._minimizar_todo
         )
         self.boton_minimizar.pack(side="left", padx=(6, 0))
 
         self.boton_cerrar = ctk.CTkButton(
             self.frame_botones_superiores, text="✕", width=self.esc(24), height=self.esc(24),
-            corner_radius=self.esc(12), fg_color="transparent", hover_color="#8A2D2D",
-            font=ctk.CTkFont(size=self.esc(12)), text_color=COLOR_TEXTO_TENUE,
-            command=self._cerrar_aplicacion
+            corner_radius=self.esc(12), fg_color="#1A2129", hover_color="#8A2D2D",
+            border_width=1, border_color="#4A2626",
+            font=ctk.CTkFont(size=self.esc(11)), text_color=COLOR_TEXTO_TENUE,
+            cursor="hand2", command=self._cerrar_aplicacion
         )
         self.boton_cerrar.pack(side="right")
 
         self.boton_maestro = ctk.CTkButton(
-            self.contenedor_boton, text="✳", width=self.esc(54), height=self.esc(54), corner_radius=self.esc(27),
-            fg_color=COLOR_ACENTO, hover_color=COLOR_ACENTO_HOVER,
-            font=ctk.CTkFont(size=self.esc(20)), text_color="white"
+            self.contenedor_boton, text="✳", width=self.esc(58), height=self.esc(58),
+            corner_radius=self.esc(29), fg_color=COLOR_ACENTO, hover_color=COLOR_ACENTO_HOVER,
+            border_width=1, border_color="#4E9E94",
+            font=ctk.CTkFont(size=self.esc(22), weight="bold"), text_color="#FFFFFF",
+            cursor="hand2"
         )
-        self.boton_maestro.pack(padx=self.esc(10), pady=(0, self.esc(10)))
+        self.boton_maestro.pack(padx=self.esc(12), pady=(0, self.esc(12)))
 
         ancho_pantalla = self._ancho_pantalla
         alto_pantalla = self._alto_pantalla
         offset = self.esc(190)
         x_inicial = ancho_pantalla - offset
         y_inicial = alto_pantalla - offset
+
         self.contenedor_boton.place(x=x_inicial, y=y_inicial)
         self.contenedor_boton.lift()
 
@@ -858,7 +934,7 @@ class InterfazZerai(ctk.CTk):
         self.caja_rapida = CajaEscrituraRapida(
             self, on_enviar_callback=self._enviar_desde_caja_rapida,
             x_inicial=x_inicial, y_inicial=y_inicial,
-            on_regenerar_callback=self._regenerar_desde_caja_rapida,  # NUEVO
+            on_regenerar_callback=self._regenerar_desde_caja_rapida,
         )
 
         if self.chat_tab_ref is not None:
@@ -869,57 +945,77 @@ class InterfazZerai(ctk.CTk):
             self.chat_tab_ref._regenerar_ultima_respuesta()
 
     def _construir_boton_restaurar(self):
-        """Botón pequeño, invisible hasta que se minimiza todo. Es la
-        ÚNICA forma de volver a mostrar la interfaz una vez que el botón
-        maestro también se esconde -- sin esto, minimizar "todo" dejaría
-        la app inalcanzable."""
         self.boton_restaurar = ctk.CTkButton(
-            self, text="⤴", width=self.esc(36), height=self.esc(36), corner_radius=self.esc(18),
-            fg_color="transparent", hover_color=COLOR_ACENTO_HOVER,
-            border_width=1, border_color=COLOR_BORDE,
-            font=ctk.CTkFont(size=self.esc(16)), text_color=COLOR_TEXTO_TENUE,
-            command=self._restaurar_todo,
+            self, text="⤴ Restaurar", width=self.esc(150), height=self.esc(40),
+            corner_radius=self.esc(20), fg_color=COLOR_FONDO, hover_color=COLOR_ACENTO_HOVER,
+            border_width=1, border_color=COLOR_ACENTO,
+            font=ctk.CTkFont(size=self.esc(12), weight="bold"), text_color=COLOR_TEXTO,
+            cursor="hand2", command=self._restaurar_todo,
         )
+        self.boton_restaurar.place_forget()
 
     def _minimizar_todo(self):
         if self._minimizado:
             return
-        self._minimizado = True
 
+        self._minimizado = True
         self._pos_boton_antes_minimizar = (
             self.contenedor_boton.winfo_x(), self.contenedor_boton.winfo_y()
         )
 
         self._set_drawers_visibles(False)
         self._set_avatar_visible(False)
+
         if hasattr(self, "caja_rapida"):
             self.caja_rapida.ocultar()
 
         self.contenedor_boton.place_forget()
 
         x, y = self._pos_boton_antes_minimizar
+        ancho_boton = self.boton_restaurar.winfo_reqwidth() or self.esc(150)
+        alto_boton = self.boton_restaurar.winfo_reqheight() or self.esc(40)
+
+        x = max(0, min(x, self._ancho_pantalla - ancho_boton))
+        y = max(0, min(y, self._alto_pantalla - alto_boton))
+
         self.boton_restaurar.place(x=x, y=y)
         self.boton_restaurar.lift()
+        self.boton_restaurar.update_idletasks()
+
+        self.lift()
+        _forzar_topmost_real(self.winfo_id())
 
     def _restaurar_todo(self):
         if not self._minimizado:
             return
-        self._minimizado = False
 
+        self._minimizado = False
         self.boton_restaurar.place_forget()
 
-        x, y = self._pos_boton_antes_minimizar or (0, 0)
+        x, y = self._pos_boton_antes_minimizar or (
+            self._ancho_pantalla - self.esc(190),
+            self._alto_pantalla - self.esc(190)
+        )
+
+        ancho_widget = self.contenedor_boton.winfo_width() or self.esc(130)
+        alto_widget = self.contenedor_boton.winfo_height() or self.esc(180)
+
+        x = max(0, min(x, self._ancho_pantalla - ancho_widget))
+        y = max(0, min(y, self._alto_pantalla - alto_widget))
+
         self.contenedor_boton.place(x=x, y=y)
         self.contenedor_boton.lift()
 
         self._set_drawers_visibles(True)
         self._set_avatar_visible(True)
+
         if hasattr(self, "caja_rapida"):
             self.caja_rapida.mostrar()
 
         self._paso_click = 0
         self._drawers_visibles = True
         self._avatar_visible = True
+        self.update_idletasks()
 
     def _construir_avatar(self):
         ancho_pantalla = self._ancho_pantalla

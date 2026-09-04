@@ -12,8 +12,8 @@ from model.config_manager import cargar_configuracion
 
 _CACHE_UBICACION: dict = {}
 _CACHE_UBICACION_TIMESTAMP: float = 0.0
-CACHE_UBICACION_SEGUNDOS = 6 * 60 * 60       # 6 horas si hubo éxito
-CACHE_UBICACION_FALLO_SEGUNDOS = 5 * 60      # 5 min si falló -- reintenta, pero no en cada mensaje
+CACHE_UBICACION_SEGUNDOS = 6 * 60 * 60       
+CACHE_UBICACION_FALLO_SEGUNDOS = 5 * 60      
 
 @tool
 def abrir_programa(nombre: str) -> str:
@@ -33,9 +33,6 @@ def abrir_programa(nombre: str) -> str:
     except Exception as e:
         return f"Error al intentar abrir {nombre}: {str(e)}"
 
-# ==========================================================
-# BATERÍA (psutil) — bypass instantáneo, mismo patrón que "hora"
-# ==========================================================
 def leer_bateria() -> str:
     try:
         import psutil
@@ -62,18 +59,7 @@ def leer_bateria() -> str:
 
     return f"La batería está al {porcentaje}% y está {estado_txt}.{comentario}"
 
-# ==========================================================
-# PRIORIDAD DE PROCESO (Windows) — evita que Edge/otros procesos le
-# roben CPU a Ollama durante la generación. Sube la prioridad de
-# CUALQUIER proceso cuyo nombre contenga "ollama" (server + runner).
-# No mueve RAM ni la reserva, solo scheduling de CPU.
-# ==========================================================
 def elevar_prioridad_ollama(intentos: int = 5, espera_segundos: float = 1.0) -> str:
-    """Debe llamarse DESPUÉS de que el modelo ya esté cargado. Reintenta
-    porque el proceso 'runner' de Ollama puede tardar en aparecer. Reporta
-    por separado 'encontrado' vs 'modificado con éxito' -- antes esta
-    función confundía 'no tengo permiso para cambiarle la prioridad' con
-    'el proceso no existe', lo cual ocultaba el problema real."""
     try:
         import psutil
     except ImportError:
@@ -111,16 +97,7 @@ def elevar_prioridad_ollama(intentos: int = 5, espera_segundos: float = 1.0) -> 
 
     return f"No encontré ningún proceso de Ollama corriendo tras {intentos} intentos."
 
-# ==========================================================
-# GEOLOCALIZACIÓN (bypass del LLM, igual patrón que hora/batería)
-# ==========================================================
 def _resolver_ubicacion_por_ip() -> dict | None:
-    """Pega a ip-api.com (gratis, sin API key) para resolver la ubicación
-    aproximada por IP pública. Devuelve None si falla (sin internet, etc).
-    Nota: es precisión a nivel ciudad, no exacta al metro -- si más
-    adelante quieres más exactitud, la opción es la API de Geolocalización
-    de Windows (usa WiFi/GPS), pero requiere el paquete 'winsdk' y permiso
-    del usuario; esto de aquí es la opción ligera y sin dependencias."""
     try:
         resp = requests.get(
             "http://ip-api.com/json/?fields=status,country,regionName,city,lat,lon",
@@ -142,12 +119,6 @@ def _resolver_ubicacion_por_ip() -> dict | None:
 
 
 def obtener_ubicacion_actual() -> dict | None:
-    """Ubicación cacheada. CRÍTICO: cachea tanto éxito como fallo. Si el
-    valor cambiara entre la construcción del prefijo del warmup y la del
-    primer mensaje real, el system prompt dejaría de coincidir token por
-    token y Ollama reprocesaría TODO el prompt desde cero -- exactamente
-    el mismo problema documentado arriba para num_ctx, pero causado por
-    contenido en vez de por opciones."""
     global _CACHE_UBICACION, _CACHE_UBICACION_TIMESTAMP
     ahora = time.time()
     ventana = CACHE_UBICACION_SEGUNDOS if _CACHE_UBICACION else CACHE_UBICACION_FALLO_SEGUNDOS
@@ -161,7 +132,6 @@ def obtener_ubicacion_actual() -> dict | None:
 
 
 def leer_ubicacion() -> str:
-    """Respuesta instantánea de 'dónde estamos', bypass total del LLM."""
     ubicacion = obtener_ubicacion_actual()
     if not ubicacion or not ubicacion.get("ciudad"):
         return "No pude determinar la ubicación actual (revisa tu conexión a internet)."
@@ -169,24 +139,16 @@ def leer_ubicacion() -> str:
     partes = [p for p in (ubicacion.get("ciudad"), ubicacion.get("region"), ubicacion.get("pais")) if p]
     return f"Estamos en {', '.join(partes)}."
 
-# ==========================================================
-# VOLUMEN ABSOLUTO (pycaw) — reemplaza la dependencia de pulsaciones de teclado
-# ==========================================================
 def _obtener_endpoint_volumen():
     from ctypes import cast, POINTER
     import comtypes
     from comtypes import CLSCTX_ALL
     from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
 
-    # COM debe inicializarse UNA VEZ POR HILO antes de usarse. Como cada
-    # comando puede procesarse en un hilo nuevo (worker thread), no basta
-    # con inicializarlo al arrancar el programa -- hay que garantizarlo
-    # aquí, en cada llamada, y tolerar el error si ese hilo ya lo tenía
-    # inicializado de una llamada anterior.
     try:
         comtypes.CoInitialize()
     except OSError:
-        pass  # este hilo ya tenía COM inicializado, no es un error real
+        pass  
 
     dispositivo = AudioUtilities.GetSpeakers()
 
@@ -246,9 +208,6 @@ def _obtener_volumen_actual() -> float | None:
             del volumen
             gc.collect()
 
-# ==========================================================
-# CLIMA (Open-Meteo, sin API key) — Torreón, Coahuila
-# ==========================================================
 _CODIGOS_CLIMA_WMO = {
     0: "cielo despejado", 1: "mayormente despejado", 2: "parcialmente nublado",
     3: "nublado", 45: "neblina", 48: "neblina con escarcha",
@@ -266,9 +225,6 @@ def _describir_codigo_clima(codigo) -> str:
         return "condiciones variables"
 
 def obtener_clima_actual() -> str:
-    """Clima 100% dinámico: usa la ubicación real resuelta por IP, no
-    coordenadas hardcodeadas. Funciona igual para alguien en Torreón que
-    para alguien en Chicago."""
     ubicacion = obtener_ubicacion_actual()
     if not ubicacion or ubicacion.get("lat") is None:
         return ""
@@ -280,7 +236,7 @@ def obtener_clima_actual() -> str:
                 "latitude": ubicacion["lat"],
                 "longitude": ubicacion["lon"],
                 "current": "temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m",
-                "timezone": "auto",  # Open-Meteo resuelve la zona horaria por coordenadas
+                "timezone": "auto",  
             },
             timeout=6,
         )
@@ -383,19 +339,15 @@ def ejecutar_comando_os(accion: str, params: str, mensaje_original: str = "") ->
         cantidad = int(numeros[0]) if numeros else 10
         cantidad = max(0, min(100, cantidad))
 
-        actual = _obtener_volumen_actual()  # 0.0-1.0 o None si pycaw falló
+        actual = _obtener_volumen_actual()  
         anterior_pct = int(round(actual * 100)) if actual is not None else None
         accion_ejecutada = ""
         patron_minimo = re.compile(r'\b(minimo|mínimo|cero)\b|(?<!\d)0(?!\d)')
         palabras_desmute = ["desmutea", "desmuta", "quita el mute", "quítale el mute",
                             "activa el sonido", "reactiva el sonido", "quita el silencio",
                             "desilencia", "desilenciar", "des-silencia"]
-        palabras_mute = ["silencia", "sin sonido", "quita el sonido"]  # "mute" solo, se checa aparte abajo
+        palabras_mute = ["silencia", "sin sonido", "quita el sonido"]  
 
-        # IMPORTANTE: el chequeo de "desmutear" va ANTES que el de "silenciar".
-        # "mute" es substring de "desmutea" (des-MUTE-a), así que si se
-        # revisara "silenciar" primero, CUALQUIER frase para desmutear caía
-        # ahí por error y nunca se alcanzaba la rama de abajo.
         if any(p in texto_vol for p in ["maximo", "máximo", "al tope", "al 100", "todo"]):
             if _set_volumen_absoluto(1.0):
                 accion_ejecutada = (f"Lo subí de {anterior_pct}% al 100%." if anterior_pct is not None
@@ -429,7 +381,6 @@ def ejecutar_comando_os(accion: str, params: str, mensaje_original: str = "") ->
                     subido_real = nuevo_pct - anterior_pct
                     accion_ejecutada = f"Subí el volumen {subido_real}%, quedó en {nuevo_pct}%."
 
-        # Respaldo: si pycaw no funcionó o no está instalado
         if not accion_ejecutada:
             try:
                 import pyautogui
@@ -441,7 +392,7 @@ def ejecutar_comando_os(accion: str, params: str, mensaje_original: str = "") ->
                     pyautogui.press("volumedown", presses=50)
                     accion_ejecutada = "Volumen al mínimo."
                 elif any(p in texto_vol for p in palabras_desmute):
-                    pyautogui.press("volumemute")  # tecla toggle: si ya estaba mute, lo quita
+                    pyautogui.press("volumemute")  
                     accion_ejecutada = "Sonido reactivado."
                 elif any(p in texto_vol for p in palabras_mute) or re.search(r'\bmute\w*\b', texto_vol):
                     pyautogui.press("volumemute")
@@ -994,9 +945,6 @@ def ejecutar_comando_os(accion: str, params: str, mensaje_original: str = "") ->
 
             extensiones_presentes = sorted({a["extension"] or "sin_extension" for a in archivos_info})
 
-            # ============================================================
-            # 1) INTENTO LOCAL EXPLICITO (SIN LLM)
-            # ============================================================
             reglas = _parsear_reglas_explicitas(mensaje_original, extensiones_presentes)
             origen_plan = "local"
 
@@ -1015,9 +963,6 @@ def ejecutar_comando_os(accion: str, params: str, mensaje_original: str = "") ->
                     and (not menciona_peso or tiene_regla_peso or len(reglas) >= 2)
             )
 
-            # ============================================================
-            # 2) SI EL TEXTO NO ES LO SUFICIENTEMENTE EXPLICITO, USAR LLM
-            # ============================================================
             if not usar_local:
                 prompt_gestion = (
                     "Eres un asistente experto en organización de archivos. NO procesas archivos uno por uno. "

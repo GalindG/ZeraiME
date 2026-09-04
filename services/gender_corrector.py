@@ -11,18 +11,11 @@ except Exception as e:
     print(f"[AVISO] spaCy no disponible, se usa el corrector de respaldo (menos preciso): {e}")
 
 
-# ==========================================
-# 1. INFLECTOR MORFOLÓGICO (reemplaza el diccionario fijo de género)
-# ==========================================
 
-# Excepciones genuinamente irregulares. Todo lo demás (afortunado/afortunada,
-# cansado/cansada, novio/novia, listo/lista, etc.) sigue la regla regular
-# de abajo y NO necesita estar aquí.
 _IRREG_MASC_A_FEM = {
     "hombre": "mujer", "marido": "esposa", "rey": "reina", "actor": "actriz",
     "gallo": "gallina", "yerno": "nuera", "toro": "vaca", "padre": "madre",
     "papá": "mamá", "caballo": "yegua", "varón": "mujer",
-    # --- Ampliación: pares irregulares comunes que faltaban ---
     "jefe": "jefa", "presidente": "presidenta", "cliente": "clienta",
     "dependiente": "dependienta", "sirviente": "sirvienta",
     "monje": "monja", "conde": "condesa", "duque": "duquesa",
@@ -38,43 +31,29 @@ _MASCULINOS_TERMINADOS_EN_A = {
     "día", "poema", "drama", "síntoma", "programa", "cometa", "dogma",
     "fantasma", "panorama", "esquema", "aroma", "teorema", "enigma",
     "diagrama", "telegrama", "trauma", "carisma", "cromosoma",
-    "diploma", "estigma", "idiota",  # "idiota" es invariable en género pero se incluye por seguridad
-    # --- Ampliación: más sustantivos de origen griego terminados en -a ---
+    "diploma", "estigma", "idiota",  
     "axioma", "emblema", "fonema", "lexema", "melodrama", "monograma",
     "organigrama", "pentagrama", "epigrama", "anagrama", "holograma",
 }
 _IRREG_FEM_A_MASC = {v: k for k, v in _IRREG_MASC_A_FEM.items()}
 _IRREG_FEM_A_MASC["esposa"] = "esposo"
 
-# Comparativos y adjetivos de posición/orden terminados en "-or": NO
-# tienen forma en "-ora" ("mayor"/"menor" NO son "mayora"/"menora").
-# El "-or" agentivo normal (trabajador->trabajadora) sigue formándose
-# con la regla regular más abajo; esta lista es la excepción.
 _ADJETIVOS_OR_INVARIABLES = {
     "mayor", "menor", "mejor", "peor",
     "superior", "inferior", "anterior", "posterior",
     "exterior", "interior", "ulterior", "citerior",
 }
 
-# Adjetivos de cualidad terminados en "-és" que NO llevan "-esa"
-# (a diferencia de los gentilicios reales: "francés"->"francesa" sí
-# cambia; "cortés" es invariable: "el/la cortés").
 _ADJETIVOS_ES_INVARIABLES = {
     "cortés", "descortés",
 }
 
-# Colores/adjetivos terminados en "-ón" que no llevan "-ona"
-# (a diferencia de "juguetón"->"juguetona", que sí cambia).
 _ADJETIVOS_ON_INVARIABLES = {
     "marrón",
 }
 
 _PATRON_ION_INVARIABLE = re.compile(r"(ci[oó]n|si[oó]n|xi[oó]n)(es)?$", re.IGNORECASE)
 
-# Terminaciones invariables conocidas (no cambian con el género):
-# feliz, alegre, inteligente, artista, amable, fuerte, joven...
-# "ista" exige una raíz de al menos 3 letras para no atrapar "lista"
-# (preparada), que termina igual mas SÍ tiene forma masculina "listo".
 _SUFIJOS_INVARIABLES_CORTOS = ("ente", "ante", "az", "iz", "e")
 
 _PATRON_BIENVENIDA = re.compile(r"\bbienvenid[oa]s?\b", re.IGNORECASE)
@@ -103,11 +82,6 @@ def _cargar_o_descargar_spacy():
 _nlp_es = _cargar_o_descargar_spacy()
 
 def _corregir_bienvenida(texto: str, sexo_usuario: str) -> str:
-    """'Bienvenido/a' casi siempre es un saludo dirigido al usuario, sin
-    verbo ni sujeto del que colgar -> el motor de dependencias no puede
-    resolverlo (no tiene cópula ni sujeto real). Se corrige aparte, como
-    frase fija, igual que FRASES_RARAS_BASE, pero usando el sexo real
-    del usuario en vez de un texto de reemplazo estático."""
     if not texto or not sexo_usuario:
         return texto
 
@@ -128,17 +102,6 @@ def _es_invariable(lw: str) -> bool:
 
 
 def inflect_gender(word: str, target_gender: str) -> str | None:
-    """Devuelve `word` inflexionada al género pedido ('masculino' /
-    'femenino'), o `word` sin cambios si ya lo tiene o es invariable.
-    Devuelve None si target_gender no es válido.
-
-    Es una heurística por reglas, no un analizador morfológico completo
-    (el español no tiene una librería de generación morfológica robusta
-    y de código abierto comparable a lo que existe para inglés); cubre
-    los patrones productivos (-o/-a, -or/-ora, -ón/-ona) y dejará
-    intacta cualquier palabra rara que no reconozca, que es el
-    comportamiento seguro (mejor no tocar que romper).
-    """
     if target_gender not in ("masculino", "femenino"):
         return None
     lw = word.lower()
@@ -146,9 +109,6 @@ def inflect_gender(word: str, target_gender: str) -> str | None:
     if lw in _MASCULINOS_TERMINADOS_EN_A:
         return word
 
-    # Excepciones explícitas de "-or"/"-és"/"-ón" invariables: se revisan
-    # ANTES de la regla regular de esas terminaciones, si no, "mayor"
-    # terminaría hecho "mayora" por la regla de abajo.
     if lw in _ADJETIVOS_OR_INVARIABLES or lw in _ADJETIVOS_ES_INVARIABLES or lw in _ADJETIVOS_ON_INVARIABLES:
         return word
 
@@ -158,15 +118,11 @@ def inflect_gender(word: str, target_gender: str) -> str | None:
     if _es_invariable(lw) and lw not in _IRREG_MASC_A_FEM and lw not in _IRREG_FEM_A_MASC:
         return word
 
-    # Formas plurales regulares (-os/-as): se resuelve el singular y se
-    # vuelve a pluralizar, para no duplicar toda la lógica de arriba.
     if lw.endswith("os") or lw.endswith("as"):
         singular = lw[:-1]
         nuevo_singular = inflect_gender(singular, target_gender)
         if nuevo_singular and nuevo_singular != singular:
             return _pluralizar(nuevo_singular)
-        # si el singular no cambió (invariable/irregular ya en su género),
-        # igual se debe respetar la terminación plural pedida
         if target_gender == "femenino" and lw.endswith("os"):
             return lw[:-2] + "as"
         if target_gender == "masculino" and lw.endswith("as"):
@@ -177,7 +133,7 @@ def inflect_gender(word: str, target_gender: str) -> str | None:
         if lw in _IRREG_MASC_A_FEM:
             return _IRREG_MASC_A_FEM[lw]
         if lw in _IRREG_FEM_A_MASC:
-            return word  # ya es la forma femenina irregular
+            return word  
         if lw.endswith("o"):
             return lw[:-1] + "a"
         if lw.endswith("ón"):
@@ -186,11 +142,10 @@ def inflect_gender(word: str, target_gender: str) -> str | None:
             return lw + "a"
         return word
 
-    # target_gender == "masculino"
     if lw in _IRREG_FEM_A_MASC:
         return _IRREG_FEM_A_MASC[lw]
     if lw in _IRREG_MASC_A_FEM:
-        return word  # ya es la forma masculina irregular
+        return word  
     if lw.endswith("ora"):
         return lw[:-3] + "or"
     if lw.endswith("ona"):
@@ -226,12 +181,6 @@ def _singularizar(palabra: str) -> str:
     return palabra
 
 
-# ==========================================
-# 2. CONJUGACIÓN DE PERSONA (yo / tú) — igual de limitado que el original,
-#    generar verbos regulares de forma fiable requiere una librería de
-#    conjugación completa; se deja con diccionario de irregulares + una
-#    regla parcial para regulares, tal como estaba, pero unificado.
-# ==========================================
 
 _A_YO = {
     "tienes": "tengo", "tiene": "tengo", "quieres": "quiero", "quiere": "quiero",
@@ -258,17 +207,8 @@ def _conjugar_persona(token, objetivo: str) -> str | None:
     return None
 
 
-# ==========================================
-# 3. MOTOR SINTÁCTICO ÚNICO (una sola pasada de spaCy)
-# ==========================================
 
 def _detectar_referente(token, sexo_ia: str, sexo_usuario: str):
-    """Sube por el árbol hasta el verbo que rige la cláusula del token y
-    mira la persona gramatical de su sujeto real para decidir si se
-    habla de la IA (1ra persona) o del usuario (2da persona). Sustituye
-    a la antigua lista de 'palabras disparadoras cercanas'."""
-    # Caso cópula con el adjetivo como raíz ("Estoy cansado"): el verbo
-    # conjugado cuelga del adjetivo como hijo 'cop', no al revés.
     cop = next((h for h in token.children if h.dep_ == "cop"), None)
     verbo = cop if cop is not None else token.head
     saltos = 0
@@ -282,8 +222,6 @@ def _detectar_referente(token, sexo_ia: str, sexo_usuario: str):
     if persona == ["2"]:
         return "Usuario", sexo_usuario
 
-    # Posesivo explícito pegado al sustantivo que domina al token
-    # ("mi novia" habla del usuario, "tu novio" habla de la IA)
     cabeza = token.head if token.head.pos_ == "NOUN" else token
     poss = next((h for h in cabeza.children if h.dep_ == "det" and h.lemma_ in ("mi", "tu")), None)
     if poss:
@@ -297,17 +235,11 @@ def _forzar_participio_masc_sing(forma: str) -> str | None:
     if fl.endswith("ados") or fl.endswith("idos"):
         return fl[:-1]
     if fl.endswith("adas") or fl.endswith("idas"):
-        # BUG en la versión anterior: usaba forma[:-3]+"o", que borraba una
-        # letra de más ("cansadas" -> "cansao"). Debe quitar sólo "as".
         return fl[:-2] + "o"
     return None
 
 
 def corregir_gramatica(texto: str, sexo_ia: str, sexo_usuario: str) -> str:
-    """Pasada única de spaCy que reemplaza a
-    _corregir_persona_verbal + _corregir_concordancia_determinante_sustantivo
-    + _corregir_concordancia_atributo_copula + _corregir_participio_invariable
-    + la máquina de estados de género (PASO C) del original, todo junto."""
     if _nlp_es is None or not texto:
         return texto
 
@@ -317,13 +249,11 @@ def corregir_gramatica(texto: str, sexo_ia: str, sexo_usuario: str) -> str:
     for token in doc:
         nueva = None
 
-        # a) Participio invariable tras auxiliar 'haber'
         if "Part" in token.morph.get("VerbForm", []):
             tiene_aux_haber = any(h.dep_ == "aux" and h.lemma_ == "haber" for h in token.children)
             if tiene_aux_haber:
                 nueva = _forzar_participio_masc_sing(token.text)
 
-        # b) Persona verbal: sujeto real 'yo'/'tú' pero verbo conjugado al revés
         if nueva is None and token.pos_ == "VERB" and token.morph.get("Person"):
             sujeto = next((h for h in token.children if h.dep_ in ("nsubj", "nsubj:pass")), None)
             if sujeto is not None:
@@ -333,7 +263,6 @@ def corregir_gramatica(texto: str, sexo_ia: str, sexo_usuario: str) -> str:
                 elif lem in ("tú", "tu") and token.morph.get("Person") == ["1"]:
                     nueva = _conjugar_persona(token, "tú")
 
-        # c) Concordancia de NÚMERO determinante-sustantivo
         if nueva is None and token.dep_ == "det" and token.head.pos_ == "NOUN":
             det_plural = "Plur" in token.morph.get("Number", [])
             sust_plural = "Plur" in token.head.morph.get("Number", [])
@@ -343,19 +272,13 @@ def corregir_gramatica(texto: str, sexo_ia: str, sexo_usuario: str) -> str:
                     n = _respetar_mayusculas(token.head.text, nueva_sust)
                     reemplazos.append((token.head.idx, token.head.idx + len(token.head.text), n))
 
-        # d) Concordancia de GÉNERO respecto a IA/Usuario en adjetivos y
-        #    participios usados como atributo (amod, acomp, attr, xcomp).
-        #    El tagger a veces etiqueta un participio/adjetivo predicativo
-        #    como NOUN ("estás cansadas" -> cansadas/NOUN); por eso también
-        #    se acepta NOUN cuando cuelga como objeto/atributo de ser/estar,
-        #    caso en que un sustantivo real como objeto directo es raro.
         es_atributo_de_copula = token.dep_ in ("acomp", "attr", "obj", "xcomp") and token.head.lemma_ in ("ser", "estar")
         es_adjetivo_relevante = (
                 token.pos_ == "ADJ"
                 or ("Part" in token.morph.get("VerbForm", []) and token.dep_ in ("acomp", "attr"))
                 or (token.pos_ == "NOUN" and es_atributo_de_copula)
         )
-        base_para_numero = token.text  # se irá encadenando con el resultado de género
+        base_para_numero = token.text  
         if es_adjetivo_relevante:
             referente, sexo_obj = _detectar_referente(token, sexo_ia, sexo_usuario)
             if referente and sexo_obj:
@@ -364,8 +287,6 @@ def corregir_gramatica(texto: str, sexo_ia: str, sexo_usuario: str) -> str:
                     nueva = nueva_genero
                     base_para_numero = nueva_genero
 
-        # e) Concordancia de NÚMERO en atributo de cópula (ser/estar + adj),
-        #    encadenada sobre el resultado de (d) si lo hubo.
         if es_atributo_de_copula or (token.pos_ == "ADJ" and token.dep_ in ("acomp", "attr", "xcomp", "ccomp")):
             verbo = token.head
             if verbo.lemma_ in ("ser", "estar"):
@@ -384,12 +305,6 @@ def corregir_gramatica(texto: str, sexo_ia: str, sexo_usuario: str) -> str:
     return resultado
 
 
-# ==========================================
-# 4. AMBIGÜEDADES "listo/a" Y CONCORDANCIA ARTÍCULO+ADJETIVO
-#    (se mantienen ligeras y sin spaCy porque operan sobre texto que a
-#    veces ni siquiera es una oración completa; usan el nuevo inflector
-#    en vez del diccionario fijo)
-# ==========================================
 
 TRIGGERS_IA = {"soy", "estoy", "fui", "quedé", "siento", "yo", "me", "seré", "sería"}
 TRIGGERS_USUARIO = {"eres", "estás", "estas", "fuiste", "quedas", "sientes", "veo", "noto", "tú", "tu", "te"}
@@ -503,11 +418,6 @@ def _concordancia_articulo_adjetivo(texto: str):
     return "".join(tokens), resueltas
 
 
-# ==========================================
-# 5. TABLAS DE FRASES FIJAS (regex — es la herramienta correcta aquí,
-#    ver nota al inicio del archivo. Sin cambios de contenido, sólo se
-#    corrigió el bug del punto 1).
-# ==========================================
 
 FRASES_RARAS_BASE = {
     r"\bqu[eé]\s+bueno\s+tiene\b": "qué tiene de bueno",
@@ -546,9 +456,6 @@ def _corregir_reciprocidad(texto: str) -> str:
     return texto
 
 
-# ==========================================
-# 6. MOTOR PRINCIPAL
-# ==========================================
 
 def corregir_genero(texto: str, sexo_ia: str, sexo_usuario: str,
                     nombre_usuario: str = "", nombre_ia: str = "",
@@ -556,18 +463,13 @@ def corregir_genero(texto: str, sexo_ia: str, sexo_usuario: str,
     if not sexo_ia or not sexo_usuario or not texto:
         return texto
 
-    # 1) Motor sintáctico único (persona, participios, número, y género
-    #    dependiente del sujeto real). Sustituye 5 pasadas por 1.
     texto = corregir_gramatica(texto, sexo_ia, sexo_usuario)
 
-    # 2) Ambigüedades tipo "listo/a" y "Nombre/Variante"
     texto, protegidas = _resolver_barras_ambiguas(texto, sexo_ia, sexo_usuario, nombre_usuario)
 
-    # 3) Concordancia artículo + adjetivo ("una bueno" -> "una buena")
     texto, protegidas_art = _concordancia_articulo_adjetivo(texto)
     protegidas += protegidas_art
 
-    # 4) Frases fijas conocidas (regex a propósito, ver nota arriba)
     for raro, correcto in FRASES_RARAS_BASE.items():
         texto = re.sub(raro, correcto, texto, flags=re.IGNORECASE)
 
@@ -576,16 +478,9 @@ def corregir_genero(texto: str, sexo_ia: str, sexo_usuario: str,
     return texto
 
 
-# ==========================================
-# 7. EJEMPLO OPCIONAL: migrar una frase fija de regex a spacy.Matcher
-#    (más robusto porque compara por LEMMA, no por lista de acentos a
-#    mano, y tolera cambios de conjugación). Se deja como plantilla; no
-#    se activó por defecto para no ampliar el alcance de este cambio.
-# ==========================================
 if _nlp_es is not None:
     from spacy.matcher import Matcher
     _matcher_ejemplo = Matcher(_nlp_es.vocab)
-    # Antes: r"(?:[Ll]o\s+siento|[Dd]isculpa).*?(?:no\s+puedo).*?(?:decir).*?amor"
     _matcher_ejemplo.add("ESCUDO_AMOR", [[
         {"LEMMA": {"IN": ["sentir", "disculpar"]}},
         {"OP": "*"},
@@ -593,5 +488,3 @@ if _nlp_es is not None:
         {"OP": "*"},
         {"LEMMA": {"IN": ["decir", "amor", "amar"]}},
     ]])
-    # Uso: matches = _matcher_ejemplo(doc); cada match da (id, start, end)
-    # -> reemplazar doc[start:end] igual que los demás reemplazos por offsets.

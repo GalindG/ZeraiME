@@ -15,7 +15,6 @@ MAX_ITEMS_LISTA_PRIORITARIA = 12
 MAX_ITEMS_LISTA_GENERAL = 6
 MAX_CLAVES_MEMORIA = 30
 
-# Patrones estáticos para datos específicos
 PATRONES_ESTATICOS = {
     "trabajo": r"(?:trabajo|estoy trabajando) (?:en|como|de) ([a-záéíóúñ0-9 ]{3,40})",
     "edad": r"tengo (\d{1,2}) (?:años|añitos)",
@@ -25,10 +24,7 @@ PATRONES_ESTATICOS = {
     "deporte": r"(?:juego|practico|entreno) ([a-záéíóúñ0-9 ]{3,30})"
 }
 
-# === NUEVA ARQUITECTURA: Patrones Dinámicos de Extracción Abierta ===
-# Atrapa: "mi pokemon favorito es lilligant" -> (pokemon, lilligant)
 PATRON_FAV_DIRECTO = r"mi ([a-záéíóúñ]{3,20}) favorit[oa] es (?:el |la |los |las |un |una )?([a-záéíóúñ0-9 ]{2,40})"
-# Atrapa: "lilligant es mi pokemon favorito" -> (lilligant, pokemon)
 PATRON_FAV_INVERSO = r"([a-záéíóúñ0-9 ]{2,40}) es mi ([a-záéíóúñ]{3,20}) favorit[oa]"
 
 _TIPOS_MASCOTA = (
@@ -141,16 +137,13 @@ def extraer_y_guardar(mensaje: str) -> dict:
     memoria = cargar_memoria()
     hubo_cambios = False
 
-    # 1. Filtro de Preguntas
     es_pregunta = bool(re.search(r'\b(dime|cu[aá]l|qu[eé] |que |c[oó]mo|recuerdas|sabes)\b|\?|¿', texto))
 
-    # 2. Filtro de Muletillas
     palabras_basura = r'\b(mi amor|amor|mi vida|vida|coraz[oó]n|cari[ñn]o|querida|zerai)\b'
     texto_limpio = re.sub(palabras_basura, '', texto).strip()
     texto_limpio = re.sub(r'\s{2,}', ' ', texto_limpio)
 
     if not es_pregunta:
-        # A) Patrones Estáticos
         for clave, patron in PATRONES_ESTATICOS.items():
             coincidencia = re.search(patron, texto_limpio)
             if coincidencia:
@@ -160,7 +153,6 @@ def extraer_y_guardar(mensaje: str) -> dict:
                     _marcar_uso(memoria, clave)
                     hubo_cambios = True
 
-        # B) Patrones Dinámicos (El "Favorito Universal")
         for match in re.finditer(PATRON_FAV_DIRECTO, texto_limpio):
             categoria, valor = match.groups()
             clave = f"favorito_{categoria.strip()}"
@@ -177,7 +169,6 @@ def extraer_y_guardar(mensaje: str) -> dict:
                 _marcar_uso(memoria, clave)
                 hubo_cambios = True
 
-        # C) Mascotas y Gustos generales
         coincidencia_mascota = re.search(PATRON_MASCOTA, texto_limpio)
         if coincidencia_mascota:
             tipo, nombre_mascota = coincidencia_mascota.groups()
@@ -193,7 +184,6 @@ def extraer_y_guardar(mensaje: str) -> dict:
             if gusto and _agregar_a_lista_con_tope(memoria, "gustos", gusto, MAX_ITEMS_LISTA_GENERAL):
                 hubo_cambios = True
 
-    # Confesiones, secretos y relación SÍ se evalúan siempre (incluso con preguntas)
     coincidencia_confesion = re.search(PATRON_CONFESION, texto_limpio)
     if coincidencia_confesion:
         confesion = re.split(r'[.\n]', coincidencia_confesion.group(1).strip())[0].strip()
@@ -254,25 +244,21 @@ def formatear_memoria_para_prompt(memoria: dict, nombre_usuario: str = "Usuario"
 
         texto_valor = ", ".join(valor) if isinstance(valor, list) else str(valor)
 
-        # Mapeo de Categorías Dinámicas (El "Favorito")
         if clave.startswith("favorito_"):
             categoria = clave.split("_", 1)[1]
             lineas.append(f"- Su {categoria} favorit@ es: {texto_valor}")
             continue
 
-        # Mapeo de Mascotas
         if clave.startswith("mascota_"):
             tipo_animal = clave.split("_", 1)[1]
             lineas.append(f"- Mascota ({tipo_animal}) de {nombre_usuario}: Se llama {texto_valor}")
             continue
 
-        # Respaldo para memorias viejas (por si ya tenías guardado 'color_favorito')
         if clave.endswith("_favorita") or clave.endswith("_favorito"):
             categoria = clave.rsplit("_", 1)[0]
             lineas.append(f"- Su {categoria} favorit@ es: {texto_valor}")
             continue
 
-        # Mapeo estático y fallback
         if clave in plantillas_estaticas:
             lineas.append(plantillas_estaticas[clave].format(texto_valor))
         else:

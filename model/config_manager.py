@@ -40,8 +40,6 @@ DEFAULT_CONFIG = {
 }
 
 def _sanitizar_nombre(nombre: str) -> str:
-    """Convierte el nombre de perfil que escribe el usuario en un nombre
-    de archivo seguro (sin caracteres raros, espacios -> guion bajo)."""
     limpio = "".join(c for c in nombre.strip() if c.isalnum() or c in (" ", "_", "-")).strip()
     limpio = limpio.replace(" ", "_")
     return limpio or "perfil"
@@ -52,12 +50,9 @@ def _ruta_perfil(nombre: str) -> str:
 
 
 def _migrar_config_vieja_si_hace_falta():
-    """Migración desactivada: ya no se copia config.json del programa a
-    appdata. Si necesitas rescatar manualmente esos datos, hazlo a mano."""
     os.makedirs(PERFILES_DIR, exist_ok=True)
 
 def listar_perfiles() -> list:
-    """Nombres de todos los perfiles disponibles, ordenados alfabeticamente."""
     _migrar_config_vieja_si_hace_falta()
     if not os.path.isdir(PERFILES_DIR):
         return []
@@ -69,9 +64,6 @@ def listar_perfiles() -> list:
 
 
 def obtener_perfil_activo() -> str:
-    """Nombre del perfil marcado como activo. Si no hay ninguno marcado
-    (o el marcado ya no existe), cae al primero disponible; si no hay
-    ninguno, crea 'default'."""
     _migrar_config_vieja_si_hace_falta()
 
     if os.path.exists(ACTIVO_PATH):
@@ -96,10 +88,6 @@ def establecer_perfil_activo(nombre: str) -> None:
 
 
 def cargar_configuracion(perfil: str = None) -> dict:
-    """Carga la configuracion del perfil indicado, o del perfil activo
-    si no se especifica uno. El dict devuelto trae una clave interna
-    '_perfil' (no se guarda en el json) para que guardar_configuracion()
-    sepa a que perfil pertenece sin que se la tengas que pasar siempre."""
     if perfil is None:
         perfil = obtener_perfil_activo()
 
@@ -131,8 +119,6 @@ def cargar_configuracion(perfil: str = None) -> dict:
 
 
 def guardar_configuracion(nueva_configuracion: dict, perfil: str = None) -> None:
-    """Guarda en el perfil indicado, o en el que trae marcado la propia
-    config ('_perfil'), o en el perfil activo como ultimo recurso."""
     if perfil is None:
         perfil = nueva_configuracion.get("_perfil") or obtener_perfil_activo()
 
@@ -143,9 +129,6 @@ def guardar_configuracion(nueva_configuracion: dict, perfil: str = None) -> None
 
 
 def crear_perfil(nombre: str, basado_en: dict = None) -> dict:
-    """Crea un perfil nuevo. Si basado_en se pasa (ej. la config actual),
-    copia esos valores -> sirve tanto para 'nuevo perfil en blanco' como
-    para 'duplicar perfil actual'."""
     config = (basado_en or DEFAULT_CONFIG).copy()
     config.pop("_perfil", None)
     guardar_configuracion(config, nombre)
@@ -153,8 +136,6 @@ def crear_perfil(nombre: str, basado_en: dict = None) -> dict:
 
 
 def eliminar_perfil(nombre: str) -> None:
-    """Borra el archivo del perfil. Si era el activo, activa otro (o crea
-    'default' si no queda ninguno)."""
     ruta = _ruta_perfil(nombre)
     if os.path.exists(ruta):
         os.remove(ruta)

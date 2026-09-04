@@ -58,13 +58,8 @@ _PATRONES_OPINION_PERSONAL = re.compile(
     re.IGNORECASE,
 )
 
-# ==========================================
-# CONVERSIÓN DE UNIDADES Y MONEDAS
-# ==========================================
 
-# Factor de conversión hacia una unidad base por categoría (metros, gramos, mililitros)
 _UNIDADES = {
-    # longitud (base: metro)
     "milimetro": ("longitud", 0.001), "milimetros": ("longitud", 0.001),
     "milímetro": ("longitud", 0.001), "milímetros": ("longitud", 0.001),
     "centimetro": ("longitud", 0.01), "centimetros": ("longitud", 0.01),
@@ -76,7 +71,6 @@ _UNIDADES = {
     "pie": ("longitud", 0.3048), "pies": ("longitud", 0.3048),
     "milla": ("longitud", 1609.34), "millas": ("longitud", 1609.34),
 
-    # masa (base: gramo)
     "miligramo": ("masa", 0.001), "miligramos": ("masa", 0.001),
     "gramo": ("masa", 1.0), "gramos": ("masa", 1.0),
     "kilogramo": ("masa", 1000.0), "kilogramos": ("masa", 1000.0),
@@ -85,7 +79,6 @@ _UNIDADES = {
     "libra": ("masa", 453.592), "libras": ("masa", 453.592),
     "onza": ("masa", 28.3495), "onzas": ("masa", 28.3495),
 
-    # volumen (base: mililitro)
     "mililitro": ("volumen", 1.0), "mililitros": ("volumen", 1.0),
     "litro": ("volumen", 1000.0), "litros": ("volumen", 1000.0),
     "galon": ("volumen", 3785.41), "galones": ("volumen", 3785.41),
@@ -93,14 +86,12 @@ _UNIDADES = {
 }
 
 _MAPA_MONEDAS = {
-    # Monedas que ya tenías
     "dolar": "USD", "dólar": "USD", "dolares": "USD", "dólares": "USD",
     "peso": "MXN", "pesos": "MXN", "peso mexicano": "MXN", "pesos mexicanos": "MXN",
     "euro": "EUR", "euros": "EUR",
     "libra esterlina": "GBP", "libras esterlinas": "GBP",
     "yen": "JPY", "yenes": "JPY",
 
-    # --- NUEVAS MONEDAS AGREGADAS ---
     "peso argentino": "ARS", "pesos argentinos": "ARS",
     "peso chileno": "CLP", "pesos chilenos": "CLP",
     "peso colombiano": "COP", "pesos colombianos": "COP",
@@ -139,16 +130,6 @@ _STOPWORDS_SLUG = {"receta","recetas","como","preparar","hacer","para","con","de
                    "los","las","un","una","y","al"}
 
 def _termino_parece_valido(termino: str) -> bool:
-    """Filtra términos mal formados antes de guardarlos en o compararlos
-    contra info_aprendida.json -- típicamente restos de una transcripción
-    de voz cortada ('¿ spore', 'hola zerai. ¿'). Si esto se persiste,
-    contamina futuras búsquedas por similitud (ver caso Talmud). No valida
-    idioma ni sentido, solo descarta lo obviamente roto:
-      - vacío o solo signos de puntuación sueltos
-      - muy corto para ser una consulta real (menos de 3 letras/dígitos)
-      - un "¿" o "¡" de apertura sin su cierre correspondiente en el mismo
-        término -- señal típica de frase cortada a la mitad
-    """
     texto = (termino or "").strip()
     if not texto or _PATRON_TERMINO_INVALIDO.match(texto):
         return False
@@ -174,35 +155,15 @@ _PALABRAS_RELLENO_RECETA = {
 }
 
 def _limpiar_termino_receta(consulta: str) -> str:
-    texto = _limpiar_termino(consulta)  # reusa tu limpieza de prefijos de pregunta
+    texto = _limpiar_termino(consulta)  
     palabras = [p for p in re.findall(r"[a-záéíóúñ]+", texto.lower())
                 if p not in _PALABRAS_RELLENO_RECETA]
     return " ".join(palabras).strip()
 
-# ==========================================
-# RECETAS: extracción de contenido REAL (no del snippet corto de DDG)
-# ==========================================
-# El snippet de búsqueda (meta description) casi nunca trae ingredientes con
-# cantidades ni pasos numerados -- suele ser solo el título/gancho de la
-# página ("Ingredientes necesarios para..."). Validar contra ESE texto
-# acepta páginas que en realidad no traen ninguna cantidad medible, y el
-# modelo termina inventando todo. Por eso aquí bajamos a la página real.
 
 from html.parser import HTMLParser
 
 class _ExtractorTextoPlano(HTMLParser):
-    """Extrae el texto visible de un HTML, descartando script/style/nav/etc.
-
-    TAMBIÉN recupera el atributo alt="" de las imágenes (<img>). Varios
-    sitios de recetas -- sobre todo los patrocinados por una marca -- meten
-    el nombre del producto (ej. "chocolate ABUELITA®") como un logo/imagen
-    dentro de la lista de ingredientes, en vez de como texto plano. Como
-    HTMLParser.handle_data() nunca ve el contenido de una imagen, ese
-    nombre desaparecía por completo y el ingrediente quedaba con la
-    cantidad pero sin nombre (ej. "200 gramos de" y nada más). Insertando
-    el alt como si fuera un fragmento de texto normal, en el mismo lugar
-    del documento donde aparece la imagen, se recupera el nombre real.
-    """
     _TAGS_IGNORAR = {"script", "style", "nav", "header", "footer", "noscript", "svg", "form", "aside"}
 
     def __init__(self):
@@ -235,7 +196,6 @@ class _ExtractorTextoPlano(HTMLParser):
 
 
 def _extraer_texto_pagina(url: str, timeout: float = 5.0) -> str:
-    """Descarga la página y devuelve su texto visible real (sin nav/menu/footer)."""
     try:
         headers = {"User-Agent": "Mozilla/5.0 (ZeraiME asistente local)"}
         resp = requests.get(url, headers=headers, timeout=timeout)
@@ -255,27 +215,9 @@ _PATRON_CANTIDAD = re.compile(
     r'cdta[s]?|cda[s]?|onza[s]?|libra[s]?|unidad(?:es)?|piezas?)\b',
     re.IGNORECASE,
 )
-# NOTA: se agregó un grupo de captura para el número del paso (\d{1,2}).
-# Antes el dígito real nunca se guardaba, solo se usaba la POSICIÓN del
-# match -- por eso el código no tenía forma de notar cuando la numeración
-# se reiniciaba (ej. "Tips" empezando otra vez en "1.") y dejaba pasar esas
-# secciones como si fueran más pasos de la receta.
 _PATRON_PASO_NUMERADO = re.compile(r'(?:^|\n)\s*(?:paso\s*)?(\d{1,2})[.\-)]\s+\S', re.IGNORECASE)
 
 def _parsear_pasos(texto: str) -> list:
-    """
-    ANTES: se tomaban TODAS las posiciones de números encontrados en el
-    texto como fronteras entre pasos, sin importar el valor del número.
-    Si el sitio tenía, después del último paso real, otra lista numerada
-    (tips, sustituciones, etc.) que también arrancaba con "1.", "2."...,
-    esos ítems se colaban como si fueran pasos 8, 9, 10... de la receta.
-
-    AHORA: los pasos reales de preparación SIEMPRE van en orden ascendente
-    (1, 2, 3...). En cuanto el número deja de subir (se reinicia o se
-    repite), se corta ahí -- es la señal más confiable de que ya se dejó
-    la lista de preparación, sin depender de adivinar la frase exacta con
-    la que cada sitio distinto anuncia la siguiente sección.
-    """
     matches = list(_PATRON_PASO_NUMERADO.finditer(texto))
     if len(matches) < 2:
         return []
@@ -310,13 +252,6 @@ def _parsear_pasos(texto: str) -> list:
 
 
 def _parsear_ingredientes(texto_antes_de_pasos: str) -> list:
-    """Antes dividía por '\n' y exigía la cantidad EN LA MISMA línea que el
-    nombre del ingrediente. Eso perdía ingredientes cuando el extractor de
-    HTML metía un salto de línea entre la cantidad y el nombre (ej. marcas
-    en <sup>/<span> separado: '200 gramos de' \n 'chocolate Abuelita®').
-    Ahora se usan las posiciones de las cantidades como frontera entre un
-    ingrediente y el siguiente, sobre el texto aplanado (sin depender de
-    dónde cayeron los saltos de línea)."""
     texto_plano = re.sub(r'\s+', ' ', texto_antes_de_pasos).strip()
     posiciones = [m.start() for m in _PATRON_CANTIDAD.finditer(texto_plano)]
     if not posiciones:
@@ -346,21 +281,11 @@ _MARCADORES_FIN_RECETA = re.compile(
 
 
 def _recortar_a_seccion_receta(texto: str) -> str:
-    """Corta el texto en el primer indicio de que la página pasó de la
-    receta a otra sección (tips, nutrición, FAQ, comentarios, recetas
-    relacionadas...). Sin esto, cualquier lista numerada de esas secciones
-    se colaba como si fueran más 'pasos' de la preparación. Esta es la
-    PRIMERA línea de defensa (barata, por texto); la segunda línea es el
-    corte por reinicio de numeración dentro de `_parsear_pasos`, que actúa
-    como respaldo cuando el sitio anuncia esa sección con otra frase."""
     match = _MARCADORES_FIN_RECETA.search(texto)
     return texto[:match.start()] if match else texto
 
 
 def _parsear_receta_estructurada(texto_pagina: str) -> dict:
-    """Usa las posiciones REALES de los pasos numerados como frontera para
-    separar ingredientes de preparación -- en vez de dejar que el LLM
-    (poco confiable con listas largas) intente reformatear/parafrasear."""
     posiciones_pasos = [m.start() for m in _PATRON_PASO_NUMERADO.finditer(texto_pagina)]
     if len(posiciones_pasos) < 3:
         return {}
@@ -373,10 +298,6 @@ def _parsear_receta_estructurada(texto_pagina: str) -> dict:
     return {"ingredientes": ingredientes, "pasos": pasos}
 
 def _parece_receta_valida_estricta(texto: str) -> bool:
-    """Antes bastaba con muchas cantidades (num_cantidades >= 3), lo que
-    aceptaba tablas de proporciones/comparativas sin pasos reales. Ahora
-    se exige que ADEMÁS haya una secuencia real de pasos numerados —
-    una receta usable siempre los tiene, un artículo editorial no."""
     num_cantidades = len(_PATRON_CANTIDAD.findall(texto))
     num_pasos = len(_PATRON_PASO_NUMERADO.findall(texto))
     return num_cantidades >= 2 and num_pasos >= 3
@@ -388,7 +309,6 @@ def _extraer_seccion_receta(texto: str, max_chars: int = 1600) -> str:
         return ""
     inicio = max(0, match.start() - 200)
     seccion = texto[inicio:inicio + max_chars].strip()
-    # Verifica que el RECORTE (no solo la página completa) tenga la receta real
     if not _parece_receta_valida_estricta(seccion):
         return ""
     return seccion
@@ -400,9 +320,6 @@ def obtener_receta_estructurada(consulta: str) -> dict:
 
     clave_aprendida = f"receta_v2::{termino}"
 
-    # AHORA se carga lo guardado SIEMPRE, antes de tocar la red, igual que
-    # ya hace obtener_contexto_factual -- así hay algo con qué comparar al
-    # final, y también sirve de respaldo si internet no trae nada mejor.
     guardado_raw = _buscar_en_info_aprendida(clave_aprendida)
     estructura_guardada = {}
     if guardado_raw:
@@ -455,10 +372,6 @@ def obtener_receta_estructurada(consulta: str) -> dict:
     _extra, _neg, estructura_elegida, href_elegido = validados[0]
     print(f"[RECETA ELEGIDA] {href_elegido}")
 
-    # COMPARACIÓN DE CALIDAD contra lo guardado, en vez de sobrescribir a
-    # ciegas. Solo se actualiza el archivo si la nueva realmente puntúa
-    # mejor; si no, se conserva la guardada aunque internet haya traído
-    # una fuente distinta.
     if estructura_guardada:
         score_nueva = _puntuar_calidad_receta(estructura_elegida, termino)
         score_guardada = _puntuar_calidad_receta(estructura_guardada, termino)
@@ -473,12 +386,9 @@ def obtener_receta_estructurada(consulta: str) -> dict:
     return estructura_elegida
 
 def _parece_lista_palabras_clave(texto: str) -> bool:
-    """Detecta bloques de 'palabras clave' de SEO (listas separadas por comas
-    sin oraciones reales), como 'Keywords: X, Y, Z, W...'."""
     texto_l = texto.lower().strip()
     if texto_l.startswith(("keywords:", "etiquetas:", "tags:", "palabras clave:")):
         return True
-    # Muchas comas y ningún punto = casi siempre es una lista, no prosa real
     if texto.count(',') >= 4 and '.' not in texto.rstrip('.'):
         return True
     return False
@@ -494,15 +404,6 @@ def _construir_patron_conversion():
 
 _PATRON_CONVERSION = _construir_patron_conversion()
 
-# ==========================================
-# CONECTIVIDAD: chequeo barato antes de golpear la red de verdad
-# ==========================================
-# Un timeout de requests contra Wikipedia/DDG cuando NO hay internet puede
-# tardar varios segundos por intento (y aquí se intenta varias veces:
-# wikipedia, ddg, ddg con sesgo, ddg en inglés). Este chequeo, en cambio,
-# solo intenta abrir un socket TCP a un DNS público con un timeout corto:
-# si falla, sabemos casi al instante que no hay red y nos ahorramos toda
-# la cascada de intentos fallidos, saltando directo al respaldo offline.
 
 def verificar_conexion(host: str = "8.8.8.8", puerto: int = 53, timeout: float = 1.5) -> bool:
     try:
@@ -514,18 +415,12 @@ def verificar_conexion(host: str = "8.8.8.8", puerto: int = 53, timeout: float =
         return False
 
 
-# ==========================================
-# CACHÉ SIMPLE EN MEMORIA (con TTL) — SOLO PARA TIPO DE CAMBIO DE MONEDAS
-# ==========================================
-# Para el tipo de cambio SÍ tiene sentido un TTL corto (los valores se
-# mueven), a diferencia de lo factual (que ahora se persiste en disco, ver
-# más abajo la sección de "INFO APRENDIDA").
 
 _cache_lock = threading.Lock()
-_cache_contexto: dict = {}   # clave -> (marca_tiempo, ttl_segundos, valor)
+_cache_contexto: dict = {}   
 
-TTL_CACHE_MONEDA_SEGUNDOS = 600     # 10 min: los tipos de cambio sí se mueven más seguido
-MAX_ENTRADAS_CACHE = 200            # tope simple para no crecer sin límite en sesiones muy largas
+TTL_CACHE_MONEDA_SEGUNDOS = 600     
+MAX_ENTRADAS_CACHE = 200            
 
 
 def _cache_obtener(clave: str):
@@ -553,7 +448,7 @@ def _convertir_unidad(cantidad: float, origen: str, destino: str) -> str:
     tipo_origen, factor_origen = _UNIDADES[origen]
     tipo_destino, factor_destino = _UNIDADES[destino]
     if tipo_origen != tipo_destino:
-        return ""  # no tiene sentido convertir masa a longitud, por ejemplo
+        return ""  
     resultado = cantidad * factor_origen / factor_destino
     resultado_fmt = f"{resultado:,.4f}".rstrip("0").rstrip(".")
     return f"{cantidad:g} {origen} equivale(n) a {resultado_fmt} {destino}."
@@ -589,9 +484,6 @@ def _convertir_moneda(cantidad: float, origen: str, destino: str) -> str:
     return f"{cantidad:g} {origen} equivale(n) a {resultado:,.2f} {destino} al tipo de cambio actual."
 
 def intentar_conversion(consulta: str) -> str:
-    """Detecta y resuelve conversiones de unidades (matemática pura, sin red)
-    o de monedas (requiere una consulta rápida a una API de tipo de cambio).
-    Devuelve texto listo para usar como dato verificado, o '' si no aplica."""
     texto = consulta.lower()
     match = _PATRON_CONVERSION.search(texto)
     if not match:
@@ -608,24 +500,11 @@ def intentar_conversion(consulta: str) -> str:
 
     return ""
 
-# ==========================================
-# INFO APRENDIDA: persistencia en disco de datos factuales ya encontrados
-# ==========================================
-# A diferencia del caché de monedas (arriba), esto es PERMANENTE (no tiene
-# TTL): una vez que se resuelve "qué es Torreón" con internet, esa respuesta
-# queda guardada en data/info_aprendida.json y sigue disponible offline
-# indefinidamente, hasta que tú borres el archivo o se sobreescriba con una
-# respuesta más nueva y mejor para el mismo término (ver
-# _puntuar_calidad_texto y obtener_contexto_factual más abajo).
-#
-# A propósito NO vive en la memoria conversacional (memory_manager.py): no
-# se le suma a lo que se manda como tokens en el system prompt / historial,
-# solo se consulta puntualmente cuando toca resolver una pregunta factual.
 
 from utils.paths_utils import get_appdata_dir
 RUTA_INFO_APRENDIDA = os.path.join(get_appdata_dir(), "data", "info_aprendida.json")
 _lock_info_aprendida = threading.Lock()
-MAX_ENTRADAS_INFO_APRENDIDA = 500  # tope simple, mismo espíritu que MAX_ENTRADAS_CACHE
+MAX_ENTRADAS_INFO_APRENDIDA = 500  
 
 
 def _cargar_info_aprendida() -> dict:
@@ -654,18 +533,12 @@ def _guardar_dato_aprendido(termino: str, contexto: str) -> None:
         datos = _cargar_info_aprendida()
         datos[termino] = contexto
         if len(datos) > MAX_ENTRADAS_INFO_APRENDIDA:
-            # Tope simple: si se pasa del límite, se descarta una entrada
-            # cualquiera (no hay orden temporal fiable en un dict de JSON
-            # recién cargado) en vez de crecer el archivo sin límite.
             clave_a_quitar = next(iter(datos))
             del datos[clave_a_quitar]
         _guardar_info_aprendida_disco(datos)
 
 
 def _buscar_en_info_aprendida(termino: str) -> str:
-    """Busca el término guardado, primero exacto y luego por similitud
-    (mismo criterio que ya se usa para validar candidatos de Wikipedia:
-    similitud de texto O solapamiento de palabras clave)."""
     with _lock_info_aprendida:
         datos = _cargar_info_aprendida()
 
@@ -699,19 +572,11 @@ def _buscar_en_info_aprendida(termino: str) -> str:
     return ""
 
 
-# ==========================================
-# BÚSQUEDA GENERAL (Wikipedia / DuckDuckGo)
-# ==========================================
 
 def _parece_opinion_personal(texto: str) -> bool:
-    """Descarta snippets de narrativa/opinión personal (blogs de 'mi experiencia
-    viviendo en X') en vez de datos objetivos — pueden ser subjetivos, no
-    verificados, y hasta difamatorios sobre lugares reales."""
     return bool(_PATRONES_OPINION_PERSONAL.search(texto))
 
 def _parece_spam_o_anuncio(texto: str) -> bool:
-    """Descarta resultados tipo anuncio/SEO-spam (hashtags, listas de keywords) en vez
-    de contenido informativo real."""
     if _PATRONES_SPAM.search(texto):
         return True
     if texto.count('#') >= 2:
@@ -719,13 +584,11 @@ def _parece_spam_o_anuncio(texto: str) -> bool:
     return False
 
 def _es_boilerplate_navegacion(texto: str) -> bool:
-    """Detecta menús de navegación de sitios (Wikipedia u otros) en vez de contenido real."""
     texto_l = texto.lower()
     return sum(1 for frase in _FRASES_BASURA_NAVEGACION if frase in texto_l) >= 3
 
 def _limpiar_termino(consulta: str) -> str:
     texto = consulta.lower().strip(" ?¿.!")
-    # Quita uno o más vocativos encadenados al inicio (ej. "mi amor, mi cielo, ")
     texto = re.sub(r'^(?:[a-záéíóúñ ]{1,25},\s*)+', '', texto)
     texto = _PREFIJOS_PREGUNTA.sub(' ', texto)
     texto = re.sub(r'\s+', ' ', texto).strip()
@@ -733,7 +596,6 @@ def _limpiar_termino(consulta: str) -> str:
     return texto.strip()
 
 def _limpiar_texto_extraido(texto: str) -> str:
-    """Limpia el texto de basura como menús, estadísticas repetitivas o referencias."""
     if not texto:
         return ""
     texto = re.sub(r'\s+', ' ', texto)
@@ -743,7 +605,6 @@ def _limpiar_texto_extraido(texto: str) -> str:
     return texto.strip()
 
 def _es_snippet_en_espanol(texto: str) -> bool:
-    """Heurística barata para descartar snippets en inglés o sin señales claras de idioma."""
     texto_l = f" {texto.lower()} "
     marcadores_es = (" el ", " la ", " de ", " que ", " es ", " en ", " los ", " las ", " del ", " con ")
     marcadores_en = (" the ", " is ", " of ", " and ", " in ", " was ", " are ", " with ")
@@ -752,21 +613,8 @@ def _es_snippet_en_espanol(texto: str) -> bool:
     return puntaje_es > 0 and puntaje_es >= puntaje_en
 
 
-# ---------- WIKIPEDIA: ahora prueba varios candidatos, no solo el primero ----------
 
 def _validar_relevancia_wikipedia(termino: str, titulo: str, extracto: str) -> bool:
-    """
-    ANTES se comparaba SOLO el título contra el término buscado con difflib, y
-    si la similitud de caracteres era baja, se descartaba el candidato (aunque
-    el artículo sí hablara del tema, con un título distinto: sinónimos,
-    nombres oficiales, títulos en otro registro, etc.).
-
-    AHORA aceptamos el candidato si CUALQUIERA de estas dos señales es fuerte:
-    - el título se parece razonablemente al término buscado (como antes), o
-    - las palabras clave del término aparecen en el título o el inicio del
-      extracto (evidencia de que el artículo sí trata el tema buscado, aunque
-      el título en sí no sea parecido carácter a carácter).
-    """
     similitud = difflib.SequenceMatcher(None, termino.lower(), titulo.lower()).ratio()
     if similitud >= 0.45:
         return True
@@ -779,25 +627,10 @@ def _validar_relevancia_wikipedia(termino: str, titulo: str, extracto: str) -> b
     coincidencias = sum(1 for p in palabras_termino if p in texto_relevancia)
     proporcion = coincidencias / len(palabras_termino)
 
-    # Con que la mitad de las palabras clave del término aparezcan en el
-    # título + inicio del extracto, lo consideramos relevante.
     return proporcion >= 0.5
 
 
 def _buscar_wikipedia(termino: str, max_candidatos: int = 4) -> str:
-    """
-    Busca en Wikipedia ES y prueba VARIOS candidatos en orden, no solo el
-    primero. Antes, si el resultado #1 que traía MediaWiki no calzaba con el
-    término (ej. "lilligant" -> "Jugabilidad de Pokémon"), se descartaba TODO
-    sin intentar con el #2 o #3, que podían ser mejores.
-
-    Ojo: esto no garantiza encontrar algo cuando genuinamente no existe un
-    buen artículo en Wikipedia ES para el término (ese sigue siendo el caso
-    real de "lilligant": la fuente correcta era un wiki especializado de
-    Pokémon, no Wikipedia). Lo que sí evita es descartar de forma prematura
-    los casos donde el candidato correcto SÍ estaba, solo que en la posición
-    2 o 3 de los resultados.
-    """
     try:
         resp_busqueda = requests.get(
             "https://es.wikipedia.org/w/api.php",
@@ -853,27 +686,11 @@ def _buscar_wikipedia(termino: str, max_candidatos: int = 4) -> str:
         return ""
 
 
-# ---------- DUCKDUCKGO: ahora puntúa candidatos y elige el mejor, no el primero ----------
 
 def _puntuar_candidato_ddg(cuerpo: str, href: str, termino: str) -> float:
-    """
-    ANTES: se devolvía el PRIMER resultado que pasara los filtros de calidad,
-    en el orden en que ddgs (scraping, sin API oficial) los entregara esa vez.
-    Ese orden NO es estable entre una búsqueda y otra para el mismo término,
-    así que la respuesta cambiaba sin ningún criterio real de cuál era mejor
-    (ej. a veces la definición general de Lilligant, otras veces un dato
-    lateral sobre el aroma de su aceite esencial — dependía de la suerte del
-    scraping, no de cuál fuente era más completa).
-
-    AHORA: se recolectan TODOS los candidatos que pasan los filtros duros y se
-    puntúan con esta heurística para elegir siempre el mismo tipo de
-    candidato, sin importar el orden en que haya llegado desde DDG.
-    """
     puntaje = 0.0
     longitud = len(cuerpo)
 
-    # Preferimos snippets de longitud moderada: ni tan cortos que estén a
-    # medias, ni tan largos que probablemente sean listados/ruido.
     if 120 <= longitud <= 500:
         puntaje += 3.0
     elif 60 <= longitud < 120 or 500 < longitud <= 800:
@@ -881,18 +698,12 @@ def _puntuar_candidato_ddg(cuerpo: str, href: str, termino: str) -> float:
     else:
         puntaje += 0.3
 
-    # Solapamiento de palabras clave del término buscado dentro del cuerpo:
-    # la señal más directa de que el snippet SÍ habla de lo que se preguntó.
     palabras_termino = {p for p in re.findall(r'\w+', termino.lower()) if len(p) > 2}
     if palabras_termino:
         palabras_cuerpo = set(re.findall(r'\w+', cuerpo.lower()))
         solapamiento = len(palabras_termino & palabras_cuerpo) / len(palabras_termino)
         puntaje += solapamiento * 4.0
 
-    # Bonus por dominios que solemos considerar más enciclopédicos/confiables,
-    # incluyendo wikis de nicho (útiles para videojuegos, anime, etc.) que en
-    # el flujo normal en español rara vez aparecen, pero si aparecen suelen
-    # ser mejores que un blog genérico.
     dominio = href.lower()
     if "wikipedia.org" in dominio:
         puntaje += 2.5
@@ -901,8 +712,6 @@ def _puntuar_candidato_ddg(cuerpo: str, href: str, termino: str) -> float:
     elif dominio.endswith((".gob.mx", ".edu", ".gov")):
         puntaje += 2.0
 
-    # Penaliza levemente si el cuerpo arranca a media frase (snippet cortado
-    # sin sentido, probablemente el motor de búsqueda lo recortó mal).
     if cuerpo and not (cuerpo[0].isupper() or cuerpo[0].isdigit()):
         puntaje -= 0.5
 
@@ -974,11 +783,6 @@ def _buscar_duckduckgo(termino: str, max_resultados: int = 5, sufijo_busqueda: s
 
 
 def _buscar_online(termino: str):
-    """Ejecuta la cascada de búsqueda en vivo (Wikipedia -> DDG -> DDG con
-    sesgo a español -> DDG en inglés como último recurso). Devuelve una
-    tupla (texto_crudo, fue_fuente_no_espanola). A propósito NO trunca ni
-    agrega el prefijo '[EN] ' -- eso lo hace quien llama, después de saber
-    si este resultado gana o pierde la comparación contra lo guardado."""
     contexto = _buscar_wikipedia(termino)
     if contexto:
         return contexto, False
@@ -1008,13 +812,6 @@ def _preparar_contexto(contexto: str, fuente_no_espanola: bool) -> str:
     return contexto
 
 def _puntuar_calidad_receta(estructura: dict, termino: str) -> float:
-    """Heurística de calidad para decidir si una receta estructurada nueva
-    (recién extraída de internet) es mejor que una ya guardada en disco
-    para el mismo término -- mismo espíritu que _puntuar_calidad_texto,
-    pero adaptada a ingredientes/pasos en vez de texto plano. No mide qué
-    tan actualizada está (eso no se puede saber de un texto), solo qué tan
-    completa y bien formada se ve: más ingredientes/pasos, pasos con
-    detalle real (no solo 'Y listo!'), y relevancia frente al término."""
     ingredientes = estructura.get("ingredientes") or []
     pasos = estructura.get("pasos") or []
     if not ingredientes or not pasos:
@@ -1025,8 +822,6 @@ def _puntuar_calidad_receta(estructura: dict, termino: str) -> float:
     puntaje += min(len(pasos), 12) * 0.8
 
     promedio_paso = sum(len(p) for p in pasos) / len(pasos)
-    # Pasos muy cortos ("Y listo!", "Sirve.") delatan una receta pobre o
-    # mal recortada; pasos con explicación real suman más.
     if promedio_paso >= 80:
         puntaje += 3.0
     elif promedio_paso >= 40:
@@ -1044,26 +839,6 @@ def _puntuar_calidad_receta(estructura: dict, termino: str) -> float:
     return puntaje
 
 def _puntuar_calidad_texto(texto: str, termino: str) -> float:
-    """Decide cuál de dos textos factuales (el guardado en disco vs. el
-    recién encontrado en internet) es 'mejor'. Reusa el mismo criterio que
-    ya usas para puntuar candidatos de DDG (longitud razonable +
-    solapamiento de palabras con el término), más señales pensadas
-    específicamente para esta comparación:
-      - más oraciones completas = texto más desarrollado, no un fragmento
-        cortado a medias. IMPORTANTE: se cuenta por RACHAS de puntuación
-        ([.!?]+), no por carácter -- "etc..." cuenta como 1 fin de oración,
-        no como 3. Contarlo por carácter fue el bug real que hizo perder a
-        Lilligant: un snippet de DDG cortado a la mitad y terminado en
-        elipsis ("...formas, datos, etc...") sumaba +1.5 solo por los 3
-        puntos, más que el texto bueno con sus 2 oraciones normales (+1.0).
-      - penalización si el texto TERMINA en "..." o "…": es la señal más
-        confiable de que es una meta-description/teaser de un agregador
-        ("Toda la información sobre X en todos los juegos de...") y no
-        contenido real -- debe restar, no sumar.
-      - penalización fuerte si el texto quedó marcado '[EN] ' (fuente en
-        inglés sin traducir): ante empate, siempre gana el español.
-    NO mide qué tan actualizado está el dato -- eso ninguna heurística de
-    texto puede saberlo, solo qué tan bien formado y relevante se ve."""
     if not texto:
         return -999.0
 
@@ -1098,21 +873,6 @@ def _puntuar_calidad_texto(texto: str, termino: str) -> float:
 
 
 def obtener_contexto_factual(consulta: str) -> str:
-    """
-    Punto de entrada único para el resto de la app.
-    Devuelve texto REAL extraído de internet (o del respaldo local en disco),
-    o calculado, o "" si no se encontró nada.
-
-    ORDEN: con internet, SIEMPRE se hace la búsqueda en vivo y se compara
-    contra lo guardado en data/info_aprendida.json (si había algo); gana el
-    que tenga mejor puntaje de calidad. Sin internet, se usa lo guardado
-    tal cual, sin comparar.
-
-    Si el dato terminó saliendo de una fuente en inglés (último recurso, ver
-    más abajo), el texto devuelto viene con el prefijo interno "[EN] " al
-    principio. ia_agent.py debe detectar ese prefijo, quitarlo antes de
-    mostrarlo, y pedirle al modelo que traduzca en vez de repetirlo tal cual.
-    """
     conversion = intentar_conversion(consulta)
     if conversion:
         return conversion
@@ -1142,10 +902,6 @@ def obtener_contexto_factual(consulta: str) -> str:
     contexto_online = _preparar_contexto(contexto_online_crudo, fuente_no_espanola)
 
     if not termino_valido:
-        # El resultado online puede usarse para ESTA respuesta, pero no se
-        # persiste: guardarlo dejaría una entrada indexada por un texto
-        # roto que luego haría match por similitud con preguntas futuras
-        # que no tienen nada que ver.
         return contexto_online
 
     if not contexto_local:
@@ -1166,16 +922,6 @@ def obtener_contexto_factual(consulta: str) -> str:
           f"(guardado={score_local:.2f} >= online={score_online:.2f}).")
     return contexto_local
 
-# ======================================================================
-# INVESTIGACIÓN PROFUNDA PARA EL BOTÓN 🧠 DE CHAT_TAB
-# ======================================================================
-# Pensado para equipos de bajos recursos:
-# - Máximo 4 fuentes finales.
-# - Máximo ~950 caracteres por fuente.
-# - Descarta páginas enormes.
-# - Usa timeouts cortos.
-# - Imprime logs para depuración.
-# ======================================================================
 
 _MAX_FUENTES_INVESTIGACION = 4
 _MAX_CHARS_FRAGMENTO_INVESTIGACION = 950
@@ -1199,10 +945,6 @@ _STOPWORDS_INVESTIGACION = {
 
 
 def _limpiar_consulta_investigacion(consulta: str) -> str:
-    """
-    Normaliza la consulta para investigación.
-    Quita verbos de petición y ruido, pero conserva el tema central.
-    """
     texto = (consulta or "").lower().strip(" ?¿.!")
     texto = re.sub(
         r'\b(?:'
@@ -1221,9 +963,6 @@ def _limpiar_consulta_investigacion(consulta: str) -> str:
 
 
 def _palabras_clave_investigacion(consulta: str) -> set:
-    """
-    Extrae palabras clave reales de la consulta, ignorando stopwords.
-    """
     palabras = re.findall(r'[a-záéíóúñ0-9]+', (consulta or '').lower())
     return {
         p for p in palabras
@@ -1232,9 +971,6 @@ def _palabras_clave_investigacion(consulta: str) -> set:
 
 
 def _normalizar_texto_investigacion(texto: str) -> str:
-    """
-    Limpia saltos múltiples, espacios dobles y normaliza el texto.
-    """
     if not texto:
         return ""
     texto = re.sub(r'\s+', ' ', texto)
@@ -1247,10 +983,6 @@ def _extraer_fragmento_relevante(
         consulta: str,
         max_chars: int = _MAX_CHARS_FRAGMENTO_INVESTIGACION
 ) -> str:
-    """
-    Extrae la ventana de texto más relevante alrededor de las palabras clave.
-    Esto evita meter basura al prompt de Qwen.
-    """
     texto = _normalizar_texto_investigacion(texto)
     if not texto:
         return ""
@@ -1267,7 +999,6 @@ def _extraer_fragmento_relevante(
     texto_lower = texto.lower()
     mejor_idx = -1
 
-    # Prioriza términos largos; si no aparece ninguno, usa el inicio.
     for palabra in palabras:
         idx = texto_lower.find(palabra)
         if idx != -1:
@@ -1292,13 +1023,6 @@ def _extraer_texto_pagina_con_titulo(
         url: str,
         timeout: float = _TIMEOUT_INVESTIGACION
 ):
-    """
-    Descarga una página y devuelve:
-    - título
-    - texto visible
-
-    Optimizado para no procesar páginas gigantes.
-    """
     try:
         headers = {
             "User-Agent": "Mozilla/5.0 (ZeraiME investigador local)"
@@ -1341,9 +1065,6 @@ def _extraer_texto_pagina_con_titulo(
 
 
 def _dominio_de_url(url: str) -> str:
-    """
-    Extrae el dominio de una URL para mostrarlo en UI y scoring.
-    """
     try:
         sin_protocolo = url.split("//", 1)[1]
         return sin_protocolo.split("/", 1)[0].lower()
@@ -1357,9 +1078,6 @@ def _score_fuente_investigacion(
         url: str,
         consulta: str
 ) -> float:
-    """
-    Puntúa una fuente para investigación.
-    """
     puntaje = 0.0
     largo = len(fragmento)
 
@@ -1399,9 +1117,6 @@ def _contenido_similar_investigacion(
         texto_b: str,
         umbral: float = 0.74
 ) -> bool:
-    """
-    Compara similitud entre dos fragmentos para evitar fuentes duplicadas.
-    """
     if not texto_a or not texto_b:
         return False
 
@@ -1416,9 +1131,6 @@ def _buscar_wikipedia_investigacion(
         consulta: str,
         max_resultados: int = 2
 ) -> list:
-    """
-    Busca fuentes en Wikipedia para investigación profunda.
-    """
     termino = _limpiar_consulta_investigacion(consulta)
     fuentes = []
 
@@ -1541,9 +1253,6 @@ def _agregar_fuente_investigacion(
         candidato: dict,
         max_fuentes: int
 ) -> bool:
-    """
-    Agrega una fuente si no está duplicada y si hay espacio.
-    """
     if len(fuentes) >= max_fuentes:
         return False
 
@@ -1573,18 +1282,6 @@ def obtener_investigacion_profunda(
         consulta: str,
         max_fuentes: int = _MAX_FUENTES_INVESTIGACION
 ) -> dict:
-    """
-    Función principal de investigación profunda.
-
-    Devuelve:
-    {
-        "ok": True/False,
-        "consulta": ...,
-        "termino": ...,
-        "fuentes": [...],
-        "contexto": ...,
-    }
-    """
     consulta = (consulta or "").strip()
 
     print(f"[INVESTIGACION] ===== Iniciando investigación: '{consulta}' =====")
@@ -1607,9 +1304,6 @@ def obtener_investigacion_profunda(
     termino = _limpiar_consulta_investigacion(consulta)
     print(f"[INVESTIGACION] Término normalizado: '{termino}'")
 
-    # ------------------------------------------------------------------
-    # 1) Wikipedia: fuente estable, rápida y confiable
-    # ------------------------------------------------------------------
     for fuente_wiki in _buscar_wikipedia_investigacion(termino, max_resultados=2):
         _agregar_fuente_investigacion(
             fuentes,
@@ -1618,9 +1312,6 @@ def obtener_investigacion_profunda(
             max_fuentes
         )
 
-    # ------------------------------------------------------------------
-    # 2) DuckDuckGo + descarga real de páginas
-    # ------------------------------------------------------------------
     variantes = [
         "información",
         "wiki",
@@ -1718,9 +1409,6 @@ def obtener_investigacion_profunda(
                 max_fuentes
             )
 
-    # ------------------------------------------------------------------
-    # 3) Último recurso: inglés si todavía hay muy pocas fuentes
-    # ------------------------------------------------------------------
     if len(fuentes) < 2:
         print(
             "[INVESTIGACION] Muy pocas fuentes en español, "
@@ -1787,9 +1475,6 @@ def obtener_investigacion_profunda(
                     max_fuentes
                 )
 
-    # ------------------------------------------------------------------
-    # Orden final por score
-    # ------------------------------------------------------------------
     fuentes.sort(key=lambda f: f.get("score", 0), reverse=True)
     fuentes = fuentes[:max_fuentes]
 
@@ -1800,9 +1485,6 @@ def obtener_investigacion_profunda(
             "error": "No encontré fuentes confiables para esa investigación."
         }
 
-    # ------------------------------------------------------------------
-    # Construir contexto compacto para Qwen
-    # ------------------------------------------------------------------
     lineas_contexto = []
 
     for i, fuente in enumerate(fuentes, start=1):

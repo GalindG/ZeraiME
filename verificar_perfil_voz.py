@@ -1,9 +1,3 @@
-"""
-Script de un solo uso: verifica que el perfil de voz se haya guardado
-correctamente y muestra un resumen básico. Córrelo desde la raíz del
-proyecto (donde están controller/ y model/).
-"""
-
 import os
 import numpy as np
 
