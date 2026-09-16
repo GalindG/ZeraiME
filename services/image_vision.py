@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import time
 import requests
 from PIL import Image
 
@@ -107,16 +108,44 @@ def _asegurar_modelo_vision_descargado(callback_progreso=None) -> None:
     _descargar_modelo_vision(callback_progreso=callback_progreso)
     print(f"[SISTEMA] Modelo de vision '{MODELO_VISION}' listo.")
 
+OLLAMA_PS_URL = "http://localhost:11434/api/ps"
+TIMEOUT_ESPERA_VRAM_SEGUNDOS = 15.0
+INTERVALO_POLL_VRAM_SEGUNDOS = 0.5
+
+
+def _modelos_cargados_ajenos_a_vision() -> list:
+    respuesta_ps = requests.get(OLLAMA_PS_URL, timeout=5)
+    respuesta_ps.raise_for_status()
+    cargados = respuesta_ps.json().get("models", [])
+    nombre_base_vision = MODELO_VISION.split(":")[0]
+    return [
+        m.get("name", "") for m in cargados
+        if m.get("name", "") and m.get("name", "").split(":")[0] != nombre_base_vision
+    ]
+
+
 def _liberar_modelos_texto():
     try:
         respuesta = requests.get(OLLAMA_TAGS_URL, timeout=5)
         respuesta.raise_for_status()
-        respuesta_ps = requests.get("http://localhost:11434/api/ps", timeout=5)
-        cargados = respuesta_ps.json().get("models", [])
-        for m in cargados:
-            nombre = m.get("name", "")
-            if nombre and nombre.split(":")[0] != MODELO_VISION.split(":")[0]:
-                requests.post(OLLAMA_URL, json={"model": nombre, "keep_alive": 0}, timeout=5)
+
+        ajenos = _modelos_cargados_ajenos_a_vision()
+        if not ajenos:
+            return
+
+        for nombre in ajenos:
+            requests.post(OLLAMA_URL, json={"model": nombre, "keep_alive": 0}, timeout=5)
+
+        inicio = time.monotonic()
+        while time.monotonic() - inicio < TIMEOUT_ESPERA_VRAM_SEGUNDOS:
+            time.sleep(INTERVALO_POLL_VRAM_SEGUNDOS)
+            try:
+                if not _modelos_cargados_ajenos_a_vision():
+                    return
+            except Exception:
+                return
+        print(f"[VISION] Aviso: tras {TIMEOUT_ESPERA_VRAM_SEGUNDOS}s los modelos de texto "
+              f"seguian sin liberarse por completo; se intentara cargar vision de todos modos.")
     except Exception:
         pass
 
@@ -137,7 +166,17 @@ def analizar_imagen(ruta_imagen: str) -> str:
     }
 
     respuesta = requests.post(OLLAMA_URL, json=payload, timeout=TIMEOUT_SEGUNDOS)
-    respuesta.raise_for_status()
+    try:
+        respuesta.raise_for_status()
+    except requests.exceptions.HTTPError as e:
+        detalle_servidor = ""
+        try:
+            detalle_servidor = respuesta.text[:800]
+        except Exception:
+            pass
+        raise RuntimeError(
+            f"{e} | Respuesta cruda de Ollama: {detalle_servidor}"
+        ) from e
     datos = respuesta.json()
 
     texto = (datos.get("response") or "").strip()
