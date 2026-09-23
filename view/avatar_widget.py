@@ -71,6 +71,7 @@ class VentanaAvatar:
         self._boca_abierta_actual = False
         self._after_boca = None
         self._visible = True
+        self._escuchando = False
 
         self._cache_cuerpo = {}
         self._cache_fondo_ojos = {}
@@ -330,6 +331,12 @@ class VentanaAvatar:
             self.ventana.deiconify()
         else:
             self.ventana.withdraw()
+
+    def set_escuchando(self, activo: bool):
+        self._escuchando = bool(activo)
+
+    def pulso_despertar(self):
+        pass
 
     def es_visible(self) -> bool:
         return self._visible

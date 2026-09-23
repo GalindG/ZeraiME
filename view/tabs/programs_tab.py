@@ -42,7 +42,7 @@ class ProgramsTab(ctk.CTkFrame):
             self, text="➕ Agregar Programa", command=self._agregar_programa
         ).pack(pady=(0, 15))
 
-        ctk.CTkFrame(self, height=2, fg_color="gray30").pack(fill="x", padx=10, pady=(0, 10))
+        ctk.CTkFrame(self, height=1, fg_color="#3A2C4E").pack(fill="x", padx=10, pady=(0, 10))
 
     def _examinar_archivo(self):
         ruta = filedialog.askopenfilename(
@@ -94,31 +94,41 @@ class ProgramsTab(ctk.CTkFrame):
         if not programas:
             ctk.CTkLabel(
                 self.frame_lista, text="Aún no has agregado ningún programa.",
-                text_color="gray60"
+                text_color="#A79BB8"
             ).grid(row=0, column=0, pady=10)
             return
 
         for i, (nombre, ruta) in enumerate(sorted(programas.items())):
-            fila = ctk.CTkFrame(self.frame_lista, corner_radius=8)
+            fila = ctk.CTkFrame(
+                self.frame_lista, corner_radius=10,
+                border_width=1, border_color="#3A2C4E",
+            )
             fila.grid(row=i, column=0, sticky="ew", pady=4, padx=2)
-            fila.grid_columnconfigure(0, weight=1)
+            fila.grid_columnconfigure(1, weight=1)
+
+            inicial = nombre[:1].upper() if nombre else "•"
+            ctk.CTkLabel(
+                fila, text=inicial, width=30, height=30, corner_radius=15,
+                fg_color="#C2438D", text_color="white",
+                font=ctk.CTkFont(size=13, weight="bold"),
+            ).grid(row=0, column=0, padx=(10, 0), pady=8)
 
             texto = ctk.CTkFrame(fila, fg_color="transparent")
-            texto.grid(row=0, column=0, sticky="ew", padx=10, pady=8)
+            texto.grid(row=0, column=1, sticky="ew", padx=10, pady=8)
 
             ctk.CTkLabel(
                 texto, text=nombre, font=ctk.CTkFont(weight="bold"), anchor="w"
             ).pack(fill="x")
             ctk.CTkLabel(
-                texto, text=ruta, font=ctk.CTkFont(size=11), text_color="gray60",
-                anchor="w", justify="left", wraplength=380
+                texto, text=ruta, font=ctk.CTkFont(size=11), text_color="#A79BB8",
+                anchor="w", justify="left", wraplength=340
             ).pack(fill="x")
 
             ctk.CTkButton(
                 fila, text="Eliminar", width=80, fg_color="#B94A48",
                 hover_color="#933b3a",
                 command=lambda nombre=nombre: self._eliminar_programa(nombre)
-            ).grid(row=0, column=1, padx=10)
+            ).grid(row=0, column=2, padx=10)
 
     def _eliminar_programa(self, nombre: str):
         eliminar_programa(self.config, nombre)

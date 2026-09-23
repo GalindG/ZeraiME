@@ -65,6 +65,31 @@ class ConfigManagerTests(TestCase):
         self.mod.establecer_perfil_activo("Dos")
         self.assertEqual(self.mod.obtener_perfil_activo(), "Dos")
 
+    def test_crear_perfil_heredando_conserva_datos_del_usuario(self):
+        origen = self.mod.cargar_configuracion()
+        origen.update({
+            "nombre_usuario": "GalindG",
+            "sexo_usuario": "Masculino",
+            "voz_velocidad": 1.25,
+            "microfono_nombre": "Micro Real",
+            "nombre_ia": "Zerai",
+            "personalidad": "personalidad del perfil viejo",
+        })
+        self.mod.guardar_configuracion(origen, "Origen")
+
+        nuevo = self.mod.crear_perfil_heredando("Nuevo", origen)
+
+        self.assertEqual(nuevo["nombre_usuario"], "GalindG")
+        self.assertEqual(nuevo["sexo_usuario"], "Masculino")
+        self.assertEqual(nuevo["voz_velocidad"], 1.25)
+        self.assertEqual(nuevo["microfono_nombre"], "Micro Real")
+        self.assertEqual(nuevo["nombre_ia"], self.mod.DEFAULT_CONFIG["nombre_ia"])
+        self.assertEqual(
+            nuevo["personalidad"], self.mod.DEFAULT_CONFIG["personalidad"])
+
+        desde_disco = self.mod.cargar_configuracion("Nuevo")
+        self.assertEqual(desde_disco["nombre_usuario"], "GalindG")
+
     def test_agregar_y_eliminar_programa(self):
         config = {"_perfil": "test", "programas": {}}
 
@@ -190,6 +215,27 @@ class TaskManagerTests(TestCase):
         self.assertEqual(len(tareas), 1)
         self.assertIsInstance(tareas[0]["id"], int)
         self.assertFalse(tareas[0]["notificada"])
+
+    def test_convertir_primera_a_segunda_persona(self):
+        casos = {
+            "Tengo que hacer la tarea de física": "Tienes que hacer la tarea de física",
+            "que tengo que irme a dormir": "que tienes que irte a dormir",
+            "debo entregar mi reporte": "debes entregar tu reporte",
+            "necesito comprar mis cosas": "necesitas comprar tus cosas",
+            "mañana yo estudio": "mañana tú estudias",
+            "estaba por salir conmigo": "estabas por salir contigo",
+            "puedo repasar ndome algo": "puedes repasar ndome algo",
+            "voy a estar bañándome": "vas a estar bañándote",
+        }
+        for origen, esperado in casos.items():
+            with self.subTest(origen=origen):
+                self.assertEqual(
+                    self.mod.convertir_primera_a_segunda_persona(origen), esperado)
+
+    def test_agregar_tarea_guarda_en_segunda_persona(self):
+        self.mod.agregar_tarea("Tengo que irme a dormir", time.time() + 3600)
+        tareas = self.mod.cargar_tareas()
+        self.assertEqual(tareas[0]["descripcion"], "Tienes que irte a dormir")
 
     def test_obtener_tareas_vencidas_ignora_las_ya_notificadas(self):
         ahora = time.time()

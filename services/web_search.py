@@ -538,7 +538,31 @@ def _guardar_dato_aprendido(termino: str, contexto: str) -> None:
         _guardar_info_aprendida_disco(datos)
 
 
+_PALABRAS_SIN_TEMA_WEB = frozenset((
+    "a al algo como con cual cuando cuanto de del desde donde el la las lo los "
+    "es esa ese eso esta este esto fue ha hay le les mas me mi mis mucho muy "
+    "nada ni no o os para pero por porque que quien se segun si sin sobre son su "
+    "sus te tiene tienen tu tus un una uno unos y ya the of and or to in is are "
+    "an online dime dame diga digame cuentame cuentanos explicame explica decime"
+).split())
+
+_MAPA_ACENTOS_WEB = str.maketrans("áéíóúüñ", "aeiouun")
+
+
+def _tema_web(texto: str) -> list:
+    base = (texto or "").lower().translate(_MAPA_ACENTOS_WEB)
+    return [p for p in re.findall(r"\w+", base)
+            if len(p) > 2 and p not in _PALABRAS_SIN_TEMA_WEB]
+
+
 def _buscar_en_info_aprendida(termino: str) -> str:
+    # Frases sin tema concreto ("pero dime qué es", "y ahora qué") no deben
+    # devolver ningún dato guardado: provocaba respuestas de temas ajenos.
+    palabras_termino = set(_tema_web(termino))
+    if not palabras_termino:
+        print(f"[INFO APRENDIDA] '{termino}' no tiene tema concreto; se ignora el caché.")
+        return ""
+
     with _lock_info_aprendida:
         datos = _cargar_info_aprendida()
 
@@ -549,21 +573,19 @@ def _buscar_en_info_aprendida(termino: str) -> str:
         print(f"[INFO APRENDIDA] Coincidencia exacta para '{termino}'.")
         return datos[termino]
 
-    palabras_termino = {p for p in re.findall(r'\w+', termino.lower()) if len(p) > 2}
     mejor_clave, mejor_puntaje = None, 0.0
 
     for clave in datos:
+        palabras_clave = set(_tema_web(clave))
+        if not palabras_clave:
+            continue
         similitud = difflib.SequenceMatcher(None, termino.lower(), clave.lower()).ratio()
-        solapamiento = 0.0
-        if palabras_termino:
-            palabras_clave = {p for p in re.findall(r'\w+', clave.lower()) if len(p) > 2}
-            if palabras_clave:
-                solapamiento = len(palabras_termino & palabras_clave) / len(palabras_termino)
+        solapamiento = len(palabras_termino & palabras_clave) / len(palabras_termino)
         puntaje = max(similitud, solapamiento)
         if puntaje > mejor_puntaje:
             mejor_puntaje, mejor_clave = puntaje, clave
 
-    if mejor_clave and mejor_puntaje >= 0.5:
+    if mejor_clave and mejor_puntaje >= 0.7:
         print(f"[INFO APRENDIDA] Coincidencia por similitud: '{termino}' -> '{mejor_clave}' "
               f"(score={mejor_puntaje:.2f})")
         return datos[mejor_clave]

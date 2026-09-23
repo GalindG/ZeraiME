@@ -6,12 +6,12 @@ from utils.paths_utils import marcar_aviso_docker_visto
 
 URL_DESCARGA_DOCKER = "https://www.docker.com/products/docker-desktop/"
 
-COLOR_FONDO = "#121417"
-COLOR_BORDE = "#2A303C"
-COLOR_ACENTO = "#2D6A66"
-COLOR_ACENTO_HOVER = "#255955"
-COLOR_TEXTO = "#D7DCE2"
-COLOR_TEXTO_TENUE = "#8A93A1"
+COLOR_FONDO = "#14101B"
+COLOR_BORDE = "#3A2C4E"
+COLOR_ACENTO = "#C2438D"
+COLOR_ACENTO_HOVER = "#9E3577"
+COLOR_TEXTO = "#EFE8F6"
+COLOR_TEXTO_TENUE = "#A79BB8"
 COLOR_ADVERTENCIA = "#C99A3B"
 
 
@@ -116,8 +116,8 @@ class DialogoDockerFaltante(ctk.CTkToplevel):
 
         ctk.CTkButton(
             contenedor, text="Entendido, continuar sin Modo Código",
-            fg_color="transparent", border_width=1, border_color="gray40",
-            text_color="gray70", hover_color="#242424",
+            fg_color="transparent", border_width=1, border_color="#3A2C4E",
+            text_color="#CFC2DA", hover_color="#3A2C4E",
             command=self._cerrar
         ).pack(fill="x")
 

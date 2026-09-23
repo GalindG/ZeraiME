@@ -18,10 +18,34 @@ PERFIL_VOZ_RUTA = os.path.join(CARPETA_DATOS_USUARIO, "perfil_voz_usuario.npy")
 SAMPLE_RATE = 16000
 UMBRAL_SIMILITUD = 0.80  
 
+CLAVES_COMANDO = (
+    "hora", "horas", "clima", "fecha", "temperatura", "tiempo", "cronometro",
+    "timer", "recordatorio", "limpia", "borra", "olvida", "abre", "cierra",
+    "sube", "baja", "volumen", "brillo", "bateria",
+)
+
+_MAPA_SIN_H = {}
+for _clave in CLAVES_COMANDO:
+    if _clave.startswith("h"):
+        _MAPA_SIN_H[_clave[1:]] = _clave
+
+MARCADOR_DICTADO_DUDOSO = "*(dictado dudoso)*"
+
+
+def separar_marcador_dictado(texto: str):
+    """Quita el marcador de dictado dudoso y devuelve (texto_limpio, dudoso)."""
+    if not texto:
+        return "", False
+    if MARCADOR_DICTADO_DUDOSO not in texto:
+        return texto, False
+    return texto.replace(MARCADOR_DICTADO_DUDOSO, "").strip(), True
+
 PREROLL_SEGUNDOS = 1.0
 
 _stream = None
 _stream_lock = threading.Lock()
+_stream_device = None
+_stream_nombre = "Predeterminado del sistema"
 
 _grabacion_frames: list = []
 _grabacion_activa = False
@@ -30,6 +54,23 @@ _grabacion_lock = threading.Lock()
 _preroll_buffer = collections.deque()
 _preroll_muestras_objetivo = int(PREROLL_SEGUNDOS * SAMPLE_RATE)
 _preroll_muestras_actuales = 0
+
+_sinks_audio: list = []
+_sinks_lock = threading.Lock()
+
+_transcribe_lock = threading.Lock()
+
+
+def registrar_sink_audio(funcion) -> None:
+    with _sinks_lock:
+        if funcion not in _sinks_audio:
+            _sinks_audio.append(funcion)
+
+
+def quitar_sink_audio(funcion) -> None:
+    with _sinks_lock:
+        if funcion in _sinks_audio:
+            _sinks_audio.remove(funcion)
 
 
 def _callback_audio(indata, _frames, _time_info, _status):
@@ -46,21 +87,212 @@ def _callback_audio(indata, _frames, _time_info, _status):
         descartado = _preroll_buffer.popleft()
         _preroll_muestras_actuales -= len(descartado)
 
+    with _sinks_lock:
+        sinks = list(_sinks_audio)
+    for sink in sinks:
+        try:
+            sink(chunk)
+        except Exception:
+            pass
+
 
 def precalentar_microfono() -> None:
-    global _stream
+    global _stream, _stream_device, _stream_nombre
     with _stream_lock:
         if _stream is not None:
             return
+        objetivo = resolver_dispositivo()
+        nombre_objetivo = _nombre_dispositivo(objetivo)
         try:
             import sounddevice as sd
-            _stream = sd.InputStream(
-                samplerate=SAMPLE_RATE, channels=1, dtype="float32", callback=_callback_audio
-            )
+            _stream = _abrir_stream(sd, objetivo)
             _stream.start()
-            print("[VOZ] Micrófono precalentado y listo.")
+            _stream_device = objetivo
+            _stream_nombre = nombre_objetivo
+            print(f"[VOZ] Micrófono listo: {nombre_objetivo}.")
         except Exception as e:
-            print(f"[VOZ] No se pudo precalentar el micrófono: {e}")
+            print(f"[VOZ] No se pudo abrir '{nombre_objetivo}': {e}")
+            if objetivo is not None:
+                try:
+                    import sounddevice as sd
+                    _stream = _abrir_stream(sd, None)
+                    _stream.start()
+                    _stream_device = None
+                    _stream_nombre = "Predeterminado del sistema"
+                    print("[VOZ] Se usó el micrófono predeterminado del sistema.")
+                except Exception as e2:
+                    print(f"[VOZ] No se pudo precalentar el micrófono: {e2}")
+
+
+def _abrir_stream(sd, device):
+    kwargs = dict(
+        samplerate=SAMPLE_RATE, channels=1, dtype="float32", callback=_callback_audio
+    )
+    if device is not None:
+        kwargs["device"] = device
+    return sd.InputStream(**kwargs)
+
+
+def _nombre_dispositivo(indice) -> str:
+    if indice is None:
+        return "Predeterminado del sistema"
+    for d in listar_microfonos():
+        if d["indice"] == indice:
+            return d["nombre"]
+    return f"Dispositivo {indice}"
+
+
+def dispositivo_en_uso() -> dict:
+    return {"indice": _stream_device, "nombre": _stream_nombre}
+
+
+def nombre_entrada_predeterminada() -> str:
+    try:
+        import sounddevice as sd
+        try:
+            idx = sd.default.device[0]
+        except Exception:
+            idx = None
+        if idx is not None:
+            info = sd.query_devices(idx)
+        else:
+            info = sd.query_devices(kind="input")
+        return str(info.get("name", ""))
+    except Exception:
+        return ""
+
+
+def reiniciar_microfono() -> dict:
+    global _stream, _preroll_muestras_actuales
+    with _stream_lock:
+        viejo = _stream
+        _stream = None
+    if viejo is not None:
+        try:
+            viejo.stop()
+        except Exception:
+            pass
+        try:
+            viejo.close()
+        except Exception:
+            pass
+    with _grabacion_lock:
+        _grabacion_frames.clear()
+    _preroll_buffer.clear()
+    _preroll_muestras_actuales = 0
+    precalentar_microfono()
+    return dispositivo_en_uso()
+
+
+_ORDEN_API_PREFERIDA = ("wasapi", "directsound", "wdm-ks", "mme")
+
+
+def _rango_api(nombre_api: str) -> int:
+    bajo = (nombre_api or "").lower()
+    for i, clave in enumerate(_ORDEN_API_PREFERIDA):
+        if clave in bajo:
+            return i
+    return len(_ORDEN_API_PREFERIDA)
+
+
+def _es_truncado_mme(nombre: str, api: str) -> bool:
+    return "mme" in (api or "").lower() and len(nombre) >= 31
+
+
+def _filtrar_y_dedup(dispositivos) -> list:
+    resultado = []
+    for i, d in enumerate(dispositivos or []):
+        try:
+            nombre = re.sub(r"\s+", " ", str(d.get("name", ""))).strip()
+            canales = int(d.get("max_input_channels", 0) or 0)
+            api = str(d.get("api", "") or "")
+        except Exception:
+            continue
+        if canales <= 0 or not nombre:
+            continue
+        bajo = nombre.lower()
+        if "sound mapper" in bajo or "primary sound capture" in bajo:
+            continue
+        norma = re.sub(r"\s+", " ", bajo)
+        entrada = {"indice": i, "nombre": nombre, "canales": canales,
+                   "_norma": norma, "_api": api, "_rango": _rango_api(api)}
+
+        gemelo = None
+        for existente in resultado:
+            o_norma = existente["_norma"]
+            if norma == o_norma:
+                gemelo = existente
+                break
+            if _es_truncado_mme(nombre, api) and o_norma.startswith(norma):
+                gemelo = existente
+                break
+            if _es_truncado_mme(existente["nombre"], existente["_api"]) \
+                    and norma.startswith(o_norma):
+                gemelo = existente
+                break
+
+        if gemelo is None:
+            resultado.append(entrada)
+        elif len(nombre) > len(gemelo["nombre"]) or entrada["_rango"] < gemelo["_rango"]:
+            gemelo.update(entrada)
+
+    for r in resultado:
+        r.pop("_norma", None)
+        r.pop("_api", None)
+        r.pop("_rango", None)
+    return resultado
+
+
+def listar_microfonos() -> list:
+    try:
+        import sounddevice as sd
+        dispositivos = list(sd.query_devices())
+        try:
+            nombres_api = [h.get("name", "") for h in sd.query_hostapis()]
+        except Exception:
+            nombres_api = []
+        for d in dispositivos:
+            try:
+                d["api"] = nombres_api[d["hostapi"]]
+            except Exception:
+                d["api"] = ""
+    except Exception as e:
+        print(f"[VOZ] No se pudieron listar micrófonos: {e}")
+        return []
+    return _filtrar_y_dedup(dispositivos)
+
+
+def resolver_dispositivo(config=None, disponibles=None):
+    try:
+        cfg = config if isinstance(config, dict) else cargar_configuracion()
+    except Exception:
+        cfg = {}
+    nombre = str(cfg.get("microfono_nombre") or "").strip().lower()
+    try:
+        valor = cfg.get("microfono_dispositivo", None)
+        idx_cfg = None if valor is None or valor == "" else int(valor)
+    except Exception:
+        idx_cfg = None
+    if disponibles is None:
+        try:
+            disponibles = listar_microfonos()
+        except Exception:
+            disponibles = []
+    if nombre:
+        for d in disponibles or []:
+            try:
+                if str(d.get("nombre", "")).strip().lower() == nombre:
+                    return d["indice"]
+            except Exception:
+                continue
+    if idx_cfg is not None:
+        for d in disponibles or []:
+            try:
+                if int(d.get("indice")) == idx_cfg:
+                    return d["indice"]
+            except Exception:
+                continue
+    return None
 
 
 def iniciar_grabacion() -> None:
@@ -102,12 +334,27 @@ def _similitud_coseno(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-9))
 
 
+def grabar_muestra(segundos: float = 4.0) -> np.ndarray:
+    try:
+        import sounddevice as sd
+        audio = sd.rec(
+            int(segundos * SAMPLE_RATE), samplerate=SAMPLE_RATE, channels=1, dtype="float32",
+            device=resolver_dispositivo(),
+        )
+        sd.wait()
+        return np.asarray(audio, dtype="float32").flatten()
+    except Exception as e:
+        print(f"[VOZ] No se pudo grabar la muestra: {e}")
+        return np.array([], dtype="float32")
+
+
 def enrolar_voz_usuario(segundos: float = 6.0) -> bool:
     try:
         import sounddevice as sd
 
         audio = sd.rec(
-            int(segundos * SAMPLE_RATE), samplerate=SAMPLE_RATE, channels=1, dtype="float32"
+            int(segundos * SAMPLE_RATE), samplerate=SAMPLE_RATE, channels=1, dtype="float32",
+            device=resolver_dispositivo(),
         )
         sd.wait()
         huella = _extraer_huella(audio.flatten())
@@ -154,6 +401,27 @@ _MULETILLAS_SOSPECHOSAS = {
 UMBRAL_PALABRA_FANTASMA = 0.25
 
 
+_PATRON_INICIO_PREGUNTA = re.compile(
+    r'^(?:qu[eé]|cu[aá]l|cu[aá]les|qui[eé]n|qui[eé]nes|d[oó]nde|cu[aá]ndo|c[oó]mo|'
+    r'cu[aá]nto|cu[aá]nta|cu[aá]ntos|cu[aá]ntas|por\s+qu[eé]|para\s+qu[eé]|acaso)\b',
+    re.IGNORECASE,
+)
+
+
+def _normalizar_signos_de_pregunta(texto: str) -> str:
+    """Añade "¿...?" cuando la transcripción empieza con palabra interrogativa.
+
+    Whisper suele omitir los signos en español; sin ellos el sistema de
+    identidad ("Estás hablando con X") no detectaba que era una pregunta.
+    """
+    t = (texto or "").strip()
+    if not t or '?' in t:
+        return t
+    if _PATRON_INICIO_PREGUNTA.search(t):
+        return f"¿{t}?"
+    return t
+
+
 def _quitar_nombre_ia_duplicado(texto: str, nombre_ia: str) -> str:
     if not nombre_ia:
         return texto
@@ -189,21 +457,35 @@ def _construir_kwargs_transcribe_extra(modelo) -> dict:
     return kwargs
 
 
-def _transcribir(audio: np.ndarray) -> dict:
-    try:
-        modelo = obtener_modelo()
-    except ErrorDescargaModelo:
-        descargar_modelo_voz()
-        modelo = obtener_modelo()
+def _transcribir(audio: np.ndarray, rapido: bool = False, modelo=None,
+                 max_hotwords: int | None = None, con_palabras: bool = False) -> dict:
+    if modelo is None:
+        try:
+            modelo = obtener_modelo()
+        except ErrorDescargaModelo:
+            descargar_modelo_voz()
+            modelo = obtener_modelo()
 
     config = cargar_configuracion()
     nombre_ia = config.get("nombre_ia", "").strip()
     vocabulario_extra_activo = config.get("vocabulario_extra_activo", True)
     vocabulario_extra = config.get("vocabulario_extra", [])[-MAX_HOTWORDS_ACTIVOS:]
 
-    terminos_hotwords = list(vocabulario_extra) if vocabulario_extra_activo else []
+    terminos_hotwords = []
     if nombre_ia and nombre_ia.lower() not in [t.lower() for t in terminos_hotwords]:
         terminos_hotwords.insert(0, nombre_ia)
+    palabra_wake = (config.get("palabra_activacion") or "").strip()
+    if palabra_wake and palabra_wake.lower() not in [t.lower() for t in terminos_hotwords]:
+        terminos_hotwords.insert(0, palabra_wake)
+    for clave in CLAVES_COMANDO:
+        if clave not in terminos_hotwords:
+            terminos_hotwords.append(clave)
+    if vocabulario_extra_activo:
+        for termino in vocabulario_extra:
+            if termino not in terminos_hotwords:
+                terminos_hotwords.append(termino)
+    if max_hotwords is not None:
+        terminos_hotwords = terminos_hotwords[:max_hotwords]
     hotwords = " ".join(terminos_hotwords) if terminos_hotwords else None
 
     initial_prompt = None
@@ -230,29 +512,49 @@ def _transcribir(audio: np.ndarray) -> dict:
 
     kwargs_extra = _construir_kwargs_transcribe_extra(modelo)
 
-    segmentos, _info = modelo.transcribe(
-        audio,
-        language="es",
-        beam_size=5,
-        best_of=5,
-        temperature=0.0,
-        vad_filter=True,
-        vad_parameters=dict(
-            threshold=0.20,              
-            min_speech_duration_ms=40,   
-            min_silence_duration_ms=300,
-            speech_pad_ms=450,           
-        ),
-        condition_on_previous_text=False,
-        hotwords=hotwords,
-        initial_prompt=initial_prompt,
-        word_timestamps=True,
-        no_speech_threshold=0.6,
-        log_prob_threshold=-0.7,
-        compression_ratio_threshold=2.4,
-        **kwargs_extra,
-    )
-    segmentos = list(segmentos)
+    import time as _time
+    t0 = _time.perf_counter()
+    with _transcribe_lock:
+        if rapido:
+            segmentos, _info = modelo.transcribe(
+                audio,
+                language="es",
+                beam_size=1,
+                best_of=1,
+                temperature=0.0,
+                vad_filter=False,
+                condition_on_previous_text=False,
+                hotwords=hotwords,
+                initial_prompt=initial_prompt,
+                word_timestamps=con_palabras,
+                **kwargs_extra,
+            )
+        else:
+            segmentos, _info = modelo.transcribe(
+                audio,
+                language="es",
+                beam_size=5,
+                best_of=5,
+                temperature=0.0,
+                vad_filter=True,
+                vad_parameters=dict(
+                    threshold=0.20,
+                    min_speech_duration_ms=40,
+                    min_silence_duration_ms=300,
+                    speech_pad_ms=450,
+                ),
+                condition_on_previous_text=False,
+                hotwords=hotwords,
+                initial_prompt=initial_prompt,
+                word_timestamps=True,
+                no_speech_threshold=0.6,
+                log_prob_threshold=-0.7,
+                compression_ratio_threshold=2.4,
+                **kwargs_extra,
+            )
+        segmentos = list(segmentos)
+    print(f"[TIEMPO VOZ] Transcripción {'rápida' if rapido else 'completa'}: "
+          f"{_time.perf_counter() - t0:.2f}s")
 
     if segmentos:
         print(f"[DEBUG VOZ] {len(segmentos)} segmento(s) detectado(s) "
@@ -288,6 +590,9 @@ def _transcribir(audio: np.ndarray) -> dict:
     texto_final = " ".join(texto_partes).strip()
     texto_final = _corregir_nombre_asistente(texto_final, nombre_ia)
     texto_final = _quitar_nombre_ia_duplicado(texto_final, nombre_ia)
+    if vocabulario_extra_activo:
+        texto_final = _corregir_vocabulario(texto_final, vocabulario_extra)
+    texto_final = _normalizar_signos_de_pregunta(texto_final)
 
     return {
         "texto": texto_final,
@@ -296,6 +601,86 @@ def _transcribir(audio: np.ndarray) -> dict:
         "vocabulario_extra": vocabulario_extra if vocabulario_extra_activo else [],
         "vocabulario_completo": config.get("vocabulario_extra", []),
     }
+
+
+def _corregir_vocabulario(texto: str, vocabulario) -> str:
+    """Reemplaza palabras mal transcritas por tu vocabulario aprendido.
+
+    Ej.: "esporre" -> "Spore", "lilligante" -> "Lilligant". Solo corrige
+    palabras largas muy parecidas para no tocar texto normal.
+    """
+    if not texto or not vocabulario:
+        return texto
+
+    terminos = []
+    for termino in vocabulario:
+        termino = str(termino or "").strip()
+        if len(termino) >= 5 and " " not in termino:
+            terminos.append(termino)
+    if not terminos:
+        return texto
+
+    palabras = texto.split()
+    for i, palabra in enumerate(palabras):
+        limpia = palabra.strip(",.!¿?").lower()
+        if len(limpia) < 5:
+            continue
+        mejor_termino = None
+        mejor_ratio = 0.0
+        for termino in terminos:
+            ratio = difflib.SequenceMatcher(None, limpia, termino.lower()).ratio()
+            if ratio > mejor_ratio:
+                mejor_termino, mejor_ratio = termino, ratio
+        if mejor_termino and mejor_ratio >= 0.82:
+            prefijo = palabra[: len(palabra) - len(palabra.lstrip(",.!¿?"))]
+            sufijo = palabra[len(palabra.rstrip(",.!¿?")):]
+            palabras[i] = f"{prefijo}{mejor_termino}{sufijo}"
+    return " ".join(palabras)
+
+
+def corregir_terminos_clave(texto: str) -> str:
+    """Repara malentendidos comunes de Whisper con claves de comando.
+
+    Ejemplo tipico: "Zerai, ora" cuando el usuario dijo "Zerai, hora"
+    (la H es muda y Whisper la pierde). Devuelve el texto corregido.
+    """
+    if not texto or not _MAPA_SIN_H:
+        return texto
+    palabras = texto.split()
+    for i, p in enumerate(palabras):
+        limpia = p.strip(",.!¿?").lower()
+        if limpia in _MAPA_SIN_H:
+            prefijo = p[: len(p) - len(p.lstrip(",.!¿?"))]
+            sufijo = p[len(p.rstrip(",.!¿?")):]
+            palabras[i] = f"{prefijo}{_MAPA_SIN_H[limpia]}{sufijo}"
+    return " ".join(palabras)
+
+
+def transcribir_segmento(audio: np.ndarray, rapido: bool = False,
+                         con_palabras: bool = False) -> dict:
+    if audio is None or getattr(audio, "size", 0) == 0:
+        return {"texto": "", "palabras": [], "nombre_ia": "", "vocabulario_extra": []}
+    return _transcribir(np.asarray(audio, dtype="float32").flatten(),
+                        rapido=rapido, con_palabras=con_palabras)
+
+
+def transcribir_wake(audio: np.ndarray) -> dict:
+    """Transcripción ligera para la escucha continua (modelo 'base').
+
+    Si el modelo ligero no está disponible, cae al modelo completo en modo
+    rápido para que la activación nunca quede muda.
+    """
+    if audio is None or getattr(audio, "size", 0) == 0:
+        return {"texto": "", "palabras": [], "nombre_ia": "", "vocabulario_extra": []}
+    audio = np.asarray(audio, dtype="float32").flatten()
+    try:
+        from services.voice.voice_model_downloader import obtener_modelo_wake
+        modelo = obtener_modelo_wake()
+    except Exception:
+        modelo = None
+    if modelo is None:
+        return _transcribir(audio, rapido=True)
+    return _transcribir(audio, rapido=True, modelo=modelo, max_hotwords=4)
 
 def identificar_palabra_dudosa(resultado_transcripcion: dict) -> dict | None:
     palabras = resultado_transcripcion.get("palabras", [])

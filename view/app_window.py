@@ -1,9 +1,11 @@
+import os
 import threading
 import textwrap
+import time
 import tkinter as tk
 import customtkinter as ctk
-from services.piston_launcher import iniciar_piston, piston_ya_listo, ErrorPiston
-from model.config_manager import cargar_configuracion
+from model.config_manager import cargar_configuracion, guardar_configuracion
+from view.tooltip import aplicar as aplicar_tooltip
 from view.tabs.general_tab import GeneralTab
 from view.tabs.programs_tab import ProgramsTab
 from view.tabs.chat_tab import ChatTab
@@ -19,6 +21,7 @@ from services.piston_launcher import iniciar_piston, piston_ya_listo, docker_dis
 from utils.paths_utils import aviso_docker_ya_visto
 from view.dialogo_docker_faltante import DialogoDockerFaltante
 from services.voice.voice_output import establecer_callbacks_animacion
+from services.voice.wake_word import es_comando_repetible
 from view.avatar_widget import VentanaAvatar, TAMANO_AVATAR, PROFUNDIDAD_TASKBAR_PX
 
 try:
@@ -29,22 +32,37 @@ ctk.set_widget_scaling(1.0)
 ctk.set_window_scaling(1.0)
 
 ctk.set_appearance_mode("dark")
-ctk.set_default_color_theme("blue")
+
+_RUTA_TEMA_FUCSIA = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "theme", "fuchsia_theme.json"
+)
+try:
+    if os.path.isfile(_RUTA_TEMA_FUCSIA):
+        ctk.set_default_color_theme(_RUTA_TEMA_FUCSIA)
+    else:
+        ctk.set_default_color_theme("blue")
+except Exception:
+    ctk.set_default_color_theme("blue")
 
 
 COLOR_INDICADOR_VOZ_ON = "#3BA55D"
 COLOR_INDICADOR_VOZ_OFF = "#C0392B"
-COLOR_FONDO = "#0F1216"
-COLOR_BORDE = "#27303C"
-COLOR_ACENTO = "#35786F"
-COLOR_ACENTO_HOVER = "#2A615A"
-COLOR_TEXTO = "#E9EDF3"
-COLOR_TEXTO_TENUE = "#94A1B2"
-COLOR_PESTANA_FONDO = "#151B22"
+COLOR_FONDO = "#14101B"
+COLOR_BORDE = "#3A2C4E"
+COLOR_ACENTO = "#C2438D"
+COLOR_ACENTO_HOVER = "#9E3577"
+COLOR_ACENTO_SUAVE = "#F4A9CF"
+COLOR_MORADO_SUAVE = "#AC8FE8"
+COLOR_TEXTO = "#EFE8F6"
+COLOR_TEXTO_TENUE = "#A79BB8"
+COLOR_PESTANA_FONDO = "#1C1626"
 COLOR_PESTANA_BORDE = COLOR_ACENTO
 COLOR_PESTANA_TEXTO = COLOR_TEXTO
 COLOR_PESTANA_TEXTO_ACTIVO = "#FFFFFF"
 COLOR_TRANSPARENTE = "#010102"
+COLOR_ESCUCHA_FONDO_OFF = "#241C31"
+COLOR_BOTON_OSCURO = "#241C31"
+COLOR_BOTON_BORDE_SUAVE = "#4A3A5E"
 
 ANIMACION_PASO_MS = 10
 ANIMACION_INCREMENTO = 8
@@ -163,8 +181,29 @@ class CajonDeslizante:
             border_width=1, border_color=COLOR_BORDE
         )
         self.frame_panel.pack_propagate(False)
-        self.contenido = constructor_contenido(self.frame_panel)
-        self.contenido.pack(fill="both", expand=True, padx=self._e(6), pady=self._e(6))
+
+        cabecera = ctk.CTkFrame(self.frame_panel, fg_color="transparent", height=self._e(38))
+        cabecera.pack(fill="x", padx=self._e(10), pady=(self._e(8), 0))
+        cabecera.pack_propagate(False)
+
+        ctk.CTkLabel(
+            cabecera, text=self.titulo,
+            font=ctk.CTkFont(size=self._e(14), weight="bold"), text_color=COLOR_TEXTO,
+        ).pack(side="left", padx=(self._e(4), 0))
+
+        self.btn_cerrar_cajon = ctk.CTkButton(
+            cabecera, text="✕", width=self._e(26), height=self._e(26),
+            corner_radius=self._e(13), fg_color="transparent", hover_color="#8A2D2D",
+            border_width=0, font=ctk.CTkFont(size=self._e(11), weight="bold"),
+            text_color=COLOR_TEXTO_TENUE, cursor="hand2", command=self.colapsar,
+        )
+        self.btn_cerrar_cajon.pack(side="right")
+        aplicar_tooltip(self.btn_cerrar_cajon, f"Ocultar panel {self.titulo}")
+
+        cuerpo = ctk.CTkFrame(self.frame_panel, fg_color="transparent")
+        cuerpo.pack(fill="both", expand=True, padx=self._e(6), pady=(0, self._e(6)))
+        self.contenido = constructor_contenido(cuerpo)
+        self.contenido.pack(fill="both", expand=True)
 
         self._colocar_pestana()
 
@@ -227,6 +266,19 @@ class CajonDeslizante:
             c.create_text(
                 w / 2, h / 2 + self._e(2), text=self.titulo,
                 font=("Segoe UI", self._e(10), "bold"), fill=texto_color
+            )
+
+        if self.con_indicador and self._indicador_activo:
+            radio = max(2, self._e(4))
+            if self.borde == "left":
+                x_punto, y_punto = w - self._e(8), self._e(8)
+            elif self.borde == "right":
+                x_punto, y_punto = self._e(8), self._e(8)
+            else:
+                x_punto, y_punto = w - self._e(13), h / 2
+            c.create_oval(
+                x_punto - radio, y_punto - radio, x_punto + radio, y_punto + radio,
+                fill=COLOR_ACENTO_SUAVE, outline="",
             )
 
     def set_indicador(self, activo: bool):
@@ -325,9 +377,16 @@ class CajonDeslizante:
             self._pos_objetivo = 0.0
             self.frame_panel.place_forget()
 
+    def colapsar(self):
+        if not self.expandido:
+            return
+        self.expandido = False
+        self._dibujar_pestana(resaltado=False)
+        self._animar_hacia(0.0)
+
 class CajaEscrituraRapida:
     ANCHO = 320
-    ALTO = 108
+    ALTO = 142
     TAMANO_FUENTE = 15
     CARACTERES_POR_LINEA = 32
     TIEMPO_ANTES_DE_VOLVER_MS = 3500
@@ -335,15 +394,16 @@ class CajaEscrituraRapida:
     ALPHA_ACTIVO = 0.98
     PASO_FADE = 0.07
     INTERVALO_FADE_MS = 18
-    COLOR_FONDO_CAJA = "#12161B"
-    COLOR_BORDE_REPOSO = "#29323D"
-    COLOR_BORDE_ACTIVO = "#35786F"
+    COLOR_FONDO_CAJA = "#1C1626"
+    COLOR_BORDE_REPOSO = "#3A2C4E"
+    COLOR_BORDE_ACTIVO = "#C2438D"
 
     def __init__(self, root, on_enviar_callback, x_inicial: int, y_inicial: int,
-                 on_regenerar_callback=None):
+                 on_regenerar_callback=None, on_hablar_callback=None):
         self.root = root
         self.on_enviar_callback = on_enviar_callback
         self.on_regenerar_callback = on_regenerar_callback
+        self.on_hablar_callback = on_hablar_callback
         self._modo = "escribir"
         self._lineas = []
         self._indice_linea = 0
@@ -399,7 +459,7 @@ class CajaEscrituraRapida:
 
         self.boton_regenerar = ctk.CTkButton(
             fila_superior, text="↻ Regenerar", width=root.esc(96), height=root.esc(20),
-            corner_radius=root.esc(10), fg_color="#1B222A", hover_color=COLOR_ACENTO_HOVER,
+            corner_radius=root.esc(10), fg_color="#241C31", hover_color=COLOR_ACENTO_HOVER,
             border_width=1, border_color=self.COLOR_BORDE_REPOSO,
             font=ctk.CTkFont(size=root.esc(10)), text_color=COLOR_TEXTO_TENUE,
             cursor="hand2", command=self._click_regenerar,
@@ -408,7 +468,7 @@ class CajaEscrituraRapida:
 
         self.boton_minimizar = ctk.CTkButton(
             fila_superior, text="—", width=root.esc(26), height=root.esc(20),
-            corner_radius=root.esc(10), fg_color="#1B222A", hover_color=COLOR_ACENTO_HOVER,
+            corner_radius=root.esc(10), fg_color="#241C31", hover_color=COLOR_ACENTO_HOVER,
             border_width=1, border_color=self.COLOR_BORDE_REPOSO,
             font=ctk.CTkFont(size=root.esc(11), weight="bold"), text_color=COLOR_TEXTO_TENUE,
             cursor="hand2", command=self._minimizar_caja,
@@ -424,18 +484,39 @@ class CajaEscrituraRapida:
 
         self.entry = ctk.CTkEntry(
             self.zona_contenido, placeholder_text="Escríbele a Zerai...",
-            fg_color="#1A2129", border_width=1, border_color="#2C3742", corner_radius=root.esc(13),
+            fg_color="#2A2138", border_width=1, border_color="#4A3A5E", corner_radius=root.esc(13),
             font=ctk.CTkFont(size=root.esc(self.TAMANO_FUENTE)),
         )
-        self.entry.pack(fill="both", expand=True)
+        self.entry.pack(fill="x")
         self.entry.bind("<Return>", lambda _e: self._enviar())
         self.entry.bind("<FocusIn>", self._on_focus_in)
         self.entry.bind("<FocusOut>", self._on_focus_out)
         self.entry.bind("<Button-1>", lambda _e: self._click_entry(), add="+")
 
+        fila_acciones = ctk.CTkFrame(self.zona_contenido, fg_color="transparent", height=root.esc(28))
+        fila_acciones.pack(fill="x", pady=(root.esc(6), 0))
+        fila_acciones.pack_propagate(False)
+
+        self.boton_mic_rapido = ctk.CTkButton(
+            fila_acciones, text="🎙", width=root.esc(38), height=root.esc(26),
+            corner_radius=root.esc(13), fg_color="#241C31", hover_color=COLOR_ACENTO_HOVER,
+            border_width=1, border_color=self.COLOR_BORDE_REPOSO,
+            font=ctk.CTkFont(size=root.esc(13)), text_color=COLOR_TEXTO_TENUE,
+            cursor="hand2", command=self._click_mic_rapido,
+        )
+        self.boton_mic_rapido.pack(side="left")
+
+        self.boton_enviar_rapido = ctk.CTkButton(
+            fila_acciones, text="➤ Enviar", width=root.esc(92), height=root.esc(26),
+            corner_radius=root.esc(13), fg_color=COLOR_ACENTO, hover_color=COLOR_ACENTO_HOVER,
+            border_width=0, font=ctk.CTkFont(size=root.esc(11), weight="bold"),
+            text_color="#FFFFFF", cursor="hand2", command=self._enviar,
+        )
+        self.boton_enviar_rapido.pack(side="right")
+
         self.label = ctk.CTkLabel(
             self.zona_contenido, text="", font=ctk.CTkFont(size=root.esc(self.TAMANO_FUENTE)),
-            text_color="#DDE3E8", anchor="w", justify="left",
+            text_color="#EFE8F6", anchor="w", justify="left",
             wraplength=root.esc(self.ANCHO - 36),
         )
 
@@ -476,6 +557,15 @@ class CajaEscrituraRapida:
         if self.entry.cget("state") == "disabled":
             return
         self._forzar_foco_os()
+
+    def _click_mic_rapido(self):
+        if self.boton_mic_rapido.cget("state") == "disabled":
+            return
+        if self.on_hablar_callback is not None:
+            try:
+                self.on_hablar_callback(self.boton_mic_rapido)
+            except Exception:
+                pass
 
     def _on_mouse_enter(self, _event=None):
         self._mouse_dentro = True
@@ -568,6 +658,8 @@ class CajaEscrituraRapida:
         self.entry.delete(0, "end")
         self.entry.configure(state="disabled", placeholder_text="Zerai está pensando...")
         self.boton_regenerar.configure(state="disabled")
+        self.boton_mic_rapido.configure(state="disabled")
+        self.boton_enviar_rapido.configure(state="disabled")
 
         if self.on_enviar_callback:
             self.on_enviar_callback(texto)
@@ -582,9 +674,11 @@ class CajaEscrituraRapida:
         self.entry.configure(state="normal")
         self.entry.delete(0, "end")
         self.entry.configure(placeholder_text="Escríbele a Zerai...")
-        self.entry.pack(fill="both", expand=True)
+        self.entry.pack(fill="x")
 
         self.boton_regenerar.configure(state="normal")
+        self.boton_mic_rapido.configure(state="normal")
+        self.boton_enviar_rapido.configure(state="normal")
         self._actualizar_alpha_objetivo()
 
         if not self._minimizada:
@@ -738,6 +832,9 @@ class InterfazZerai(ctk.CTk):
         self._pos_boton_antes_minimizar = None
         self._avatar_visible = True
         self._microfono_activo = False
+        self._escucha_activa = bool(self.config.get("escucha_continua_activa", True))
+        self._estado_wake = "inactivo"
+        self.listener = None
         self._paso_click = 0
         self._click_pendiente_job = None
         self._arrastre = {"activo": False, "x0": 0, "y0": 0, "cont_x0": 0, "cont_y0": 0}
@@ -748,6 +845,7 @@ class InterfazZerai(ctk.CTk):
         self._construir_caja_rapida()
         self._construir_avatar()
         threading.Thread(target=precalentar_microfono, daemon=True).start()
+        self._iniciar_escucha()
         self.after(50, self._preparar_piston)
 
         self.after(INTERVALO_HOVER_MS, self._monitorear_hover)
@@ -830,14 +928,20 @@ class InterfazZerai(ctk.CTk):
         self.chat_tab_ref = None
 
         def _crear_chat_tab(master):
-            self.chat_tab_ref = ChatTab(master, self.config, on_voz_cambiada=self._on_voz_cambiada)
+            self.chat_tab_ref = ChatTab(
+                master, self.config,
+                on_voz_cambiada=self._on_voz_cambiada,
+                on_hablar_ahora=self._alternar_grabacion_manual,
+            )
             return self.chat_tab_ref
 
         self._cajones = [
             CajonDeslizante(
                 self, borde="left", titulo="General",
                 constructor_contenido=lambda master: GeneralTab(
-                    master, self.config, on_avatar_cambiado=lambda nombre: self.avatar.cambiar_avatar(nombre)
+                    master, self.config, on_avatar_cambiado=lambda nombre: self.avatar.cambiar_avatar(nombre),
+                    on_escucha_cambiada=self._on_escucha_cambiada,
+                    listener_getter=lambda: self.listener,
                 ),
                 ancho=self.esc(440), alto=self.esc(680), escala=self.escala,
             ),
@@ -864,8 +968,8 @@ class InterfazZerai(ctk.CTk):
 
     def _construir_boton_maestro(self):
         self.contenedor_boton = ctk.CTkFrame(
-            self, fg_color=COLOR_FONDO, corner_radius=self.esc(24),
-            border_width=1, border_color=COLOR_BORDE
+            self, fg_color=COLOR_FONDO, corner_radius=self.esc(28),
+            border_width=2, border_color=COLOR_BORDE
         )
 
         self.frame_botones_superiores = ctk.CTkFrame(self.contenedor_boton, fg_color="transparent")
@@ -873,39 +977,56 @@ class InterfazZerai(ctk.CTk):
 
         self.boton_microfono = ctk.CTkButton(
             self.frame_botones_superiores, text="🎙", width=self.esc(30), height=self.esc(30),
-            corner_radius=self.esc(15), fg_color="#1A2129", hover_color=COLOR_ACENTO_HOVER,
+            corner_radius=self.esc(15), fg_color=COLOR_BOTON_OSCURO, hover_color=COLOR_ACENTO_HOVER,
             border_width=1, border_color=COLOR_BORDE,
             font=ctk.CTkFont(size=self.esc(16)), text_color=COLOR_TEXTO_TENUE,
-            cursor="hand2", command=self._alternar_microfono
+            cursor="hand2", command=self._alternar_escucha
         )
         self.boton_microfono.pack(side="left")
+        aplicar_tooltip(
+            self.boton_microfono,
+            "Escucha continua: di \"Zerai\" + tu mensaje (clic para pausar/reanudar)",
+        )
+
+        separador = ctk.CTkFrame(
+            self.frame_botones_superiores, width=self.esc(1), height=self.esc(18),
+            fg_color=COLOR_BORDE,
+        )
+        separador.pack(side="left", padx=(self.esc(6), self.esc(2)))
+        separador.pack_propagate(False)
 
         self.boton_minimizar = ctk.CTkButton(
             self.frame_botones_superiores, text="➖", width=self.esc(24), height=self.esc(24),
-            corner_radius=self.esc(12), fg_color="#1A2129", hover_color=COLOR_ACENTO_HOVER,
+            corner_radius=self.esc(12), fg_color=COLOR_BOTON_OSCURO, hover_color=COLOR_ACENTO_HOVER,
             border_width=1, border_color=COLOR_BORDE,
             font=ctk.CTkFont(size=self.esc(11)), text_color=COLOR_TEXTO_TENUE,
             cursor="hand2", command=self._minimizar_todo
         )
         self.boton_minimizar.pack(side="left", padx=(6, 0))
+        aplicar_tooltip(self.boton_minimizar, "Minimizar todo")
 
         self.boton_cerrar = ctk.CTkButton(
             self.frame_botones_superiores, text="✕", width=self.esc(24), height=self.esc(24),
-            corner_radius=self.esc(12), fg_color="#1A2129", hover_color="#8A2D2D",
+            corner_radius=self.esc(12), fg_color=COLOR_BOTON_OSCURO, hover_color="#8A2D2D",
             border_width=1, border_color="#4A2626",
             font=ctk.CTkFont(size=self.esc(11)), text_color=COLOR_TEXTO_TENUE,
             cursor="hand2", command=self._cerrar_aplicacion
         )
         self.boton_cerrar.pack(side="right")
+        aplicar_tooltip(self.boton_cerrar, "Cerrar ZeraiME")
 
         self.boton_maestro = ctk.CTkButton(
             self.contenedor_boton, text="✳", width=self.esc(58), height=self.esc(58),
             corner_radius=self.esc(29), fg_color=COLOR_ACENTO, hover_color=COLOR_ACENTO_HOVER,
-            border_width=1, border_color="#4E9E94",
+            border_width=2, border_color="#E875B5",
             font=ctk.CTkFont(size=self.esc(22), weight="bold"), text_color="#FFFFFF",
             cursor="hand2"
         )
         self.boton_maestro.pack(padx=self.esc(12), pady=(0, self.esc(12)))
+        aplicar_tooltip(
+            self.boton_maestro,
+            "Clic: mostrar/ocultar • Doble clic: avatar",
+        )
 
         ancho_pantalla = self._ancho_pantalla
         alto_pantalla = self._alto_pantalla
@@ -935,6 +1056,7 @@ class InterfazZerai(ctk.CTk):
             self, on_enviar_callback=self._enviar_desde_caja_rapida,
             x_inicial=x_inicial, y_inicial=y_inicial,
             on_regenerar_callback=self._regenerar_desde_caja_rapida,
+            on_hablar_callback=self._alternar_grabacion_manual,
         )
 
         if self.chat_tab_ref is not None:
@@ -1117,21 +1239,183 @@ class InterfazZerai(ctk.CTk):
         except Exception:
             pass
 
-    def _alternar_microfono(self):
+    def _alternar_grabacion_manual(self, boton=None):
+        if boton is None:
+            boton = self.boton_microfono
         self._microfono_activo = not self._microfono_activo
 
         if self._microfono_activo:
-            self.boton_microfono.configure(fg_color=COLOR_ACENTO, text_color="white")
+            boton.configure(fg_color=COLOR_ACENTO, text_color="white")
             threading.Thread(target=iniciar_grabacion, daemon=True).start()
             return
 
-        self.boton_microfono.configure(fg_color="transparent", text_color=COLOR_TEXTO_TENUE)
+        boton.configure(fg_color=COLOR_BOTON_OSCURO, text_color=COLOR_TEXTO_TENUE)
         audio = detener_grabacion()
+
+        try:
+            if audio is None or getattr(audio, "size", 0) == 0:
+                return
+        except Exception:
+            return
 
         if modelo_ya_existe():
             threading.Thread(target=self._procesar_grabacion, args=(audio,), daemon=True).start()
         else:
             self._descargar_modelo_y_luego_procesar(audio)
+
+    # ------------------------------------------------- escucha continua
+
+    def _iniciar_escucha(self):
+        try:
+            from services.voice.wake_word import WakeWordListener
+        except Exception as e:
+            print(f"[ESCUCHA] Módulo de wake word no disponible: {e}")
+            return
+
+        self.listener = WakeWordListener(
+            on_comando=self._wake_comando_hilo,
+            on_confirmar=self._wake_confirmar_hilo,
+            on_estado=self._wake_estado_hilo,
+        )
+
+        try:
+            from services.voice.voice_output import suscribirse_a_habla
+            suscribirse_a_habla(
+                on_inicio=lambda: self._notificar_tts_al_listener(True),
+                on_fin=lambda: self._notificar_tts_al_listener(False),
+            )
+        except Exception as e:
+            print(f"[ESCUCHA] No se pudo suscribir al anti-eco: {e}")
+
+        self._pintar_boton_escucha()
+
+        def _progreso(mensaje):
+            if self.chat_tab_ref is not None:
+                self.after(0, lambda: self.chat_tab_ref._mostrar_toast(f"🎙 {mensaje}"))
+
+        threading.Thread(
+            target=lambda: self.listener.iniciar(callback_progreso=_progreso),
+            daemon=True,
+        ).start()
+        self.after(7000, self._avisar_microfono_virtual)
+
+    def _avisar_microfono_virtual(self):
+        try:
+            if (self.config.get("microfono_dispositivo") is not None
+                    or (self.config.get("microfono_nombre") or "").strip()):
+                return
+            from services.voice.voice_input import nombre_entrada_predeterminada
+            nombre = nombre_entrada_predeterminada()
+            bajo = (nombre or "").lower()
+            if any(k in bajo for k in ("voicemeeter", "virtual", "cable", "vb-audio",
+                                       "manycam", "mezcla est", "stereo mix")):
+                if self.chat_tab_ref is not None:
+                    self.chat_tab_ref._mostrar_toast(
+                        "🎙 Tu micro por defecto parece virtual "
+                        f"({nombre[:40]}). Elige el tuyo en General → Voz y micrófono")
+        except Exception:
+            pass
+
+    def _notificar_tts_al_listener(self, hablando: bool):
+        try:
+            if self.listener is not None:
+                self.listener.notificar_tts(hablando)
+        except Exception:
+            pass
+
+    def _alternar_escucha(self):
+        self._escucha_activa = not self._escucha_activa
+        self.config["escucha_continua_activa"] = self._escucha_activa
+        try:
+            guardar_configuracion(self.config)
+        except Exception:
+            pass
+        if self.listener is not None:
+            self.listener.set_activo(self._escucha_activa)
+        self._pintar_boton_escucha()
+        if self.chat_tab_ref is not None:
+            estado = "activada 🎙" if self._escucha_activa else "pausada"
+            self.chat_tab_ref._mostrar_toast(f"Escucha continua {estado}")
+
+    def _on_escucha_cambiada(self, activo: bool):
+        self._escucha_activa = bool(activo)
+        if self.listener is not None:
+            self.listener.set_activo(self._escucha_activa)
+        self._pintar_boton_escucha()
+
+    def _pintar_boton_escucha(self):
+        try:
+            brillando = self._escucha_activa and self._estado_wake in ("capturando", "despertado")
+            self.contenedor_boton.configure(
+                border_color=COLOR_ACENTO_SUAVE if brillando else COLOR_BORDE)
+            if not self._escucha_activa or self._estado_wake == "inactivo":
+                self.boton_microfono.configure(
+                    fg_color=COLOR_ESCUCHA_FONDO_OFF, text_color=COLOR_TEXTO_TENUE,
+                    border_color=COLOR_BORDE,
+                )
+            elif self._estado_wake in ("capturando", "despertado"):
+                self.boton_microfono.configure(
+                    fg_color=COLOR_ACENTO_SUAVE, text_color="#3A1230",
+                    border_color=COLOR_ACENTO_SUAVE,
+                )
+            else:
+                self.boton_microfono.configure(
+                    fg_color=COLOR_ACENTO, text_color="white",
+                    border_color=COLOR_ACENTO_SUAVE,
+                )
+        except Exception:
+            pass
+
+    def _wake_comando_hilo(self, texto: str):
+        self.after(0, self._wake_comando_ui, texto)
+
+    def _wake_comando_ui(self, texto: str):
+        if self.chat_tab_ref is None:
+            return
+        ahora = time.monotonic()
+        repetible = es_comando_repetible(texto, self.config.get("programas", {}))
+        ultimo_texto, ultimo_tiempo = getattr(self, "_ultimo_wake_cmd", ("", 0.0))
+        if not repetible and texto == ultimo_texto and (ahora - ultimo_tiempo) < 25.0:
+            print(f"[WAKE] Comando repetido ignorado (anti-bucle): {texto!r}")
+            return
+        self._ultimo_wake_cmd = (texto, ahora)
+        self.chat_tab_ref.recibir_texto_de_voz(texto)
+
+    def _wake_confirmar_hilo(self, resultado: dict):
+        self.after(0, self._wake_confirmar_ui, resultado)
+
+    def _wake_confirmar_ui(self, resultado: dict):
+        if self.chat_tab_ref is None:
+            return
+        self.chat_tab_ref.solicitar_confirmacion_voz(resultado)
+
+    def _wake_estado_hilo(self, estado: str, detalle: str = ""):
+        self.after(0, self._wake_estado_ui, estado, detalle)
+
+    def _wake_estado_ui(self, estado: str, detalle: str = ""):
+        self._estado_wake = estado
+        self._pintar_boton_escucha()
+
+        if self.chat_tab_ref is not None:
+            try:
+                self.chat_tab_ref.set_estado_escucha(estado)
+            except Exception:
+                pass
+            nombre = (self.config.get("palabra_activacion") or "").strip()
+            if not nombre:
+                nombre = (self.config.get("nombre_ia") or "Zerai").strip() or "Zerai"
+            if estado == "capturando":
+                self.chat_tab_ref._mostrar_toast(f"🎙 Te escucho… dicta tu mensaje")
+            elif estado == "interrumpido":
+                self.chat_tab_ref._mostrar_toast("🤫 Me detuve: te escucho")
+            elif estado == "escuchando" and detalle == "timeout":
+                self.chat_tab_ref._mostrar_toast(f"⏳ No te escuché, di \"{nombre}\" + tu mensaje")
+            elif estado == "escuchando" and detalle == "vacio":
+                self.chat_tab_ref._mostrar_toast("🔇 No capté audio, intenta de nuevo")
+            elif estado == "cargando_modelo":
+                self.chat_tab_ref._mostrar_toast("🎙 Preparando escucha continua…")
+            elif estado == "error_modelo":
+                self.chat_tab_ref._mostrar_toast("⚠️ Escucha continua no disponible")
 
     def _descargar_modelo_y_luego_procesar(self, audio):
         dialogo = DialogoCarga(

@@ -1,4 +1,36 @@
 import ctypes
+import os as _os
+import sys as _sys
+
+
+def _configurar_salida():
+    """Evita crashes de print() con caracteres no-cp1252 (≈, °, emojis).
+
+    En consolas Windows cp1252 un print con '≈' lanzaba UnicodeEncodeError
+    dentro de la generación y la respuesta se perdía. Sin consola (pythonw)
+    redirige la salida a un log para no perder diagnósticos.
+    """
+    for nombre in ("stdout", "stderr"):
+        flujo = getattr(_sys, nombre)
+        if flujo is None:
+            try:
+                ruta_log = _os.path.join(
+                    _os.getenv("APPDATA", _os.path.expanduser("~")),
+                    "ZeraiME", "salida_pythonw.log",
+                )
+                _os.makedirs(_os.path.dirname(ruta_log), exist_ok=True)
+                setattr(_sys, nombre, open(ruta_log, "a", encoding="utf-8",
+                                           errors="replace"))
+            except Exception:
+                continue
+        else:
+            try:
+                flujo.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+_configurar_salida()
 
 
 def _activar_dpi_awareness():
@@ -37,18 +69,21 @@ class SplashCarga(ctk.CTkToplevel):
         x = (ancho_pantalla - ancho) // 2
         y = (alto_pantalla - alto) // 2
         self.geometry(f"{ancho}x{alto}+{x}+{y}")
-        self.configure(fg_color="#121417")
+        self.configure(fg_color="#14101B")
         self.attributes("-topmost", True)
 
+        barra_acento = ctk.CTkFrame(self, fg_color="#C2438D", height=3, corner_radius=0)
+        barra_acento.pack(fill="x", side="top")
+
         self.label_titulo = ctk.CTkLabel(
-            self, text="Iniciando ZeraiME", font=ctk.CTkFont(size=16, weight="bold"),
-            text_color="#D7DCE2",
+            self, text="✳ ZeraiME", font=ctk.CTkFont(size=17, weight="bold"),
+            text_color="#EFE8F6",
         )
-        self.label_titulo.pack(pady=(24, 6))
+        self.label_titulo.pack(pady=(20, 6))
 
         self.label_estado = ctk.CTkLabel(
             self, text="Verificando motor de IA...", font=ctk.CTkFont(size=12),
-            text_color="#8A93A1",
+            text_color="#A79BB8",
         )
         self.label_estado.pack(pady=(0, 12))
 

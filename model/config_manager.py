@@ -37,6 +37,20 @@ DEFAULT_CONFIG = {
     "vocabulario_extra": [],
     "vocabulario_extra_activo": True,
     "voz_tts": "",
+    "voz_velocidad": 1.0,
+    "voz_tono": 0.0,
+    "voz_dinamismo": 0.0,
+    "escucha_continua_activa": True,
+    "palabra_activacion": "",
+    "sensibilidad_wake": "media",
+    "sonido_confirmacion": True,
+    "microfono_dispositivo": None,
+    "microfono_nombre": "",
+    "modo_api_chat": False,
+    "modo_api_codigo": False,
+    "api_para_clima": False,
+    "api_para_reacciones": False,
+    "api_para_investigacion": False,
 }
 
 def _sanitizar_nombre(nombre: str) -> str:
@@ -131,6 +145,30 @@ def guardar_configuracion(nueva_configuracion: dict, perfil: str = None) -> None
 def crear_perfil(nombre: str, basado_en: dict = None) -> dict:
     config = (basado_en or DEFAULT_CONFIG).copy()
     config.pop("_perfil", None)
+    guardar_configuracion(config, nombre)
+    return config
+
+
+CLAVES_HEREDABLES_PERFIL = (
+    "nombre_usuario", "sexo_usuario",
+    "voz_tts", "voz_velocidad", "voz_tono", "voz_dinamismo",
+    "microfono_dispositivo", "microfono_nombre",
+    "escucha_continua_activa", "sensibilidad_wake", "palabra_activacion",
+    "sonido_confirmacion",
+)
+
+
+def crear_perfil_heredando(nombre: str, config_origen: dict) -> dict:
+    """Crea un perfil nuevo conservando los datos del usuario (no los de la persona).
+
+    Hereda identidad, voz y micrófono del perfil origen; la personalidad,
+    el nombre de la IA y el tono quedan en los valores por defecto porque
+    representan una persona nueva.
+    """
+    config = crear_perfil(nombre)
+    for clave in CLAVES_HEREDABLES_PERFIL:
+        if clave in (config_origen or {}):
+            config[clave] = config_origen[clave]
     guardar_configuracion(config, nombre)
     return config
 

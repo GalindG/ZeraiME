@@ -110,12 +110,15 @@ class ClipboardWatcher:
             pass
         bubble.geometry(f"{ANCHO_BURBUJA_PX}x{ALTO_BURBUJA_PX}+{x}+{y}")
 
-        marco = ctk.CTkFrame(bubble, fg_color="#1F5A55", corner_radius=10)
+        marco = ctk.CTkFrame(
+            bubble, fg_color="#241C31", corner_radius=10,
+            border_width=1, border_color="#C2438D",
+        )
         marco.pack(fill="both", expand=True, padx=2, pady=2)
 
         ctk.CTkLabel(
             marco, text="Código detectado", font=ctk.CTkFont(size=10),
-            text_color="#B8D8D5"
+            text_color="#F4A9CF"
         ).pack(padx=10, pady=(8, 0))
 
         def al_hacer_clic():
@@ -127,7 +130,7 @@ class ClipboardWatcher:
 
         boton = ctk.CTkButton(
             marco, text="Pasar a asistente", corner_radius=8,
-            fg_color="#2B7A78", hover_color="#1F5A58",
+            fg_color="#C2438D", hover_color="#9E3577",
             command=al_hacer_clic,
         )
         boton.pack(expand=True, padx=10, pady=(4, 8))

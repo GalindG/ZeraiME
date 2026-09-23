@@ -1,4 +1,5 @@
 
+import collections
 import difflib
 import json
 import os
@@ -15,10 +16,12 @@ from services.web_search import (
 
 
 RUTA_CHISTES = os.path.join(get_appdata_dir(), "data", "chistes.json")
+RUTA_CHISTES_RECHAZADOS = os.path.join(get_appdata_dir(), "data", "chistes_rechazados.json")
 _lock_chistes = threading.Lock()
 TIMEOUT_SCRAPE = 4
 
 _ultimo_chiste_mostrado = ""
+_historial_servidos = collections.deque(maxlen=6)
 
 _FRASES_NO_CHISTE = (
     "jump to content", "main menu", "move to sidebar", "current events",
@@ -50,6 +53,12 @@ _PALABRAS_CHISTES_MALOS = (
     "da igual"
 )
 
+_SENALES_ENCICLOPEDIA = (
+    "álbum", "album", "recopila", "dibujante", "portada", "premio",
+    "editorial", "publicada", "publicado", "biografía", "biografia",
+    "wikipedia", "enciclopedia", "obra de", "siglo x", "xix", "xx ",
+)
+
 def _cargar_chistes() -> list:
     if not os.path.exists(RUTA_CHISTES):
         return []
@@ -77,6 +86,58 @@ def _buscar_existente(chistes: list, texto: str):
             return c
     return None
 
+
+def _cargar_rechazados() -> list:
+    if not os.path.exists(RUTA_CHISTES_RECHAZADOS):
+        return []
+    try:
+        with open(RUTA_CHISTES_RECHAZADOS, "r", encoding="utf-8") as f:
+            datos = json.load(f)
+        return datos if isinstance(datos, list) else []
+    except Exception:
+        return []
+
+
+def _guardar_rechazados(lista: list) -> None:
+    try:
+        os.makedirs(os.path.dirname(RUTA_CHISTES_RECHAZADOS), exist_ok=True)
+        with open(RUTA_CHISTES_RECHAZADOS, "w", encoding="utf-8") as f:
+            json.dump(lista, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"[ERROR CHISTES] No se pudo guardar rechazados: {e}")
+
+
+def _coincide_lista(texto: str, lista: list, umbral: float = 0.85) -> bool:
+    texto_norm = (texto or "").strip().lower()
+    if not texto_norm:
+        return False
+    for elemento in lista:
+        if difflib.SequenceMatcher(None, texto_norm, elemento.strip().lower()).ratio() >= umbral:
+            return True
+    return False
+
+
+def _esta_rechazado(texto: str) -> bool:
+    return _coincide_lista(texto, _cargar_rechazados())
+
+
+def _ya_servido_reciente(texto: str) -> bool:
+    return _coincide_lista(texto, list(_historial_servidos), umbral=0.9)
+
+
+def rechazar_chiste(texto: str) -> bool:
+    """Guarda un chiste en la lista negra para no volver a servirlo nunca."""
+    texto = (texto or "").strip()
+    if not texto:
+        return False
+    with _lock_chistes:
+        rechazados = _cargar_rechazados()
+        if _coincide_lista(texto, rechazados):
+            return True
+        rechazados.append(texto)
+        _guardar_rechazados(rechazados)
+        return True
+
 def _elegir_offline(chistes: list):
     if not chistes:
         return None
@@ -95,12 +156,14 @@ def _chiste_esta_completo(texto: str) -> bool:
         return False
     if texto.endswith('...') and len(oraciones) == 1:
         return False
+    if oraciones and len(oraciones[-1]) < 15:
+        return False
     if len(oraciones) >= 2 or texto.endswith(('.', '!')):
         return True
     return False
 
 def _parece_chiste(texto: str, estricto: bool = False) -> bool:
-    if not texto or len(texto) < 80 or len(texto) > 800:
+    if not texto or len(texto) < 80 or len(texto) > 600:
         return False
     texto_l = texto.lower()
 
@@ -111,15 +174,23 @@ def _parece_chiste(texto: str, estricto: bool = False) -> bool:
     if re.search(patron_malos, texto_l):
         return False
 
+    senales_enciclopedia = sum(1 for s in _SENALES_ENCICLOPEDIA if s in texto_l)
+    if senales_enciclopedia >= 2:
+        return False
+
     empieza_con_guion = bool(re.match(r'^[-–—]', texto.strip()))
-    cantidad_guiones = len(re.findall(r'[-–—]', texto))
-    if empieza_con_guion and cantidad_guiones == 1:
+    cantidad_guiones = len(re.findall(r'(?:^|\n)\s*[-–—]\s', texto))
+    if empieza_con_guion and cantidad_guiones <= 1:
         return False
 
     tiene_exclamacion = '¡' in texto or '!' in texto
     tiene_interrogacion = '¿' in texto or '?' in texto
 
-    tiene_dialogo = bool(re.search(r'[-–—]', texto)) or texto.count(':') >= 2
+    tiene_dialogo = (
+        bool(re.search(r'(?:^|\n)\s*[-–—]\s', texto))
+        or ' — ' in texto
+        or texto.count(':') >= 2
+    )
 
     tiene_palabras_chiste = any(p in texto_l for p in [
         'mamá', 'papá', 'suegra', 'borracho', 'jaimito', 'pepito',
@@ -202,6 +273,10 @@ def _buscar_chiste_online(chistes_guardados: list = None, tema: str = "") -> str
         for chiste_potencial in chistes_en_pagina:
             if chistes_guardados is not None and _buscar_existente(chistes_guardados, chiste_potencial):
                 continue
+            if _esta_rechazado(chiste_potencial):
+                continue
+            if _ya_servido_reciente(chiste_potencial):
+                continue
             return chiste_potencial
 
     return ""
@@ -212,21 +287,44 @@ def borrar_ultimo_chiste() -> bool:
         print("[CHISTE] No hay un chiste reciente en memoria para borrar.")
         return False
 
+    texto_a_rechazar = _ultimo_chiste_mostrado
     with _lock_chistes:
         chistes = _cargar_chistes()
-        chistes_filtrados = [c for c in chistes if c.get("chiste") != _ultimo_chiste_mostrado]
+        chistes_filtrados = [c for c in chistes if c.get("chiste") != texto_a_rechazar]
 
-        if len(chistes) != len(chistes_filtrados):
+        borrado = len(chistes) != len(chistes_filtrados)
+        if borrado:
             _guardar_chistes(chistes_filtrados)
-            _ultimo_chiste_mostrado = ""
-            print("[CHISTE] Último chiste borrado con éxito de chistes.json.")
-            return True
 
-    return False
+    rechazar_chiste(texto_a_rechazar)
+    _ultimo_chiste_mostrado = ""
+    print("[CHISTE] Último chiste borrado y añadido a la lista negra.")
+    return True
+
+def _sanear_sin_lock() -> int:
+    chistes = _cargar_chistes()
+    validos = [c for c in chistes if _parece_chiste(c.get("chiste") or "")]
+    if len(validos) != len(chistes):
+        print(f"[CHISTES] Purga: {len(chistes) - len(validos)} entrada(s) "
+              f"inválida(s) eliminada(s) del almacén.")
+        _guardar_chistes(validos)
+    return len(chistes) - len(validos)
+
+
+def sanear_almacen() -> int:
+    """Elimina del almacén las entradas que ya no pasan el filtro de chiste.
+
+    Devuelve cuántas entradas inválidas se purgaron (p. ej. párrafos de
+    Wikipedia que entraron antes de endurecer los filtros).
+    """
+    with _lock_chistes:
+        return _sanear_sin_lock()
+
 
 def obtener_chiste(tema: str = "") -> str:
     global _ultimo_chiste_mostrado
     with _lock_chistes:
+        _sanear_sin_lock()
         chistes = _cargar_chistes()
 
         if verificar_conexion():
@@ -235,23 +333,40 @@ def obtener_chiste(tema: str = "") -> str:
                 chistes.append({"chiste": chiste_online, "tema": tema, "usos": 1})
                 _guardar_chistes(chistes)
                 _ultimo_chiste_mostrado = chiste_online
+                _historial_servidos.append(chiste_online)
                 return chiste_online
 
         if chistes:
+            utilizables = [
+                c for c in chistes
+                if not _esta_rechazado(c.get("chiste") or "")
+                and not _ya_servido_reciente(c.get("chiste") or "")
+            ]
+            if not utilizables:
+                utilizables = [
+                    c for c in chistes if not _esta_rechazado(c.get("chiste") or "")
+                ]
+            if not utilizables:
+                utilizables = list(chistes)
+
             if tema:
-                candidatos_tema = [c for c in chistes if c.get("tema", "").lower() == tema.lower()]
+                candidatos_tema = [
+                    c for c in utilizables if (c.get("tema") or "").lower() == tema.lower()
+                ]
                 if candidatos_tema:
                     elegido = _elegir_offline(candidatos_tema)
                     elegido["usos"] = elegido.get("usos", 0) + 1
                     _guardar_chistes(chistes)
                     _ultimo_chiste_mostrado = elegido["chiste"]
+                    _historial_servidos.append(elegido["chiste"])
                     return elegido["chiste"]
 
-            elegido = _elegir_offline(chistes)
+            elegido = _elegir_offline(utilizables)
             if elegido:
                 elegido["usos"] = elegido.get("usos", 0) + 1
                 _guardar_chistes(chistes)
                 _ultimo_chiste_mostrado = elegido["chiste"]
+                _historial_servidos.append(elegido["chiste"])
                 return elegido["chiste"]
 
         return "Parece que me he quedado sin chistes y mi conexión falló."

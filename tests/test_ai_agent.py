@@ -9,6 +9,24 @@ class AIAgentPureTests(TestCase):
     def setUpClass(cls):
         cls.mod = importar("services.ai_agent", cls)
 
+    def test_tiene_tema_definido(self):
+        self.assertFalse(self.mod._tiene_tema_definido("pero dime qué es"))
+        self.assertFalse(self.mod._tiene_tema_definido("y ahora qué"))
+        self.assertFalse(self.mod._tiene_tema_definido("dime"))
+        self.assertTrue(self.mod._tiene_tema_definido("qué es Spore"))
+        self.assertTrue(self.mod._tiene_tema_definido(
+            "qué es The Legend of Zelda Ocarina Of Time"))
+
+    def test_info_aprendida_ignora_frases_sin_tema(self):
+        web = importar("services.web_search", self)
+        datos = {
+            "pero dime": "«Dime qué te pasó» es un tema de Wisin & Yandel.",
+            "spore": "Spore es un videojuego de simulación de vida.",
+        }
+        with patch.object(web, "_cargar_info_aprendida", return_value=dict(datos)):
+            self.assertEqual(web._buscar_en_info_aprendida("pero dime qué es"), "")
+            self.assertIn("Spore", web._buscar_en_info_aprendida("spore"))
+
     def test_quitar_etiqueta_voz(self):
         casos = [
             (
@@ -59,6 +77,273 @@ class AIAgentPureTests(TestCase):
                 "¿Qué es Python?"
             )
         )
+
+    def test_consulta_hora_directa(self):
+        for caso in ("hora", "horas", "zerai hora", "dime la hora",
+                     "qué hora es", "hora por favor", "ora",
+                     "y hora", "zerai y hora", "y la hora"):
+            with self.subTest(caso=caso):
+                self.assertTrue(self.mod._es_consulta_hora_directa(caso))
+
+        for caso in ("es hora de dormir", "hora de dormir",
+                     "a esta hora trabajo", "cuéntame un chiste",
+                     "abre la calculadora ahora", "y", "será y"):
+            with self.subTest(caso=caso):
+                self.assertFalse(self.mod._es_consulta_hora_directa(caso))
+
+    def test_multi_intencion_detecta_y_acota(self):
+        self.assertEqual(
+            self.mod._intenciones_directas_presentes("hora y clima"),
+            ["hora", "clima"])
+        self.assertEqual(
+            self.mod._intenciones_directas_presentes("hora hora clima hora clima"),
+            ["hora", "clima"])
+        self.assertEqual(
+            self.mod._intenciones_directas_presentes("dime la hora"),
+            ["hora"])
+        self.assertTrue(self.mod._es_mensaje_solo_intenciones("hora y clima"))
+        self.assertTrue(
+            self.mod._es_mensaje_solo_intenciones("hora hora clima hora clima"))
+        self.assertFalse(self.mod._es_mensaje_solo_intenciones(
+            "recuerda que a esta hora cambia el clima"))
+
+    def test_invocar_ia_multi_devuelve_ambas_respuestas(self):
+        original = self.mod.obtener_clima_actual
+        self.mod.obtener_clima_actual = lambda: "Clima actual en Prueba: 20°C, soleado."
+        try:
+            for caso in ("hora y clima", "hora hora clima hora clima",
+                         "dime la hora y el clima"):
+                with self.subTest(caso=caso):
+                    respuesta = self.mod.invocar_ia(caso)
+                    self.assertIn("Son las", respuesta)
+                    self.assertIn("Clima actual en Prueba", respuesta)
+        finally:
+            self.mod.obtener_clima_actual = original
+
+    def test_consulta_fecha_directa(self):
+        for caso in ("fecha", "zerai fecha", "fecha de hoy", "qué fecha es hoy",
+                     "y fecha", "zerai y fecha"):
+            with self.subTest(caso=caso):
+                self.assertTrue(self.mod._es_consulta_fecha_directa(caso))
+
+        for caso in ("fecha de nacimiento de mi abuela paterna",
+                     "es hora de dormir", "y"):
+            with self.subTest(caso=caso):
+                self.assertFalse(self.mod._es_consulta_fecha_directa(caso))
+
+    def test_es_peticion_investigacion_texto(self):
+        positivos = (
+            "hazme una investigación sobre el queso",
+            "investiga a fondo la historia del queso",
+            "quiero que investigues sobre el clima de Marte",
+            "haz una investigación profunda",
+            "investigación sobre el queso",
+            "profundiza en la historia de la imprenta",
+            "indaga sobre los mayas",
+        )
+        for caso in positivos:
+            with self.subTest(caso=caso):
+                self.assertTrue(self.mod.es_peticion_investigacion_texto(caso))
+
+        negativos = (
+            "qué es la investigación científica",
+            "dime el clima",
+            "cuéntame un chiste",
+            "investigación",
+            "",
+        )
+        for caso in negativos:
+            with self.subTest(caso=caso):
+                self.assertFalse(self.mod.es_peticion_investigacion_texto(caso))
+
+    def test_recortar_cola_trunca(self):
+        truncado = (
+            "El queso es un producto lácteo muy consumido en todo el mundo y "
+            "tiene una historia larga y variada. Su elaboración cambió con los "
+            "siglos y las regiones, como en "
+        )
+        self.assertNotIn("como en", self.mod._recortar_cola_trunca(truncado))
+
+        colon = (
+            "El clima en Torreón es agradable durante casi todo el año y la "
+            "gente suele salir por las tardes a caminar por la ciudad. "
+            "Ahora mismo el reporte del clima indica exactamente lo siguiente:"
+        )
+        self.assertTrue(self.mod._recortar_cola_trunca(colon).endswith("ciudad."))
+
+        completo = (
+            "El queso es un producto lácteo muy consumido en todo el mundo y "
+            "tiene una historia larga. Su elaboración cambió con los siglos."
+        )
+        self.assertEqual(self.mod._recortar_cola_trunca(completo), completo)
+
+        con_codigo = truncado + "```\nprint(1)\n```"
+        self.assertEqual(self.mod._recortar_cola_trunca(con_codigo), con_codigo)
+
+        corto = "Hola, ¿cómo estás?"
+        self.assertEqual(self.mod._recortar_cola_trunca(corto), corto)
+
+    def test_limpiar_respuesta_aplica_recorte_de_cola(self):
+        truncado = (
+            "El queso es un producto lácteo muy consumido en todo el mundo y "
+            "tiene una historia larga y variada. Su elaboración cambió con los "
+            "siglos y las regiones, como en "
+        )
+        salida = self.mod._limpiar_respuesta_chat(
+            truncado, "Zerai", "Usuario", "neutral",
+            "explícame el queso paso a paso")
+        self.assertNotIn("como en", salida)
+
+    def test_chat_max_tokens_corto_suficiente(self):
+        self.assertGreaterEqual(self.mod.CHAT_MAX_TOKENS_CORTO, 120)
+
+    def test_mensaje_poco_claro(self):
+        claros = (
+            "dime el clima",
+            "hora",
+            "qué es el spot?",
+            "cuéntame un chiste",
+            "muy bien",
+            "explícame brevemente por qué el cielo es azul",
+            "me llamo galin g",
+            "qué es lilligant de pokemon",
+            "¿qué es esporre?",
+        )
+        for caso in claros:
+            with self.subTest(caso=caso):
+                self.assertFalse(self.mod._mensaje_poco_claro(caso))
+
+        raros = (
+            "ahí cuánta muchis de",
+            "y",
+            "dime sobre de",
+        )
+        for caso in raros:
+            with self.subTest(caso=caso):
+                self.assertTrue(self.mod._mensaje_poco_claro(caso))
+
+    def test_ventana_historial_api_mas_amplia(self):
+        from langchain_core.messages import HumanMessage as HM, AIMessage as AM
+
+        def _historial(n_turnos=10):
+            h = []
+            for i in range(n_turnos):
+                h.append(HM(content=f"usuario {i}"))
+                h.append(AM(content=f"asistente {i}"))
+            return h
+
+        historial_api = _historial()
+        with patch.object(self.mod, "_api_chat_activo", return_value=True):
+            self.mod._gestionar_ventana_deslizante(historial_api)
+        self.assertEqual(len(historial_api), 20)
+
+        historial_local = _historial()
+        with patch.object(self.mod, "_api_chat_activo", return_value=False):
+            self.mod._gestionar_ventana_deslizante(historial_local)
+        self.assertLess(len(historial_local), 20)
+
+    def test_brevedad_api_permite_mas_oraciones(self):
+        texto = "Uno. Dos. Tres. Cuatro. Cinco."
+        corto = self.mod._limpiar_respuesta_chat(
+            texto, "Zerai", "GalindG", "neutral", "dime algo")
+        largo = self.mod._limpiar_respuesta_chat(
+            texto, "Zerai", "GalindG", "neutral", "dime algo", max_oraciones=4)
+        self.assertNotIn("Tres", corto)
+        self.assertIn("Cuatro", largo)
+        self.assertNotIn("Cinco", largo)
+
+    def test_gate_voz_pide_repetir(self):
+        real = self.mod.cargar_configuracion
+
+        def cfg_local(*a, **k):
+            c = dict(real(*a, **k))
+            c["modo_api_chat"] = False
+            return c
+
+        with patch.object(self.mod, "cargar_configuracion", side_effect=cfg_local):
+            respuesta = self.mod.invocar_ia("ahí cuánta muchis de", de_voz=True)
+        self.assertEqual(
+            respuesta, "No te entendí bien, ¿me lo repites por favor?")
+
+    def test_gate_voz_no_bloquea_herramientas(self):
+        respuesta = self.mod.invocar_ia("hora", de_voz=True)
+        self.assertIn("Son las", respuesta)
+
+    def test_relevancia_contexto(self):
+        consulta = "qué es the legend of zelda o karina of time"
+        contexto = ("Kerygma Flores es una actriz de doblaje mexicana reconocida por "
+                    "poner la voz de Urbosa en The Legend of Zelda: Breath of the Wild.")
+        media = self.mod._relevancia_contexto(consulta, contexto)
+        self.assertGreater(media, 0.3)
+        self.assertLess(media, 0.7)
+
+        self.assertEqual(
+            self.mod._relevancia_contexto(
+                "quién es Kerygma Flores",
+                "Kerygma Flores es una actriz de doblaje y locutora mexicana."),
+            1.0)
+        self.assertEqual(
+            self.mod._relevancia_contexto(
+                "cuál es la capital de Francia",
+                "El clima actual en Torreón: 28°C, despejado."),
+            0.0)
+
+    def _capturar_prompt(self, consulta: str, contexto_web: str,
+                         rol_api=None, internet: bool = True) -> str:
+        capturado = {}
+
+        class LLMFalso:
+            def invoke(self, mensajes):
+                capturado["texto"] = "\n".join(
+                    getattr(m, "content", "") for m in mensajes)
+
+                class R:
+                    content = "ok"
+
+                return R()
+
+        with patch.object(self.mod, "_rol_api_para_modelo", return_value=rol_api), \
+             patch.object(self.mod, "_hay_internet", return_value=internet), \
+             patch.object(self.mod, "obtener_contexto_factual",
+                          return_value=contexto_web), \
+             patch.object(self.mod, "_obtener_llm", return_value=LLMFalso()):
+            self.mod.invocar_ia(consulta)
+        return capturado.get("texto", "")
+
+    def test_web_local_usa_dato_estricto(self):
+        texto = self._capturar_prompt(
+            "qué es the legend of zelda o karina of time",
+            "Kerygma Flores es una actriz de doblaje mexicana reconocida por Urbosa "
+            "en The Legend of Zelda: Breath of the Wild.")
+        self.assertIn("[DATO REAL VERIFICADO DE INTERNET", texto)
+
+    def test_web_sin_relevancia_ignora_dato(self):
+        contexto = "El clima actual en Torreón: 28°C, cielo parcialmente cubierto."
+        texto = self._capturar_prompt(
+            "cuál es la capital de Francia", contexto, rol_api=None)
+        self.assertIn("no devolvió datos claros", texto)
+        self.assertNotIn(contexto, texto)
+
+    def test_web_relevante_local_estricto(self):
+        texto = self._capturar_prompt(
+            "quién es Kerygma Flores",
+            "Kerygma Flores es una actriz de doblaje y locutora comercial mexicana.")
+        self.assertIn("[DATO REAL VERIFICADO DE INTERNET", texto)
+
+    def test_web_api_irrelevante_no_inyecta(self):
+        texto = self._capturar_prompt(
+            "qué es the legend of zelda o karina of time",
+            "Kerygma Flores es una actriz de doblaje mexicana reconocida por Urbosa "
+            "en The Legend of Zelda: Breath of the Wild.",
+            rol_api="chat")
+        self.assertIn("no dio datos claros", texto)
+        self.assertNotIn("[INFORMACIÓN DE INTERNET", texto)
+
+    def test_web_api_sin_datos_usa_conocimiento(self):
+        texto = self._capturar_prompt(
+            "quién es Kerygma Flores", "", rol_api="chat")
+        self.assertIn("Responde con tu propio conocimiento", texto)
+        self.assertNotIn("no tienes ese dato confirmado", texto)
 
     def test_detectar_apertura_directa(self):
         programas = {

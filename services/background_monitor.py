@@ -43,7 +43,13 @@ class SystemMonitor:
                     msg_rec = config.get("mensaje_recordatorio", "¡Es hora de tu recordatorio!")
                     self.callback_gui(f" {msg_rec}: {t['descripcion']}")
 
-                    texto = generar_reaccion_autonoma(f"El usuario acaba de recibir este recordatorio en pantalla: '{t['descripcion']}'. Escribe SOLO UNA FRASE corta preguntándole si ya lo va a hacer o dándole ánimos. NUNCA uses formato JSON ni código.")
+                    texto = generar_reaccion_autonoma(
+                        f"El usuario acaba de recibir este recordatorio en pantalla: "
+                        f"'{t['descripcion']}'. El recordatorio es PARA EL USUARIO: "
+                        f"recuérdaselo en segunda persona ('tienes que…', 'te toca…', "
+                        f"'debiste…'); PROHIBIDO decirlo como si fuera una tarea tuya "
+                        f"('tengo que…'). Escribe SOLO UNA FRASE corta preguntándole si ya "
+                        f"lo va a hacer o dándole ánimos. NUNCA uses formato JSON ni código.")
                     if texto: self.callback_gui(texto)
             except Exception:
                 pass

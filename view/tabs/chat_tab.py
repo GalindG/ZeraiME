@@ -1,17 +1,27 @@
 import os
 import threading
+import tkinter as tk
 from datetime import datetime
 import re
 import customtkinter as ctk
 from tkinter import filedialog
 from PIL import Image
+from view.tooltip import aplicar as aplicar_tooltip
 from services.voice.voice_output import hablar, detener_habla, asegurar_piper_y_voz_default
+from services.voice.voice_input import separar_marcador_dictado
 from utils.file_reader import extraer_texto_archivo
 from services.ai_agent import (
     invocar_ia, reiniciar_memoria, liberar_vram, precargar_modelo_chat,
     deshacer_ultimo_turno, editar_ultimo_mensaje_ia,
-    generar_investigacion_profunda,
+    generar_investigacion_profunda, es_peticion_investigacion_texto,
+    descargar_modelo_local,
 )
+from services.web_search import verificar_conexion
+from model.constantes import (
+    MODELO_CHAT, MODELO_CODIGO, obtener_config_api,
+    api_key_configurada, guardar_config_api,
+)
+from model.config_manager import guardar_configuracion
 from services.background_monitor import SystemMonitor
 from services.image_vision import generar_descripcion_visual
 from services.context_injector import inyectar_identidad_oculta
@@ -25,46 +35,48 @@ from model.code_verifier import verificar_codigo
 from view.floating_bubble import ClipboardWatcher
 import difflib
 
-COLOR_BG_CHAT = "#15181C"
-COLOR_BUBBLE_USUARIO = "#22303C"
-COLOR_BUBBLE_IA = "#16302E"
-COLOR_BUBBLE_SISTEMA = "#2B2412"
-COLOR_ACCENT_USUARIO = "#7FB3E8"
-COLOR_ACCENT_IA = "#4FD1C5"
+COLOR_BG_CHAT = "#17121F"
+COLOR_BUBBLE_USUARIO = "#2A2440"
+COLOR_BUBBLE_IA = "#2E1B2E"
+COLOR_BUBBLE_SISTEMA = "#2E2417"
+COLOR_ACCENT_USUARIO = "#C4B0F5"
+COLOR_ACCENT_IA = "#F4A9CF"
 COLOR_ACCENT_SISTEMA = "#E0B84B"
-COLOR_TEXTO_HORA = "#6B7280"
-COLOR_AVATAR_USUARIO = "#3B5D7A"
-COLOR_AVATAR_IA = "#1F5A55"
-COLOR_BTN_LIBERAR = "#4A5568"
-COLOR_BTN_LIBERAR_HOVER = "#37424F"
-COLOR_BTN_DESPERTAR = "#2B7A78"
-COLOR_BTN_DESPERTAR_HOVER = "#1F5A58"
-COLOR_BTN_APAGAR = "#8B3A3A"
-COLOR_BTN_APAGAR_HOVER = "#6B2C2C"
-COLOR_BTN_DETENER = "#B8860B"
-COLOR_BTN_DETENER_HOVER = "#8B6508"
-COLOR_BTN_ADJUNTAR = "#4682B4"
-COLOR_BTN_ADJUNTAR_HOVER = "#315F86"
-COLOR_BTN_CODIGO = "#2B7A78"
-COLOR_BTN_IMAGEN = "#7A5C2B"
-COLOR_BTN_IMAGEN_HOVER = "#5A431F"
-COLOR_BTN_INVESTIGAR = "#6B4FA0"
-COLOR_BTN_INVESTIGAR_HOVER = "#563F7E"
-COLOR_BUBBLE_INVESTIGACION = "#132C3E"
-COLOR_ACCENT_INVESTIGACION = "#8AB4F8"
+COLOR_TEXTO_HORA = "#8D8299"
+COLOR_AVATAR_USUARIO = "#5A4A8A"
+COLOR_AVATAR_IA = "#A83A80"
+COLOR_ROSA_SUAVE = "#F4A9CF"
+COLOR_MORADO_SUAVE = "#AC8FE8"
+COLOR_PILL_FONDO = "#241C31"
+COLOR_PILL_BORDE = "#3A2C4E"
+COLOR_ICONO_FONDO = "#241C31"
+COLOR_ICONO_HOVER = "#3A2C4E"
+COLOR_ICONO_TEXTO = "#CFC2DA"
+COLOR_CODE_BG = "#1A1424"
+COLOR_BTN_DESPERTAR = "#C2438D"
+COLOR_BTN_DESPERTAR_HOVER = "#9E3577"
+COLOR_BTN_ADJUNTAR = "#7A5C9E"
+COLOR_BTN_ADJUNTAR_HOVER = "#5E4880"
+COLOR_BUBBLE_INVESTIGACION = "#241F3E"
+COLOR_ACCENT_INVESTIGACION = "#C4B0F5"
+COLOR_MENU_FONDO = "#241C31"
+COLOR_MENU_TEXTO = "#EFE8F6"
 
 
 MARGEN_BURBUJA_PX = 160
 WRAPLENGTH_MINIMO_PX = 220
 
 class ChatTab(ctk.CTkFrame):
-    def __init__(self, master, config: dict, on_voz_cambiada=None):
+    def __init__(self, master, config: dict, on_voz_cambiada=None, on_hablar_ahora=None):
         super().__init__(master, fg_color="transparent")
         self.config = config
         self.archivo_adjunto = None
         self.generacion_abortada = False
         self._bubble_labels: list = []
         self._resize_after_id = None
+        self._on_hablar_ahora = on_hablar_ahora
+        self._var_modo_codigo = tk.BooleanVar(value=False)
+        self._cola_voz_pendiente: list = []
 
         self.transcript_lines: list[str] = []
         self._mensajes: list[dict] = []
@@ -88,6 +100,8 @@ class ChatTab(ctk.CTkFrame):
 
         self.scroll_chat.bind("<Configure>", self._on_chat_resize, add="+")
         self.after(0, self._fijar_tamano_minimo_ventana)
+        self._hero_widget = None
+        self._mostrar_hero()
 
     _PATRON_LENGUAJE_JAVA = re.compile(r"\b(public\s+class|System\.out|void\s+main|package\s+\w+)\b")
     _PATRON_LENGUAJE_PYTHON = re.compile(r"\b(def\s+\w+\s*\(|import\s+\w+|print\s*\()")
@@ -169,7 +183,8 @@ class ChatTab(ctk.CTkFrame):
 
             ventana.destroy()
 
-            self.chk_modo_codigo.select()
+            self._var_modo_codigo.set(True)
+            self._sincronizar_chip_codigo()
             self._agregar_burbuja("Tú", mensaje_final, tipo="usuario")
             self._bloquear_ui(procesando=True)
 
@@ -185,6 +200,26 @@ class ChatTab(ctk.CTkFrame):
 
         ctk.CTkButton(ventana, text="Enviar al asistente el código", command=ensamblar_y_enviar).pack(pady=(0, 20))
 
+    def _crear_boton_icono(self, parent, texto: str, comando, tooltip: str = "", ancho: int = 34):
+        btn = ctk.CTkButton(
+            parent, text=texto, width=ancho, height=30, corner_radius=8,
+            fg_color=COLOR_ICONO_FONDO, hover_color=COLOR_ICONO_HOVER,
+            border_width=1, border_color=COLOR_PILL_BORDE,
+            font=ctk.CTkFont(size=14), text_color=COLOR_ICONO_TEXTO,
+            cursor="hand2", command=comando,
+        )
+        btn.pack(side="left", padx=(0, 6))
+        if tooltip:
+            aplicar_tooltip(btn, tooltip)
+        return btn
+
+    def _crear_menu_oscuro(self):
+        return Menu(
+            self, tearoff=0, bg=COLOR_MENU_FONDO, fg=COLOR_MENU_TEXTO,
+            activebackground=COLOR_BTN_DESPERTAR, activeforeground="white",
+            borderwidth=0,
+        )
+
     def _construir_widgets(self):
         barra_superior = ctk.CTkFrame(self, fg_color="transparent")
         barra_superior.pack(fill="x", padx=14, pady=(14, 8))
@@ -192,84 +227,74 @@ class ChatTab(ctk.CTkFrame):
         grupo_izq = ctk.CTkFrame(barra_superior, fg_color="transparent")
         grupo_izq.pack(side="left")
 
-        self.btn_despertar = ctk.CTkButton(
-            grupo_izq, text="⚡ Despertar", width=110, corner_radius=8,
-            fg_color=COLOR_BTN_DESPERTAR, hover_color=COLOR_BTN_DESPERTAR_HOVER,
-            command=self._despertar_modelo
+        self.pill_estado = ctk.CTkFrame(
+            grupo_izq, fg_color=COLOR_PILL_FONDO, corner_radius=12,
+            border_width=1, border_color=COLOR_PILL_BORDE,
         )
-        self.btn_despertar.pack(side="left", padx=(0, 8))
-
-        self.btn_apagar = ctk.CTkButton(
-            grupo_izq, text="💤 Apagar", width=100, corner_radius=8,
-            fg_color=COLOR_BTN_APAGAR, hover_color=COLOR_BTN_APAGAR_HOVER,
-            command=self._apagar_modelo
-        )
-        self.btn_apagar.pack(side="left", padx=(0, 8))
-
-        self.btn_detener = ctk.CTkButton(
-            grupo_izq, text="🛑 Detener", width=90, corner_radius=8,
-            fg_color=COLOR_BTN_DETENER, hover_color=COLOR_BTN_DETENER_HOVER, state="disabled",
-            command=self._detener_generacion
-        )
-        self.btn_detener.pack(side="left")
-
-        self.btn_liberar_ram = ctk.CTkButton(
-            grupo_izq, text="🧹 Liberar RAM", width=130, corner_radius=8,
-            fg_color=COLOR_BTN_LIBERAR, hover_color=COLOR_BTN_LIBERAR_HOVER,
-            command=self._liberar_ram_manual
-        )
-        self.btn_liberar_ram.pack(side="left", padx=(8, 0))
-
-        self.btn_toggle_voz = ctk.CTkButton(
-            grupo_izq, text="Voz activada", width=130, corner_radius=8,
-            fg_color=COLOR_BTN_LIBERAR, hover_color=COLOR_BTN_LIBERAR_HOVER,
-            command=self._alternar_voz
-        )
-        self.btn_toggle_voz.pack(side="left", padx=(8, 0))
-
+        self.pill_estado.pack(side="left", padx=(0, 8))
         self.lbl_estado = ctk.CTkLabel(
-            barra_superior, text="⚪ Modelo dormido",
-            font=ctk.CTkFont(size=12), text_color="gray60"
+            self.pill_estado, text="⚪ Dormido",
+            font=ctk.CTkFont(size=12), text_color="#A79BB8"
         )
-        self.lbl_estado.pack(side="left", padx=(16, 0))
+        self.lbl_estado.pack(padx=10, pady=4)
+        aplicar_tooltip(self.pill_estado, "Estado del modelo de chat")
+        aplicar_tooltip(self.lbl_estado, "Estado del modelo de chat")
+
+        self.pill_escucha = ctk.CTkFrame(
+            grupo_izq, fg_color=COLOR_PILL_FONDO, corner_radius=12,
+            border_width=1, border_color=COLOR_PILL_BORDE,
+        )
+        self.pill_escucha.pack(side="left", padx=(0, 8))
+        self.lbl_escucha = ctk.CTkLabel(
+            self.pill_escucha, text="🎙 Escuchando",
+            font=ctk.CTkFont(size=12), text_color=COLOR_ROSA_SUAVE
+        )
+        self.lbl_escucha.pack(padx=10, pady=4)
+        aplicar_tooltip(self.pill_escucha, "Escucha continua: di \"Zerai\" + tu mensaje")
+        aplicar_tooltip(self.lbl_escucha, "Escucha continua: di \"Zerai\" + tu mensaje")
+
+        self.btn_despertar = self._crear_boton_icono(
+            grupo_izq, "⚡", self._despertar_modelo, "Despertar modelo (cargarlo en memoria)")
+        self.btn_apagar = self._crear_boton_icono(
+            grupo_izq, "💤", self._apagar_modelo, "Apagar modelo (liberar memoria)")
+        self.btn_detener = self._crear_boton_icono(
+            grupo_izq, "⏹", self._detener_generacion, "Detener generación")
+        self.btn_detener.configure(state="disabled")
+        self.btn_liberar_ram = self._crear_boton_icono(
+            grupo_izq, "🧹", self._liberar_ram_manual, "Liberar RAM/VRAM")
+
+        self.btn_toggle_voz = self._crear_boton_icono(
+            grupo_izq, "🔊", self._alternar_voz, "Voz de Zerai activada (clic para silenciar)")
+        self._pintar_boton_voz()
+
+        self.btn_api_chat = self._crear_boton_icono(
+            grupo_izq, "🌐", self._alternar_api_chat,
+            "Modo API — chat (reemplaza Gemma por la API)", ancho=40)
+        self.btn_api_code = self._crear_boton_icono(
+            grupo_izq, "🧩", self._alternar_api_code,
+            "Modo API — código (reemplaza Qwen por la API)", ancho=40)
+        self.btn_config_api = self._crear_boton_icono(
+            grupo_izq, "⚙", self._abrir_config_api,
+            "Configuración del Modo API (opciones y credenciales)", ancho=40)
+        self._pintar_botones_api()
 
         grupo_der = ctk.CTkFrame(barra_superior, fg_color="transparent")
         grupo_der.pack(side="right")
 
-        ctk.CTkButton(
-            grupo_der, text="Nuevo", width=110, corner_radius=8,
-            fg_color="transparent", border_width=1, border_color="gray40", text_color="gray70",
-            hover_color="#242424",
-            command=self._nuevo_chat
-        ).pack(side="right", padx=(8, 0))
-
-        self.btn_copiar_chat = ctk.CTkButton(
-            grupo_der, text="Copiar chat", width=120, corner_radius=8,
-            fg_color="transparent", border_width=1, border_color="gray40", text_color="gray70",
-            hover_color="#242424",
-            command=self._copiar_chat_completo
-        )
-        self.btn_copiar_chat.pack(side="right")
-
-        self.btn_regenerar = ctk.CTkButton(
-            grupo_der, text="↻", width=130, corner_radius=8,
-            fg_color="transparent", border_width=1, border_color="gray40", text_color="gray70",
-            hover_color="#242424",
-            command=self._regenerar_ultima_respuesta
-        )
-        self.btn_regenerar.pack(side="right", padx=(0, 8))
+        self.btn_overflow = self._crear_boton_icono(
+            grupo_der, "⋯", self._abrir_menu_overflow, "Más acciones del chat")
 
         self.scroll_chat = ctk.CTkScrollableFrame(self, fg_color=COLOR_BG_CHAT, corner_radius=12)
         self.scroll_chat.pack(fill="both", expand=True, padx=14, pady=(0, 8))
 
-        self.lbl_toast = ctk.CTkLabel(self, text="", font=ctk.CTkFont(size=11), text_color="gray50")
+        self.lbl_toast = ctk.CTkLabel(self, text="", font=ctk.CTkFont(size=11), text_color="#7E7191")
         self.lbl_toast.pack(fill="x", padx=18)
 
         frame_inferior = ctk.CTkFrame(self, fg_color="transparent")
         frame_inferior.pack(fill="x", padx=14, pady=(4, 14))
         frame_inferior.grid_columnconfigure(1, weight=1)
 
-        self.frame_chip = ctk.CTkFrame(frame_inferior, fg_color="#20262B", corner_radius=8)
+        self.frame_chip = ctk.CTkFrame(frame_inferior, fg_color="#2A2138", corner_radius=8)
         self.lbl_archivo = ctk.CTkLabel(self.frame_chip, text="", font=ctk.CTkFont(size=12))
         self.lbl_archivo.pack(side="left", padx=(10, 4), pady=6)
         ctk.CTkButton(
@@ -278,69 +303,61 @@ class ChatTab(ctk.CTkFrame):
             command=self._quitar_archivo
         ).pack(side="left", padx=(0, 8), pady=6)
 
+        self.lbl_chip_codigo = ctk.CTkLabel(
+            frame_inferior, text="💻 código", font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=COLOR_ROSA_SUAVE, fg_color=COLOR_PILL_FONDO, corner_radius=8,
+        )
+
         fila_controles = ctk.CTkFrame(frame_inferior, fg_color="transparent")
         fila_controles.grid(row=1, column=0, columnspan=5, sticky="ew")
-        fila_controles.grid_columnconfigure(2, weight=1)
+        fila_controles.grid_columnconfigure(1, weight=1)
 
         self.btn_adjuntar = ctk.CTkButton(
-            fila_controles, text="📎", width=40, corner_radius=8,
+            fila_controles, text="📎", width=40, height=38, corner_radius=10,
             fg_color=COLOR_BTN_ADJUNTAR, hover_color=COLOR_BTN_ADJUNTAR_HOVER,
+            cursor="hand2",
             command=self._adjuntar_archivo
         )
         self.btn_adjuntar.grid(row=0, column=0, padx=(0, 8))
-
-        self.chk_modo_codigo = ctk.CTkCheckBox(
-            fila_controles, text="Modo código", font=ctk.CTkFont(size=12),
-            width=100, checkbox_width=18, checkbox_height=18,
-            fg_color=COLOR_BTN_CODIGO, hover_color=COLOR_BTN_DESPERTAR_HOVER,
-        )
-        self.chk_modo_codigo.grid(row=0, column=1, padx=(0, 8))
+        aplicar_tooltip(self.btn_adjuntar, "Adjuntar documento (PDF, DOCX, TXT)")
 
         self.entry_mensaje = ctk.CTkEntry(
             fila_controles, corner_radius=10, height=38,
-            placeholder_text="Escribe tu mensaje o instrucción para el archivo..."
+            placeholder_text="Escríbeme… o di \"Zerai\" + tu mensaje 🎙"
         )
-        self.entry_mensaje.grid(row=0, column=2, sticky="ew", padx=(0, 8))
+        self.entry_mensaje.grid(row=0, column=1, sticky="ew", padx=(0, 8))
         self.entry_mensaje.bind("<Return>", lambda _evento: self._enviar_mensaje())
 
+        self.btn_mic_manual = ctk.CTkButton(
+            fila_controles, text="🎙", width=40, height=38, corner_radius=10,
+            fg_color=COLOR_ICONO_FONDO, hover_color=COLOR_ICONO_HOVER,
+            border_width=1, border_color=COLOR_PILL_BORDE,
+            font=ctk.CTkFont(size=16), text_color=COLOR_ICONO_TEXTO,
+            cursor="hand2",
+            command=self._hablar_ahora_manual
+        )
+        self.btn_mic_manual.grid(row=0, column=2, padx=(0, 8))
+        aplicar_tooltip(self.btn_mic_manual, "Hablar ahora (grabar y soltar para transcribir)")
+
         self.btn_enviar = ctk.CTkButton(
-            fila_controles, text="Enviar", width=80, height=38, corner_radius=10,
+            fila_controles, text="➤ Enviar", width=96, height=38, corner_radius=10,
+            cursor="hand2",
             command=self._enviar_mensaje
         )
         self.btn_enviar.grid(row=0, column=3, padx=(0, 8))
 
-        self.btn_codigo = ctk.CTkButton(
-            fila_controles, text="💻", width=40, height=38, corner_radius=10,
-            fg_color=COLOR_BTN_CODIGO, hover_color=COLOR_BTN_DESPERTAR_HOVER,
-            command=self._abrir_menu_codigo
+        self.btn_tools = ctk.CTkButton(
+            fila_controles, text="＋", width=40, height=38, corner_radius=10,
+            fg_color=COLOR_ICONO_FONDO, hover_color=COLOR_ICONO_HOVER,
+            border_width=1, border_color=COLOR_PILL_BORDE,
+            font=ctk.CTkFont(size=18, weight="bold"), text_color=COLOR_ICONO_TEXTO,
+            cursor="hand2",
+            command=self._abrir_menu_herramientas
         )
-        self.btn_codigo.grid(row=0, column=4, padx=(0, 8))
+        self.btn_tools.grid(row=0, column=4)
+        aplicar_tooltip(self.btn_tools, "Herramientas: código, imagen, buscador, investigación")
 
-        self.btn_imagen = ctk.CTkButton(
-            fila_controles, text="🖼️", width=40, height=38, corner_radius=10,
-            fg_color=COLOR_BTN_IMAGEN, hover_color=COLOR_BTN_IMAGEN_HOVER,
-            command=self._abrir_menu_imagen
-        )
-        self.btn_imagen.grid(row=0, column=5)
-
-        self.btn_buscador = ctk.CTkButton(
-            fila_controles, text="🔍", width=40, height=38, corner_radius=10,
-            fg_color="#2B5A8B", hover_color="#1F4266",
-            command=self._abrir_menu_buscador_archivos
-        )
-        self.btn_buscador.grid(row=0, column=6, padx=(8, 0))
-
-        self.btn_investigar = ctk.CTkButton(
-            fila_controles,
-            text="🧠",
-            width=40,
-            height=38,
-            corner_radius=10,
-            fg_color=COLOR_BTN_INVESTIGAR,
-            hover_color=COLOR_BTN_INVESTIGAR_HOVER,
-            command=self._enviar_investigacion
-        )
-        self.btn_investigar.grid(row=0, column=7, padx=(8, 0))
+        self._sincronizar_chip_codigo()
 
     def _fijar_tamano_minimo_ventana(self):
         try:
@@ -380,6 +397,283 @@ class ChatTab(ctk.CTkFrame):
             except Exception:
                 pass
 
+    def _abrir_menu_overflow(self):
+        menu = self._crear_menu_oscuro()
+        menu.add_command(label="📝  Nuevo chat", command=self._nuevo_chat)
+        menu.add_command(label="📋  Copiar chat completo", command=self._copiar_chat_completo)
+        menu.add_command(label="↻  Regenerar última respuesta", command=self._regenerar_ultima_respuesta)
+        try:
+            x = self.btn_overflow.winfo_rootx()
+            y = self.btn_overflow.winfo_rooty() + self.btn_overflow.winfo_height() + 6
+            menu.tk_popup(x, y)
+        except Exception:
+            pass
+
+    def _abrir_menu_herramientas(self):
+        menu = self._crear_menu_oscuro()
+        menu.add_checkbutton(
+            label="💻  Modo código", variable=self._var_modo_codigo,
+            command=self._sincronizar_chip_codigo,
+        )
+        menu.add_separator()
+        menu.add_command(label="🛠  Depurador de código…", command=self._abrir_menu_codigo)
+        menu.add_command(label="🖼  Enviar imagen…", command=self._abrir_menu_imagen)
+        menu.add_command(label="🔍  Buscador de archivos…", command=self._abrir_menu_buscador_archivos)
+        menu.add_command(label="🧠  Investigación profunda", command=self._enviar_investigacion)
+        try:
+            x = self.btn_tools.winfo_rootx()
+            y = self.btn_tools.winfo_rooty() - 190
+            menu.tk_popup(x, y)
+        except Exception:
+            pass
+
+    def _sincronizar_chip_codigo(self):
+        try:
+            if self._var_modo_codigo.get():
+                self.lbl_chip_codigo.grid(row=0, column=6, sticky="w", padx=(8, 0), pady=(0, 6))
+            else:
+                self.lbl_chip_codigo.grid_forget()
+        except Exception:
+            pass
+
+    def _hablar_ahora_manual(self):
+        if self._on_hablar_ahora is not None:
+            try:
+                self._on_hablar_ahora(self.btn_mic_manual)
+            except Exception:
+                pass
+        else:
+            self._mostrar_toast("Grabación manual no disponible")
+
+    def _pintar_boton_voz(self):
+        try:
+            if self.voz_activada:
+                self.btn_toggle_voz.configure(text="🔊")
+                aplicar_tooltip(self.btn_toggle_voz, "Voz de Zerai activada (clic para silenciar)")
+            else:
+                self.btn_toggle_voz.configure(text="🔇")
+                aplicar_tooltip(self.btn_toggle_voz, "Voz de Zerai silenciada (clic para activar)")
+        except Exception:
+            pass
+
+    # -------------------------------------------------- Modo API
+
+    def _pintar_boton_api(self, boton, activo: bool, tooltip: str):
+        try:
+            if activo:
+                boton.configure(fg_color=COLOR_BTN_DESPERTAR, text_color="#FFFFFF",
+                                border_color=COLOR_ROSA_SUAVE)
+                aplicar_tooltip(boton, f"{tooltip} — ACTIVO")
+            else:
+                boton.configure(fg_color=COLOR_ICONO_FONDO, text_color=COLOR_ICONO_TEXTO,
+                                border_color=COLOR_PILL_BORDE)
+                aplicar_tooltip(boton, f"{tooltip} — apagado")
+        except Exception:
+            pass
+
+    def _pintar_botones_api(self):
+        try:
+            api_chat = bool(self.config.get("modo_api_chat", False))
+            api_code = bool(self.config.get("modo_api_codigo", False))
+        except Exception:
+            api_chat = api_code = False
+        self._pintar_boton_api(
+            self.btn_api_chat, api_chat,
+            "Modo API — chat (reemplaza Gemma por la API)")
+        self._pintar_boton_api(
+            self.btn_api_code, api_code,
+            "Modo API — código (reemplaza Qwen por la API)")
+
+    def _puede_activar_api(self, mostrar_aviso: bool = True) -> bool:
+        if not verificar_conexion():
+            if mostrar_aviso:
+                self._mostrar_toast("No hay internet para usar el modo API")
+            return False
+        api = obtener_config_api()
+        if not api_key_configurada(api["api_key"]):
+            if mostrar_aviso:
+                self._mostrar_toast("Configura tu API en ⚙ antes de activar el Modo API")
+            return False
+        return True
+
+    def _guardar_config_perfil(self) -> bool:
+        try:
+            guardar_configuracion(self.config)
+            return True
+        except Exception as e:
+            print(f"[MODO API] No se pudo guardar la configuración: {e}")
+            self._mostrar_toast("No se pudo guardar la configuración")
+            return False
+
+    def _activar_modo_api(self, clave: str) -> None:
+        self.config[clave] = True
+        self._guardar_config_perfil()
+        modelo_local = MODELO_CHAT if clave == "modo_api_chat" else MODELO_CODIGO
+        threading.Thread(
+            target=descargar_modelo_local, args=(modelo_local,), daemon=True
+        ).start()
+
+    def _alternar_modo_api(self, clave: str, etiqueta: str) -> None:
+        if not bool(self.config.get(clave, False)):
+            if not self._puede_activar_api():
+                return
+            self._activar_modo_api(clave)
+            self._mostrar_toast(f"Modo API ({etiqueta}) activado")
+        else:
+            self.config[clave] = False
+            self._guardar_config_perfil()
+            self._mostrar_toast(f"Modo API ({etiqueta}) desactivado")
+        self._pintar_botones_api()
+
+    def _alternar_api_chat(self):
+        self._alternar_modo_api("modo_api_chat", "chat")
+
+    def _alternar_api_code(self):
+        self._alternar_modo_api("modo_api_codigo", "código")
+
+    def _on_switch_api(self, clave: str, switch) -> None:
+        deseado = bool(switch.get())
+        if deseado and clave in ("modo_api_chat", "modo_api_codigo"):
+            if not self._puede_activar_api():
+                switch.deselect()
+                return
+            self._activar_modo_api(clave)
+        else:
+            self.config[clave] = deseado
+            self._guardar_config_perfil()
+        self._pintar_botones_api()
+
+    def _abrir_config_api(self):
+        ventana = ctk.CTkToplevel(self)
+        ventana.title("Modo API — configuración")
+        ventana.geometry("480x620")
+        ventana.minsize(440, 560)
+        ventana.transient(self.winfo_toplevel())
+        ventana.grab_set()
+        ventana.configure(fg_color=COLOR_BG_CHAT)
+
+        scroll = ctk.CTkScrollableFrame(ventana, fg_color="transparent")
+        scroll.pack(fill="both", expand=True, padx=16, pady=16)
+
+        ctk.CTkLabel(
+            scroll, text="Modo API", anchor="w",
+            font=ctk.CTkFont(size=16, weight="bold"), text_color="#EFE8F6",
+        ).pack(fill="x", pady=(0, 2))
+        ctk.CTkLabel(
+            scroll,
+            text="Usa una API compatible con OpenAI (DeepSeek, OpenAI, Groq…). "
+                 "Los modelos locales siguen usando internet con normalidad; "
+                 "el Modo API solo cambia quién genera el texto.",
+            anchor="w", justify="left", wraplength=420,
+            font=ctk.CTkFont(size=11), text_color="#A79BB8",
+        ).pack(fill="x", pady=(0, 10))
+
+        ctk.CTkLabel(
+            scroll, text="¿Qué usa la API?", anchor="w",
+            font=ctk.CTkFont(size=13, weight="bold"), text_color="#EFE8F6",
+        ).pack(fill="x", pady=(0, 6))
+
+        switches = [
+            ("modo_api_chat", "Chat por API (reemplaza Gemma)"),
+            ("modo_api_codigo", "Código por API (reemplaza Qwen)"),
+            ("api_para_clima", "Usar API para el clima"),
+            ("api_para_reacciones", "Usar API para reacciones (batería/recordatorios)"),
+            ("api_para_investigacion", "Usar API para investigación profunda"),
+        ]
+        for clave, etiqueta in switches:
+            sw = ctk.CTkSwitch(
+                scroll, text=etiqueta, font=ctk.CTkFont(size=12))
+            sw.configure(command=lambda c=clave, s=sw: self._on_switch_api(c, s))
+            if self.config.get(clave, False):
+                sw.select()
+            else:
+                sw.deselect()
+            sw.pack(anchor="w", pady=(0, 6))
+
+        ctk.CTkFrame(scroll, height=1, fg_color=COLOR_PILL_BORDE).pack(
+            fill="x", pady=(8, 10))
+
+        ctk.CTkLabel(
+            scroll, text="Credenciales de la API", anchor="w",
+            font=ctk.CTkFont(size=13, weight="bold"), text_color="#EFE8F6",
+        ).pack(fill="x", pady=(0, 6))
+
+        api = obtener_config_api()
+
+        ctk.CTkLabel(scroll, text="API key", anchor="w",
+                     font=ctk.CTkFont(size=11), text_color="#A79BB8").pack(fill="x")
+        entry_key = ctk.CTkEntry(scroll, show="*", placeholder_text="(pon tu api aqui)")
+        entry_key.insert(0, api["api_key"] if api_key_configurada(api["api_key"]) else "")
+        entry_key.pack(fill="x", pady=(2, 8))
+
+        ctk.CTkLabel(scroll, text="Base URL", anchor="w",
+                     font=ctk.CTkFont(size=11), text_color="#A79BB8").pack(fill="x")
+        entry_base = ctk.CTkEntry(scroll, placeholder_text="https://api.deepseek.com/v1")
+        entry_base.insert(0, api["base_url"])
+        entry_base.pack(fill="x", pady=(2, 8))
+
+        ctk.CTkLabel(scroll, text="Modelo para chat", anchor="w",
+                     font=ctk.CTkFont(size=11), text_color="#A79BB8").pack(fill="x")
+        entry_modelo_chat = ctk.CTkEntry(scroll, placeholder_text="deepseek-chat")
+        entry_modelo_chat.insert(0, api["modelo_chat"])
+        entry_modelo_chat.pack(fill="x", pady=(2, 8))
+
+        ctk.CTkLabel(scroll, text="Modelo para código", anchor="w",
+                     font=ctk.CTkFont(size=11), text_color="#A79BB8").pack(fill="x")
+        entry_modelo_code = ctk.CTkEntry(scroll, placeholder_text="deepseek-chat")
+        entry_modelo_code.insert(0, api["modelo_codigo"])
+        entry_modelo_code.pack(fill="x", pady=(2, 8))
+
+        lbl_estado = ctk.CTkLabel(scroll, text="", font=ctk.CTkFont(size=11),
+                                  text_color="#A79BB8")
+        lbl_estado.pack(fill="x", pady=(2, 6))
+
+        def _limpiar_estado():
+            try:
+                if ventana.winfo_exists():
+                    lbl_estado.configure(text="")
+            except Exception:
+                pass
+
+        def guardar():
+            guardar_config_api(
+                api_key=entry_key.get(),
+                base_url=entry_base.get(),
+                modelo_chat=entry_modelo_chat.get(),
+                modelo_codigo=entry_modelo_code.get(),
+            )
+            try:
+                lbl_estado.configure(text="Credenciales guardadas.", text_color="#3CB371")
+                ventana.after(2500, _limpiar_estado)
+            except Exception:
+                pass
+
+        fila = ctk.CTkFrame(scroll, fg_color="transparent")
+        fila.pack(fill="x", pady=(4, 4))
+        ctk.CTkButton(fila, text="💾 Guardar API", command=guardar).pack(side="left")
+        ctk.CTkButton(
+            fila, text="Cerrar", fg_color="transparent", border_width=1,
+            border_color=COLOR_PILL_BORDE, text_color="#CFC2DA",
+            hover_color=COLOR_ICONO_HOVER, command=ventana.destroy,
+        ).pack(side="left", padx=(8, 0))
+
+    def set_estado_escucha(self, estado: str):
+        mapa = {
+            "inactivo": ("🎙 Pausado", "#7E7191", COLOR_PILL_BORDE),
+            "escuchando": ("🎙 Escuchando", COLOR_ROSA_SUAVE, COLOR_PILL_BORDE),
+            "capturando": ("🎙 Te escucho…", "#FFFFFF", COLOR_BTN_DESPERTAR),
+            "interrumpido": ("🤫 Te escucho", COLOR_ROSA_SUAVE, COLOR_BTN_DESPERTAR),
+            "despertado": ("✨ ¡Zerai!", "#FFFFFF", COLOR_BTN_DESPERTAR),
+            "cargando_modelo": ("🎙 Preparando…", "#A79BB8", COLOR_PILL_BORDE),
+            "error_modelo": ("🎙 No disponible", "#E06666", COLOR_PILL_BORDE),
+        }
+        texto, color, borde = mapa.get(estado, ("🎙 Escuchando", COLOR_ROSA_SUAVE, COLOR_PILL_BORDE))
+        try:
+            self.lbl_escucha.configure(text=texto, text_color=color)
+            self.pill_escucha.configure(border_color=borde)
+        except Exception:
+            pass
+
     def _abrir_menu_codigo(self):
         ventana_codigo = ctk.CTkToplevel(self)
         ventana_codigo.title("Depurador de Código")
@@ -413,7 +707,8 @@ class ChatTab(ctk.CTkFrame):
             mensaje_final = f"{instruccion}\n\n```{lenguaje}\n{codigo_crudo}\n```"
             ventana_codigo.destroy()
 
-            self.chk_modo_codigo.select()
+            self._var_modo_codigo.set(True)
+            self._sincronizar_chip_codigo()
             self._agregar_burbuja("Tú", mensaje_final, tipo="usuario")
             self._bloquear_ui(procesando=True)
 
@@ -447,7 +742,7 @@ class ChatTab(ctk.CTkFrame):
 
         lbl_preview = ctk.CTkLabel(
             ventana_imagen, text="Ninguna imagen seleccionada",
-            text_color="gray60", fg_color="transparent"
+            text_color="#A79BB8", fg_color="transparent"
         )
         lbl_preview.pack(fill="both", expand=True, padx=20, pady=(5, 10))
 
@@ -533,10 +828,10 @@ class ChatTab(ctk.CTkFrame):
         barra = ctk.CTkFrame(ventana, fg_color="transparent")
         barra.pack(fill="x", padx=16, pady=(14, 8))
 
-        lbl_ruta = ctk.CTkLabel(barra, text=f"📁 {ruta_raiz}", font=ctk.CTkFont(size=12), text_color="gray70")
+        lbl_ruta = ctk.CTkLabel(barra, text=f"📁 {ruta_raiz}", font=ctk.CTkFont(size=12), text_color="#CFC2DA")
         lbl_ruta.pack(side="left")
 
-        lbl_estado_indice = ctk.CTkLabel(barra, text="Sin indexar todavía", font=ctk.CTkFont(size=11), text_color="gray50")
+        lbl_estado_indice = ctk.CTkLabel(barra, text="Sin indexar todavía", font=ctk.CTkFont(size=11), text_color="#7E7191")
         lbl_estado_indice.pack(side="left", padx=(16, 0))
 
         def elegir_carpeta():
@@ -546,7 +841,7 @@ class ChatTab(ctk.CTkFrame):
                 lbl_ruta.configure(text=f"📁 {nueva}")
 
         ctk.CTkButton(barra, text="Cambiar carpeta", width=120, corner_radius=8,
-                      fg_color="transparent", border_width=1, border_color="gray40",
+                      fg_color="transparent", border_width=1, border_color="#3A2C4E",
                       command=elegir_carpeta).pack(side="right")
         btn_reindexar = ctk.CTkButton(barra, text="🔄 Reindexar", width=110, corner_radius=8,
                                       fg_color=COLOR_BTN_DESPERTAR, hover_color=COLOR_BTN_DESPERTAR_HOVER,
@@ -555,10 +850,10 @@ class ChatTab(ctk.CTkFrame):
 
         estilo = ttk.Style()
         estilo.theme_use("default")
-        estilo.configure("Buscador.Treeview", background="#1B1F24", fieldbackground="#1B1F24",
+        estilo.configure("Buscador.Treeview", background="#241C31", fieldbackground="#241C31",
                          foreground="white", rowheight=26, borderwidth=0)
-        estilo.configure("Buscador.Treeview.Heading", background="#242A31", foreground="gray80", borderwidth=0)
-        estilo.map("Buscador.Treeview", background=[("selected", "#2B5A8B")])
+        estilo.configure("Buscador.Treeview.Heading", background="#2A2138", foreground="#CFC2DA", borderwidth=0)
+        estilo.map("Buscador.Treeview", background=[("selected", "#C2438D")])
 
         frame_tabla = ctk.CTkFrame(ventana, fg_color="transparent")
         frame_tabla.pack(fill="both", expand=True, padx=16, pady=(0, 8))
@@ -641,8 +936,8 @@ class ChatTab(ctk.CTkFrame):
             es_carpeta = "carpeta" in tree.item(item, "tags")
             ruta_a_abrir = item if es_carpeta else os.path.dirname(item)
 
-            menu = Menu(ventana, tearoff=0, bg="#1B1F24", fg="white",
-                        activebackground="#2B5A8B", activeforeground="white", borderwidth=0)
+            menu = Menu(ventana, tearoff=0, bg="#241C31", fg="#EFE8F6",
+                        activebackground="#C2438D", activeforeground="white", borderwidth=0)
             etiqueta = "📂 Abrir esta carpeta" if es_carpeta else "📂 Abrir carpeta contenedora"
             menu.add_command(label=etiqueta, command=lambda: abrir_en_explorador(ruta_a_abrir))
             menu.add_command(label="📋 Copiar ruta", command=lambda: self._copiar_texto(item, "Ruta copiada"))
@@ -654,10 +949,10 @@ class ChatTab(ctk.CTkFrame):
         estado["spinner_after_id"] = None
         estado["spinner_indice"] = 0
 
-        overlay = ctk.CTkFrame(frame_tabla, fg_color="#0F1215", corner_radius=0)
+        overlay = ctk.CTkFrame(frame_tabla, fg_color=COLOR_CODE_BG, corner_radius=0)
         lbl_spinner = ctk.CTkLabel(overlay, text="", font=ctk.CTkFont(size=30))
         lbl_spinner.pack(expand=True)
-        lbl_spinner_texto = ctk.CTkLabel(overlay, text="Cargando...", font=ctk.CTkFont(size=13), text_color="gray70")
+        lbl_spinner_texto = ctk.CTkLabel(overlay, text="Cargando...", font=ctk.CTkFont(size=13), text_color="#CFC2DA")
         lbl_spinner_texto.pack(pady=(0, 50))
 
         def _animar_spinner():
@@ -758,7 +1053,7 @@ class ChatTab(ctk.CTkFrame):
         combo_modelo.set("Modelo Código (Qwen)")
         combo_modelo.pack(side="left", padx=(0, 8))
 
-        lbl_estado_ia = ctk.CTkLabel(frame_inferior, text="", font=ctk.CTkFont(size=11), text_color="gray50")
+        lbl_estado_ia = ctk.CTkLabel(frame_inferior, text="", font=ctk.CTkFont(size=11), text_color="#7E7191")
         lbl_estado_ia.pack(anchor="w", pady=(4, 0))
 
         def buscar_con_ia():
@@ -849,11 +1144,56 @@ class ChatTab(ctk.CTkFrame):
         alto_final = max(6, min(total_lineas, 26))
         txt_diff.configure(height=alto_final * 20)
 
+    def _mostrar_hero(self):
+        self._ocultar_hero()
+        try:
+            nombre = (self.config.get("nombre_ia") or "Zerai").strip() or "Zerai"
+            hero = ctk.CTkFrame(self.scroll_chat, fg_color="transparent")
+            hero.pack(fill="both", expand=True, padx=20, pady=24)
+            tarjeta = ctk.CTkFrame(
+                hero, fg_color=COLOR_PILL_FONDO, corner_radius=18,
+                border_width=1, border_color=COLOR_PILL_BORDE,
+            )
+            tarjeta.pack(expand=True)
+            ctk.CTkLabel(
+                tarjeta, text="✳", font=ctk.CTkFont(size=44, weight="bold"),
+                text_color=COLOR_ROSA_SUAVE,
+            ).pack(pady=(22, 2))
+            ctk.CTkLabel(
+                tarjeta, text=f"Hola, soy {nombre}",
+                font=ctk.CTkFont(size=19, weight="bold"), text_color="#EFE8F6",
+            ).pack()
+            ctk.CTkLabel(
+                tarjeta, text="Escríbeme abajo o dime mi nombre + tu mensaje 🎙",
+                font=ctk.CTkFont(size=12), text_color="#A79BB8",
+            ).pack(pady=(2, 8))
+            fila = ctk.CTkFrame(tarjeta, fg_color="transparent")
+            fila.pack(pady=(0, 20))
+            for sugerencia in ("🎙 Di «Zerai…»", "💻 Modo código", "🔍 Busca archivos"):
+                ctk.CTkLabel(
+                    fila, text=sugerencia, font=ctk.CTkFont(size=11),
+                    text_color="#CFC2DA", fg_color="#2A2138", corner_radius=10,
+                ).pack(side="left", padx=5, ipadx=8, ipady=4)
+            self._hero_widget = hero
+        except Exception:
+            pass
+
+    def _ocultar_hero(self):
+        if self._hero_widget is not None:
+            try:
+                self._hero_widget.destroy()
+            except Exception:
+                pass
+            self._hero_widget = None
+
     def _agregar_burbuja(self, autor: str, texto: str, tipo: str = "ia"):
         hora_str = datetime.now().strftime("%H:%M")
 
         self.transcript_lines.append(f"[{hora_str}] {autor}: {texto}")
         indice_transcript = len(self.transcript_lines) - 1
+
+        if tipo != "sistema":
+            self._ocultar_hero()
 
         if tipo == "sistema":
             pill = ctk.CTkFrame(self.scroll_chat, fg_color=COLOR_BUBBLE_SISTEMA, corner_radius=14)
@@ -869,6 +1209,7 @@ class ChatTab(ctk.CTkFrame):
         color_fondo = COLOR_BUBBLE_USUARIO if es_usuario else COLOR_BUBBLE_IA
         color_autor = COLOR_ACCENT_USUARIO if es_usuario else COLOR_ACCENT_IA
         color_avatar = COLOR_AVATAR_USUARIO if es_usuario else COLOR_AVATAR_IA
+        color_borde = "#4A3F6E" if es_usuario else "#6E2A52"
         alineacion = "e" if es_usuario else "w"
         inicial = "T" if es_usuario else (autor[:1].upper() if autor else "IA")
 
@@ -897,7 +1238,10 @@ class ChatTab(ctk.CTkFrame):
             fg_color=color_avatar, text_color="white", font=ctk.CTkFont(size=12, weight="bold")
         )
 
-        burbuja = ctk.CTkFrame(fila, fg_color=color_fondo, corner_radius=14)
+        burbuja = ctk.CTkFrame(
+            fila, fg_color=color_fondo, corner_radius=14,
+            border_width=1, border_color=color_borde,
+        )
 
         if es_usuario:
             if es_burbuja_ancha:
@@ -925,7 +1269,7 @@ class ChatTab(ctk.CTkFrame):
 
         ctk.CTkButton(
             header, text="⧉", width=20, height=18, corner_radius=4,
-            fg_color="transparent", text_color="gray50", hover_color="#2A2A2A",
+            fg_color="transparent", text_color="#7E7191", hover_color="#3A2C4E",
             font=ctk.CTkFont(size=11),
             command=lambda t=texto: self._copiar_texto(t, "Mensaje copiado")
         ).pack(side="right")
@@ -940,14 +1284,14 @@ class ChatTab(ctk.CTkFrame):
 
         ctk.CTkButton(
             header, text="REPETIR", width=20, height=18, corner_radius=4,
-            fg_color="transparent", text_color="gray50", hover_color="#2A2A2A",
+            fg_color="transparent", text_color="#7E7191", hover_color="#3A2C4E",
             font=ctk.CTkFont(size=11),
             command=lambda item=item: self._repetir_en_voz_alta(item)
         ).pack(side="right", padx=(0, 4))
 
         ctk.CTkButton(
             header, text="EDITAR MENSAJE", width=20, height=18, corner_radius=4,
-            fg_color="transparent", text_color="gray50", hover_color="#2A2A2A",
+            fg_color="transparent", text_color="#7E7191", hover_color="#3A2C4E",
             font=ctk.CTkFont(size=11),
             command=lambda item=item: self._iniciar_edicion_burbuja(item)
         ).pack(side="right", padx=(0, 4))
@@ -976,7 +1320,7 @@ class ChatTab(ctk.CTkFrame):
 
             txt_diff = ctk.CTkTextbox(
                 burbuja, wrap="none", font=ctk.CTkFont(family="Consolas", size=12),
-                fg_color="#0F1215", corner_radius=8, activate_scrollbars=True,
+                fg_color=COLOR_CODE_BG, corner_radius=8, activate_scrollbars=True,
             )
             txt_diff.pack(fill="both", expand=True, padx=12, pady=(2, 8))
             self._pintar_diff(txt_diff, codigo_viejo, codigo_nuevo)
@@ -1018,6 +1362,7 @@ class ChatTab(ctk.CTkFrame):
             item["texto"], self.config.get("voz_tts"),
             self.config.get("voz_velocidad", 1.0),
             self.config.get("voz_tono", 0.0),
+            self.config.get("voz_dinamismo", 0.0),
         )
 
     def _iniciar_edicion_burbuja(self, item: dict):
@@ -1033,7 +1378,7 @@ class ChatTab(ctk.CTkFrame):
 
         caja_edicion = ctk.CTkTextbox(
             burbuja, height=90, wrap="word",
-            fg_color="#0F1215", corner_radius=8
+            fg_color=COLOR_CODE_BG, corner_radius=8
         )
         caja_edicion.pack(fill="x", padx=12, pady=(2, 6))
         caja_edicion.insert("1.0", texto_actual)
@@ -1066,8 +1411,8 @@ class ChatTab(ctk.CTkFrame):
 
         ctk.CTkButton(
             fila_botones, text="✕ Cancelar", width=90, height=26, corner_radius=6,
-            fg_color="transparent", border_width=1, border_color="gray40", text_color="gray70",
-            hover_color="#242424",
+            fg_color="transparent", border_width=1, border_color="#3A2C4E", text_color="#CFC2DA",
+            hover_color="#3A2C4E",
             command=cancelar
         ).pack(side="left")
 
@@ -1156,6 +1501,9 @@ class ChatTab(ctk.CTkFrame):
             self._mostrar_toast("Escribe primero el tema que quieres investigar")
             return
 
+        self._iniciar_investigacion(mensaje_crudo)
+
+    def _iniciar_investigacion(self, mensaje_crudo: str):
         mensaje = inyectar_identidad_oculta(mensaje_crudo)
 
         self._agregar_burbuja(
@@ -1220,6 +1568,7 @@ class ChatTab(ctk.CTkFrame):
                     self.config.get("voz_tts"),
                     self.config.get("voz_velocidad", 1.0),
                     self.config.get("voz_tono", 0.0),
+                    self.config.get("voz_dinamismo", 0.0),
                 )
             return
 
@@ -1237,6 +1586,7 @@ class ChatTab(ctk.CTkFrame):
                 self.config.get("voz_tts"),
                 self.config.get("voz_velocidad", 1.0),
                 self.config.get("voz_tono", 0.0),
+                self.config.get("voz_dinamismo", 0.0),
             )
 
     def _formatear_investigacion_texto(self, resultado: dict) -> str:
@@ -1362,8 +1712,8 @@ class ChatTab(ctk.CTkFrame):
             height=18,
             corner_radius=4,
             fg_color="transparent",
-            text_color="gray50",
-            hover_color="#2A2A2A",
+            text_color="#7E7191",
+            hover_color="#3A2C4E",
             font=ctk.CTkFont(size=11),
             command=lambda t=texto_plano: self._copiar_texto(
                 t,
@@ -1422,7 +1772,7 @@ class ChatTab(ctk.CTkFrame):
 
             frame_codigo = ctk.CTkFrame(
                 contenido,
-                fg_color="#0F1215",
+                fg_color=COLOR_CODE_BG,
                 corner_radius=8
             )
             frame_codigo.pack(fill="x", pady=(0, 8))
@@ -1432,7 +1782,7 @@ class ChatTab(ctk.CTkFrame):
                 text=texto_seccion,
                 justify="left",
                 font=ctk.CTkFont(family="Consolas", size=11),
-                text_color="#E0E0E0",
+                text_color="#EFE8F6",
                 anchor="w"
             )
             lbl_codigo.pack(fill="x", padx=12, pady=8)
@@ -1582,7 +1932,7 @@ class ChatTab(ctk.CTkFrame):
                     wraplength=wrap,
                     anchor="w",
                     font=ctk.CTkFont(size=11),
-                    text_color="gray70"
+                    text_color="#CFC2DA"
                 )
                 lbl_fuente.pack(fill="x", pady=(2, 0))
                 labels_extra.append(lbl_fuente)
@@ -1618,18 +1968,36 @@ class ChatTab(ctk.CTkFrame):
         self._copiar_texto(texto_completo, "Chat completo copiado al portapapeles")
 
     def _mostrar_toast(self, texto: str):
-        self.lbl_toast.configure(text=texto)
-        self.after(2500, lambda: self.lbl_toast.configure(text=""))
+        try:
+            self.lbl_toast.configure(text=texto)
+        except Exception:
+            return
+
+        def _limpiar():
+            try:
+                if self.winfo_exists():
+                    self.lbl_toast.configure(text="")
+            except Exception:
+                pass
+
+        try:
+            self.after(2500, _limpiar)
+        except Exception:
+            pass
 
     def _set_estado_modelo(self, estado: str):
         mapa = {
-            "dormido": ("⚪ Modelo dormido", "gray60"),
-            "despertando": ("🟡 Despertando...", COLOR_ACCENT_SISTEMA),
-            "listo": ("🟢 Modelo listo", COLOR_ACCENT_IA),
-            "pensando": ("🟡 Pensando...", COLOR_ACCENT_SISTEMA),
+            "dormido": ("⚪ Dormido", "#A79BB8", COLOR_PILL_BORDE),
+            "despertando": ("🟡 Despertando…", COLOR_ACCENT_SISTEMA, COLOR_ACCENT_SISTEMA),
+            "listo": ("🟢 Listo", COLOR_ROSA_SUAVE, COLOR_BTN_DESPERTAR),
+            "pensando": ("🟡 Pensando…", COLOR_ACCENT_SISTEMA, COLOR_ACCENT_SISTEMA),
         }
-        texto, color = mapa.get(estado, ("⚪ Modelo dormido", "gray60"))
-        self.lbl_estado.configure(text=texto, text_color=color)
+        texto, color, borde = mapa.get(estado, ("⚪ Dormido", "#A79BB8", COLOR_PILL_BORDE))
+        try:
+            self.lbl_estado.configure(text=texto, text_color=color)
+            self.pill_estado.configure(border_color=borde)
+        except Exception:
+            pass
 
     def _apagar_modelo(self):
         self._bloquear_ui(procesando=False)
@@ -1646,11 +2014,10 @@ class ChatTab(ctk.CTkFrame):
     def _alternar_voz(self):
         self.voz_activada = not self.voz_activada
 
-        if self.voz_activada:
-            self.btn_toggle_voz.configure(text="Voz activada", fg_color=COLOR_BTN_LIBERAR)
-        else:
+        if not self.voz_activada:
             detener_habla()
-            self.btn_toggle_voz.configure(text="Voz desactivada", fg_color=COLOR_BTN_APAGAR)
+
+        self._pintar_boton_voz()
 
         if self._on_voz_cambiada:
             self._on_voz_cambiada(self.voz_activada)
@@ -1706,12 +2073,10 @@ class ChatTab(ctk.CTkFrame):
         self.entry_mensaje.configure(state="disabled")
         self.btn_enviar.configure(state="disabled")
         self.btn_adjuntar.configure(state="disabled")
-        self.chk_modo_codigo.configure(state="disabled")
-        self.btn_codigo.configure(state="disabled")
-        self.btn_imagen.configure(state="disabled")
+        self.btn_mic_manual.configure(state="disabled")
+        self.btn_tools.configure(state="disabled")
+        self.btn_overflow.configure(state="disabled")
         self.btn_liberar_ram.configure(state="disabled")
-        self.btn_regenerar.configure(state="disabled")
-        self.btn_investigar.configure(state="disabled")
 
         if procesando:
             self.btn_apagar.configure(state="disabled")
@@ -1728,18 +2093,20 @@ class ChatTab(ctk.CTkFrame):
         self.entry_mensaje.configure(state="normal")
         self.btn_enviar.configure(state="normal")
         self.btn_adjuntar.configure(state="normal")
-        self.chk_modo_codigo.configure(state="normal")
-        self.btn_codigo.configure(state="normal")
-        self.btn_imagen.configure(state="normal")
+        self.btn_mic_manual.configure(state="normal")
+        self.btn_tools.configure(state="normal")
+        self.btn_overflow.configure(state="normal")
         self.btn_apagar.configure(state="normal")
         self.btn_despertar.configure(state="disabled")
         self.btn_detener.configure(state="disabled")
         self.btn_liberar_ram.configure(state="normal")
-        self.btn_regenerar.configure(state="normal")
-        self.btn_investigar.configure(state="normal")
 
-        if self.lbl_estado.cget("text") == "🟡 Pensando...":
+        if self.lbl_estado.cget("text").startswith("🟡"):
             self._set_estado_modelo("listo")
+
+        if self._cola_voz_pendiente:
+            pendiente = self._cola_voz_pendiente.pop(0)
+            self.after(400, lambda: self.recibir_texto_de_voz(pendiente))
 
     def _adjuntar_archivo(self):
         ruta = filedialog.askopenfilename(
@@ -1764,6 +2131,7 @@ class ChatTab(ctk.CTkFrame):
         for widget in self.scroll_chat.winfo_children():
             widget.destroy()
 
+        self._hero_widget = None
         self.transcript_lines.clear()
         self._bubble_labels.clear()
         self._mensajes.clear()
@@ -1774,6 +2142,7 @@ class ChatTab(ctk.CTkFrame):
         self.ultimo_modo_investigacion = False
 
         self._agregar_burbuja("Sistema", "Historial limpiado. Contexto en cero.", tipo="sistema")
+        self._mostrar_hero()
 
     def solicitar_confirmacion_voz(self, resultado: dict):
         texto_completo = resultado.get("texto", "")
@@ -1808,14 +2177,14 @@ class ChatTab(ctk.CTkFrame):
                 ventana,
                 text=f'Whisper transcribió: "{palabra_dudosa}"',
                 font=ctk.CTkFont(size=10),
-                text_color="gray50"
+                text_color="#7E7191"
             ).pack(anchor="w", padx=20, pady=(0, 6))
 
         ctk.CTkLabel(
             ventana,
             text=f'Mensaje completo: "{texto_completo}"',
             font=ctk.CTkFont(size=11),
-            text_color="gray60",
+            text_color="#A79BB8",
             wraplength=390,
             justify="left"
         ).pack(fill="x", padx=20, pady=(0, 16))
@@ -1861,9 +2230,9 @@ class ChatTab(ctk.CTkFrame):
             corner_radius=8,
             fg_color="transparent",
             border_width=1,
-            border_color="gray40",
-            text_color="gray70",
-            hover_color="#242424",
+            border_color="#3A2C4E",
+            text_color="#CFC2DA",
+            hover_color="#3A2C4E",
             command=cancelar
         ).pack(side="left")
 
@@ -1871,9 +2240,13 @@ class ChatTab(ctk.CTkFrame):
 
     def recibir_texto_de_voz(self, texto: str):
         if self.btn_enviar.cget("state") == "disabled":
-            self._mostrar_toast("Zerai sigue procesando, espera un momento")
+            self._cola_voz_pendiente.append(texto)
+            self._mostrar_toast("🎙 Te escuché, lo envío en cuanto termine")
             return
 
+        texto, dudoso = separar_marcador_dictado(texto or "")
+        self._de_voz = True
+        self._voz_dudosa = dudoso
         self.entry_mensaje.delete(0, "end")
         self.entry_mensaje.insert(0, texto)
         self._enviar_mensaje()
@@ -1882,13 +2255,26 @@ class ChatTab(ctk.CTkFrame):
         if self.btn_enviar.cget("state") == "disabled":
             return
 
+        de_voz = bool(getattr(self, "_de_voz", False))
+        dictado_dudoso = bool(getattr(self, "_voz_dudosa", False))
+        self._de_voz = False
+        self._voz_dudosa = False
+
         mensaje_crudo = self.entry_mensaje.get().strip()
         ruta_adjunto = self.archivo_adjunto
 
         if not mensaje_crudo and not ruta_adjunto:
             return
 
-        modo_codigo = self.chk_modo_codigo.get() == 1
+        if (mensaje_crudo and not ruta_adjunto
+                and not self._var_modo_codigo.get()
+                and es_peticion_investigacion_texto(mensaje_crudo)):
+            self.entry_mensaje.delete(0, "end")
+            self._quitar_archivo()
+            self._iniciar_investigacion(mensaje_crudo)
+            return
+
+        modo_codigo = bool(self._var_modo_codigo.get())
         mensaje = inyectar_identidad_oculta(mensaje_crudo)
 
         texto_burbuja = mensaje
@@ -1904,11 +2290,12 @@ class ChatTab(ctk.CTkFrame):
 
         threading.Thread(
             target=self._hilo_extraccion_e_inferencia,
-            args=(mensaje, ruta_adjunto, modo_codigo),
+            args=(mensaje, ruta_adjunto, modo_codigo, de_voz, dictado_dudoso),
             daemon=True,
         ).start()
 
-    def _hilo_extraccion_e_inferencia(self, mensaje: str, ruta_archivo: str, modo_codigo: bool):
+    def _hilo_extraccion_e_inferencia(self, mensaje: str, ruta_archivo: str, modo_codigo: bool,
+                                      de_voz: bool = False, dictado_dudoso: bool = False):
         texto_extraido = ""
 
         if ruta_archivo:
@@ -1927,17 +2314,23 @@ class ChatTab(ctk.CTkFrame):
             mensaje,
             es_saludo_oculto=False,
             texto_adjunto=texto_extraido,
-            modo_codigo=modo_codigo
+            modo_codigo=modo_codigo,
+            de_voz=de_voz,
+            dictado_dudoso=dictado_dudoso,
         )
 
-    def _obtener_respuesta(self, mensaje: str, es_saludo_oculto: bool = False, texto_adjunto: str = "", modo_codigo: bool = False):
+    def _obtener_respuesta(self, mensaje: str, es_saludo_oculto: bool = False, texto_adjunto: str = "",
+                           modo_codigo: bool = False, de_voz: bool = False,
+                           dictado_dudoso: bool = False):
         autor = self.config.get("nombre_ia", "ZeraiME")
 
         try:
             respuesta = invocar_ia(
                 mensaje,
                 texto_adjunto=texto_adjunto,
-                modo_codigo=modo_codigo
+                modo_codigo=modo_codigo,
+                de_voz=de_voz,
+                dictado_dudoso=dictado_dudoso,
             )
         except Exception as e:
             autor = "⚠️ Sistema"
@@ -1965,6 +2358,7 @@ class ChatTab(ctk.CTkFrame):
                 self.config.get("voz_tts"),
                 self.config.get("voz_velocidad", 1.0),
                 self.config.get("voz_tono", 0.0),
+                self.config.get("voz_dinamismo", 0.0),
             )
 
     def _mostrar_alerta_autonoma(self, texto: str):
@@ -1978,4 +2372,5 @@ class ChatTab(ctk.CTkFrame):
                 self.config.get("voz_tts"),
                 self.config.get("voz_velocidad", 1.0),
                 self.config.get("voz_tono", 0.0),
+                self.config.get("voz_dinamismo", 0.0),
             ))
