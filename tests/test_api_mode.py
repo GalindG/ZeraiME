@@ -97,6 +97,70 @@ class ClienteAPITests(TestCase):
             api_key="x", base_url="https://x/v1/chat/completions", modelo="m")
         self.assertEqual(b._url(), "https://x/v1/chat/completions")
 
+    def test_stream_reparte_fragmentos_y_devuelve_total(self):
+        lineas = [
+            'data: {"choices": [{"delta": {"content": "Hola"}}]}',
+            "",
+            'data: {"choices": [{"delta": {"content": " mundo"}}]}',
+            "data: [DONE]",
+        ]
+
+        class RespuestaSSE:
+            status_code = 200
+
+            def iter_lines(self, decode_unicode=True):
+                return iter(lineas)
+
+            def close(self):
+                pass
+
+        vistos = {}
+
+        def falso_post(url, headers=None, json=None, timeout=None,
+                       stream=False):
+            vistos["stream"] = stream
+            vistos["json"] = json
+            return RespuestaSSE()
+
+        cliente = self.mod.ClienteAPIOnline(
+            api_key="x", base_url="https://x/v1", modelo="m")
+        recibidos = []
+        with patch.object(cliente._sesion, "post", side_effect=falso_post):
+            total = cliente.stream([], recibidos.append)
+        self.assertEqual(total, "Hola mundo")
+        self.assertEqual(recibidos, ["Hola", " mundo"])
+        self.assertTrue(vistos["stream"])
+        self.assertTrue(vistos["json"]["stream"])
+
+    def test_stream_error_http(self):
+        class RespuestaMala:
+            status_code = 401
+
+            def json(self):
+                return {"error": {"message": "nope"}}
+
+            def iter_lines(self, decode_unicode=True):
+                return iter([])
+
+            def close(self):
+                pass
+
+        cliente = self.mod.ClienteAPIOnline(
+            api_key="x", base_url="https://x/v1", modelo="m")
+        with patch.object(cliente._sesion, "post",
+                          return_value=RespuestaMala()):
+            with self.assertRaises(self.mod.ErrorAPI):
+                cliente.stream([], lambda t: None)
+
+    def test_stream_error_de_red(self):
+        cliente = self.mod.ClienteAPIOnline(
+            api_key="x", base_url="https://x/v1", modelo="m")
+        with patch.object(
+                cliente._sesion, "post",
+                side_effect=self.mod.requests.RequestException("boom")):
+            with self.assertRaises(self.mod.ErrorAPI):
+                cliente.stream([], lambda t: None)
+
 
 class RuteoAPITests(TestCase):
     @classmethod
@@ -435,6 +499,131 @@ class RuteoAPITests(TestCase):
             self.mod.invocar_ia("hola, ¿cómo estás?")
 
         self.assertTrue(genero_mock.called)
+
+    def test_invocar_con_stream_local_acumula_fragmentos(self):
+        class Trozo:
+            def __init__(self, content):
+                self.content = content
+
+        class LLMFalso:
+            def stream(self, mensajes):
+                yield Trozo("Hola")
+                yield Trozo("")
+                yield Trozo(None)
+                yield Trozo(" mundo")
+
+        recibidos = []
+        total = self.mod._invocar_con_stream(
+            LLMFalso(), ["m"], recibidos.append)
+        self.assertEqual(total, "Hola mundo")
+        self.assertEqual(recibidos, ["Hola", " mundo"])
+
+    def test_invocar_con_stream_sin_callback_usa_invoke(self):
+        class Resultado:
+            content = "hola"
+
+        class LLMFalso:
+            def invoke(self, mensajes):
+                return Resultado()
+
+            def stream(self, mensajes):
+                raise AssertionError("sin on_token no debe streamear")
+
+        self.assertEqual(
+            self.mod._invocar_con_stream(LLMFalso(), ["m"]), "hola")
+
+    def test_invocar_ia_emite_tokens_en_streaming(self):
+        self.mod.reiniciar_memoria()
+
+        class Trozo:
+            def __init__(self, content):
+                self.content = content
+
+        class LLMFalsoStream:
+            def stream(self, mensajes):
+                yield Trozo("Hola")
+                yield Trozo(" mundo")
+
+            def invoke(self, mensajes):
+                raise AssertionError("con on_token debe streamear")
+
+        real_config = self.mod.cargar_configuracion
+
+        def cfg(*a, **k):
+            c = dict(real_config(*a, **k))
+            c["modo_api_chat"] = False
+            return c
+
+        emitidos = []
+        with patch.object(self.mod, "cargar_configuracion", side_effect=cfg), \
+             patch.object(self.mod, "_rol_api_para_modelo", return_value=None), \
+             patch.object(self.mod, "_obtener_llm",
+                          return_value=LLMFalsoStream()), \
+             patch.object(self.mod, "corregir_genero",
+                          side_effect=lambda t, *a, **k: t):
+            respuesta = self.mod.invocar_ia(
+                "hola, ¿cómo estás?", on_token=emitidos.append)
+        # El contrato ahora es snapshot: cada emisión es el texto visible
+        # completo, no un fragmento suelto.
+        self.assertEqual(emitidos, ["Hola", "Hola mundo"])
+        self.assertIn("Hola", respuesta)
+
+    def test_invocar_ia_acepta_on_token_en_ruta_directa(self):
+        recibidos = []
+        respuesta = self.mod.invocar_ia(
+            "hora", de_voz=True, on_token=recibidos.append)
+        self.assertIn("Son las", respuesta)
+        self.assertEqual(recibidos, [])
+
+    def _corrector_chat(self, **over):
+        base = dict(
+            nombre_ia="Zerai", nombre_usuario="Ana", tono="neutral",
+            mensaje_usuario="hola", api=False, max_oraciones=2,
+            sin_tope=False, cabecera="", prefill="",
+            sexo_ia="Femenino", sexo_usuario="Masculino", msg_exito="",
+        )
+        base.update(over)
+        return self.mod.CorrectorProgresivo(**base)
+
+    def test_corrector_progresivo_quita_frase_prohibida(self):
+        c = self._corrector_chat()
+        ultimo = None
+        for ch in ["Ho", "la, ", "¿cómo ", "est", "ás? ", "Todo ", "bien."]:
+            s = c.alimentar(ch)
+            if s is not None:
+                ultimo = s
+        self.assertIsNotNone(ultimo)
+        self.assertNotIn("cómo estás", ultimo.lower())
+        self.assertIn("Todo bien", ultimo)
+
+    def test_corrector_progresivo_tope_oraciones(self):
+        c = self._corrector_chat(max_oraciones=2)
+        ultimo = None
+        for ch in ["Uno. ", "Dos. ", "Tres. ", "Cuatro. "]:
+            s = c.alimentar(ch)
+            if s is not None:
+                ultimo = s
+        self.assertIn("Uno.", ultimo)
+        self.assertIn("Dos.", ultimo)
+        self.assertNotIn("Tres", ultimo)
+        self.assertNotIn("Cuatro", ultimo)
+
+    def test_corrector_progresivo_converge_con_pipeline_final(self):
+        texto = "Claro que sí. Aquí tienes la información que pediste."
+        c = self._corrector_chat(mensaje_usuario="dime algo", sin_tope=True)
+        for i in range(0, len(texto), 3):
+            c.alimentar(texto[i:i + 3])
+        vivo = c.finalizar()
+        final = self.mod._limpiar_respuesta_chat(
+            texto, "Zerai", "Ana", "neutral", "dime algo", max_oraciones=2)
+        self.assertEqual(vivo, final)
+
+    def test_corrector_progresivo_cabecera_exito(self):
+        c = self._corrector_chat(
+            cabecera="¡Listo, tarea completada!", sin_tope=True)
+        s = c.alimentar("Hecho. ")
+        self.assertTrue(s.startswith("¡Listo, tarea completada!"))
+        self.assertIn("Hecho.", s)
 
     def test_limpiador_api_conserva_parentesis(self):
         texto = "Claro (esto es una prueba) y sigue."

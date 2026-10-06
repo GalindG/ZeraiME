@@ -241,6 +241,55 @@ class VoiceTests(TestCase):
         self.assertIn("indice", uso)
         self.assertIn("nombre", uso)
 
+    def test_hotwords_solo_wake_sin_comandos(self):
+        try:
+            import numpy as np
+        except ModuleNotFoundError:
+            self.skipTest("numpy no está instalado.")
+        vistos = {}
+
+        class ModeloFalso:
+            def transcribe(self, audio, **kwargs):
+                vistos.update(kwargs)
+                return ([], None)
+
+        self.mod._transcribir(
+            np.zeros(16000, dtype="float32"), rapido=True,
+            modelo=ModeloFalso(), solo_wake=True, con_palabras=True)
+        hotwords = (vistos.get("hotwords") or "").split()
+        # La escucha continua no debe sesgarse con comandos ("hora",
+        # "clima"...): eso inventaba "Zerai hora" desde ruido.
+        for prohibida in ("hora", "horas", "clima", "fecha", "tiempo",
+                          "temperatura"):
+            self.assertNotIn(prohibida, hotwords)
+        self.assertLessEqual(len(hotwords), 1)
+        self.assertTrue(vistos.get("vad_filter"))
+        self.assertTrue(vistos.get("word_timestamps"))
+
+    def test_transcribir_wake_usa_modo_solo_wake(self):
+        try:
+            import numpy as np
+        except ModuleNotFoundError:
+            self.skipTest("numpy no está instalado.")
+        import services.voice.voice_input as vi
+        llamadas = []
+
+        def falso_transcribir(audio, **kwargs):
+            llamadas.append(kwargs)
+            return {"texto": "", "palabras": [],
+                    "nombre_ia": "", "vocabulario_extra": []}
+
+        original_transcribir = vi._transcribir
+        vi._transcribir = falso_transcribir
+        try:
+            vi.transcribir_wake(np.zeros(16000, dtype="float32"))
+        finally:
+            vi._transcribir = original_transcribir
+        self.assertTrue(llamadas)
+        for kwargs in llamadas:
+            self.assertTrue(kwargs.get("solo_wake"))
+            self.assertTrue(kwargs.get("con_palabras"))
+
 
 class WakeWordTests(TestCase):
     @classmethod
@@ -926,5 +975,170 @@ class WakeWordTests(TestCase):
             self.assertEqual(cmds, [])
         finally:
             self.mod.transcribir_wake = original
+            listener.detener()
+
+    def test_aceptar_wake_reglas(self):
+        mod = self.mod
+        # Exacto (incluye foneticamente identico) siempre pasa.
+        self.assertTrue(
+            mod.aceptar_wake(
+                {"ratio": 1.0, "indice": 3, "tokens_consumidos": 1}, [])[0])
+        self.assertTrue(
+            mod.aceptar_wake(
+                {"ratio": 1.0, "indice": 0, "tokens_consumidos": 1}, [])[0])
+        # Difuso al inicio con buena confianza pasa ("zera" bien dicho).
+        self.assertTrue(
+            mod.aceptar_wake(
+                {"ratio": 0.889, "indice": 0, "tokens_consumidos": 1},
+                [{"texto": "zera", "probabilidad": 0.8}])[0])
+        # Difuso al inicio con poca confianza se descarta ("sera" inventado).
+        self.assertFalse(
+            mod.aceptar_wake(
+                {"ratio": 0.889, "indice": 0, "tokens_consumidos": 1},
+                [{"texto": "sera", "probabilidad": 0.2}])[0])
+        # Difuso a mitad de frase se descarta aunque suene confiable.
+        self.assertFalse(
+            mod.aceptar_wake(
+                {"ratio": 0.889, "indice": 4, "tokens_consumidos": 1},
+                [{"texto": "sera", "probabilidad": 0.9}])[0])
+        # Coincidencia limite lejos del inicio se descarta.
+        self.assertFalse(
+            mod.aceptar_wake(
+                {"ratio": 0.75, "indice": 5, "tokens_consumidos": 2}, [])[0])
+
+    def test_wake_difuso_mitad_frase_se_descarta(self):
+        try:
+            import numpy as np
+        except ModuleNotFoundError:
+            self.skipTest("numpy no está instalado.")
+
+        def transcribir_falso(audio, *args, **kwargs):
+            toks = ["ya", "lo", "que", "instruccion", "sera", "hola",
+                    "como", "estas"]
+            probs = [0.6, 0.6, 0.6, 0.5, 0.2, 0.6, 0.6, 0.6]
+            return {"texto": " ".join(toks),
+                    "palabras": [{"texto": t, "probabilidad": p}
+                                 for t, p in zip(toks, probs)]}
+
+        original = self.mod.transcribir_wake
+        self.mod.transcribir_wake = transcribir_falso
+        cmds = []
+        listener = self.mod.WakeWordListener(on_comando=cmds.append)
+        try:
+            listener._revisar_wake(np.full(16000, 0.3, dtype="float32"))
+            self.assertEqual(cmds, [])
+            self.assertFalse(listener._capturando_comando)
+        finally:
+            self.mod.transcribir_wake = original
+            listener.detener()
+
+    def test_wake_exacto_se_acepta_aunque_haya_ruido(self):
+        try:
+            import numpy as np
+        except ModuleNotFoundError:
+            self.skipTest("numpy no está instalado.")
+
+        def transcribir_falso(audio, *args, **kwargs):
+            return {"texto": "Zerai qué hora es", "palabras": []}
+
+        original = self.mod.transcribir_wake
+        self.mod.transcribir_wake = transcribir_falso
+        cmds = []
+        listener = self.mod.WakeWordListener(on_comando=cmds.append)
+        try:
+            listener._revisar_wake(np.full(16000, 0.3, dtype="float32"))
+            self.assertEqual(cmds, ["qué hora es"])
+        finally:
+            self.mod.transcribir_wake = original
+            listener.detener()
+
+    def test_wake_difuso_al_inicio_confiable_se_acepta(self):
+        try:
+            import numpy as np
+        except ModuleNotFoundError:
+            self.skipTest("numpy no está instalado.")
+        original_wake = self.mod.transcribir_wake
+        original_seg = self.mod.transcribir_segmento
+        buenas = [{"texto": t, "probabilidad": p} for t, p in
+                  [("sera", 0.8), ("abre", 0.7), ("la", 0.7),
+                   ("calculadora", 0.75)]]
+        self.mod.transcribir_wake = lambda audio, *a, **k: {
+            "texto": "sera abre la calculadora", "palabras": buenas}
+        self.mod.transcribir_segmento = lambda audio, *a, **k: {
+            "texto": "sera abre la calculadora", "palabras": buenas}
+        cmds = []
+        listener = self.mod.WakeWordListener(on_comando=cmds.append)
+        try:
+            listener._revisar_wake(np.full(16000, 0.3, dtype="float32"))
+            self.assertEqual(cmds, ["abre la calculadora"])
+        finally:
+            self.mod.transcribir_wake = original_wake
+            self.mod.transcribir_segmento = original_seg
+            listener.detener()
+
+    def test_segunda_etapa_sin_wake_confirmado_no_dispara(self):
+        try:
+            import numpy as np
+        except ModuleNotFoundError:
+            self.skipTest("numpy no está instalado.")
+        original_wake = self.mod.transcribir_wake
+        original_seg = self.mod.transcribir_segmento
+        self.mod.transcribir_wake = lambda audio, *a, **k: {
+            "texto": "sera que es esporre",
+            "palabras": [{"texto": t, "probabilidad": p} for t, p in
+                         [("sera", 0.6), ("que", 0.5), ("es", 0.5),
+                          ("esporre", 0.5)]]}
+        self.mod.transcribir_segmento = lambda audio, *a, **k: {
+            "texto": "qué es Spore",
+            "palabras": [{"texto": t, "probabilidad": 0.9} for t in
+                         ["qué", "es", "Spore"]]}
+        cmds = []
+        listener = self.mod.WakeWordListener(on_comando=cmds.append)
+        try:
+            listener._revisar_wake(np.full(16000, 0.3, dtype="float32"))
+            self.assertEqual(cmds, [])
+        finally:
+            self.mod.transcribir_wake = original_wake
+            self.mod.transcribir_segmento = original_seg
+            listener.detener()
+
+    def test_nombre_difuso_dudoso_durante_habla_no_abre_ventana(self):
+        try:
+            import numpy as np
+        except ModuleNotFoundError:
+            self.skipTest("numpy no está instalado.")
+        from services.voice import voice_output
+
+        detenidos = []
+        original_detener = voice_output.detener_habla
+        original_curso = voice_output.texto_en_curso
+        original_transcribir = self.mod.transcribir_wake
+        voice_output.detener_habla = lambda: detenidos.append(True)
+        voice_output.texto_en_curso = lambda: "Son las nueve de la noche y hace frío"
+        self.mod.transcribir_wake = lambda audio, *a, **k: {
+            "texto": "sera",
+            "palabras": [{"texto": "sera", "probabilidad": 0.2}]}
+
+        cmds = []
+        listener = self.mod.WakeWordListener(on_comando=cmds.append)
+        try:
+            listener._activo = True
+            listener._detenido = False
+            listener._tts_activo = True
+            voz = np.full(320, 0.3, dtype="float32")
+            sil = np.zeros(320, dtype="float32")
+            ahora = 1000.0
+            for i in range(20):
+                listener._procesar_frame(0.3, voz, ahora + i * 0.02)
+            for i in range(40):
+                listener._procesar_frame(0.0, sil, ahora + 0.4 + i * 0.02)
+            self.assertEqual(detenidos, [])
+            self.assertEqual(cmds, [])
+            self.assertFalse(listener._capturando_comando)
+            self.assertTrue(listener._tts_activo)
+        finally:
+            voice_output.detener_habla = original_detener
+            voice_output.texto_en_curso = original_curso
+            self.mod.transcribir_wake = original_transcribir
             listener.detener()
 

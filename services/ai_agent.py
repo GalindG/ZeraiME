@@ -1207,6 +1207,259 @@ def _limpiar_respuesta_chat(texto: str, nombre_ia: str, nombre_usuario: str, ton
     texto = _recortar_cola_trunca(texto)
     return texto
 
+
+class CorrectorProgresivo:
+    """Aplica las correcciones del chat mientras el texto aún se genera.
+
+    El worker alimenta fragmentos crudos y el corrector devuelve snapshots
+    del texto visible: lo ya escrito sale en crudo al instante y, cada vez
+    que se completa una oración, esa oración se re-renderiza corregida
+    (frases prohibidas, basura, género) con las MISMAS reglas del pipeline
+    final. Al terminar, el pipeline clásico sigue siendo la autoridad; en
+    los casos comunes su salida coincide con lo ya mostrado y no hay salto.
+
+    No toca Tkinter: solo strings. Thread-safe para un único productor.
+    """
+
+    def __init__(self, *, nombre_ia, nombre_usuario, tono, mensaje_usuario,
+                 api, max_oraciones, sin_tope, cabecera, prefill,
+                 sexo_ia, sexo_usuario, msg_exito):
+        self._nombre_ia = nombre_ia or ""
+        self._nombre_usuario = nombre_usuario or ""
+        self._tono = tono or ""
+        self._mensaje_usuario = mensaje_usuario or ""
+        self._api = bool(api)
+        self._max_oraciones = max_oraciones or 2
+        self._sin_tope = bool(sin_tope)
+        self._sexo_ia = sexo_ia or ""
+        self._sexo_usuario = sexo_usuario or ""
+        self._msg_exito = msg_exito or ""
+        # Cabecera (éxito de herramienta + prefill de memoria) en el mismo
+        # orden que el pipeline final; se emite con el primer contenido.
+        # Se guardan por separado para no duplicar el prefill si el cuerpo
+        # ya empieza con él (igual que el final).
+        self._cabecera_exito = str(cabecera).strip() if cabecera else ""
+        self._cabecera_prefill = str(prefill).strip() if prefill else ""
+        try:
+            self._prefill_head = self._cabecera_prefill.lower()[:10]
+        except Exception:
+            self._prefill_head = ""
+        self._crudo = ""
+        self._consumido = 0
+        self._fijas = []  # [(oracion_corregida, separador_original)]
+        self._congelado = False
+        self._solo_crudo = False
+        self._ultimo_snapshot = None
+
+    # ------------------------------------------------------------- entrada
+
+    def alimentar(self, fragmento):
+        """Añade un fragmento crudo; devuelve el nuevo visible o None."""
+        try:
+            if fragmento:
+                self._crudo += str(fragmento)
+        except Exception:
+            return None
+        try:
+            return self._recalcular()
+        except Exception:
+            return None
+
+    def finalizar(self):
+        """Vacía el resto como oración final (para tests/convergencia)."""
+        try:
+            resto = self._crudo[self._consumido:].strip()
+            if resto and not self._congelado and not self._tope_alcanzado():
+                corregida = self._corregir_oracion(resto)
+                if corregida:
+                    self._fijas.append((corregida, ""))
+            # El resto ya está volcado: evita que aparezca también como cola.
+            self._consumido = len(self._crudo)
+            snap = self._snapshot()
+            try:
+                return _recortar_cola_trunca(snap) if snap else ""
+            except Exception:
+                return snap
+        except Exception:
+            return self._ultimo_snapshot or ""
+
+    # ------------------------------------------------------------ internas
+
+    def _marcadores_corte(self):
+        marcadores = ["\nUsuario:", "\nTú:", "\nTu:",
+                      "\nIA:", "\nAsistente:"]
+        if self._nombre_usuario:
+            marcadores.append(f"\n{self._nombre_usuario}:")
+        if self._nombre_ia:
+            marcadores.append(f"\n{self._nombre_ia}:")
+        return marcadores
+
+    def _cortar_por_marcador(self) -> bool:
+        """Corta el buffer en el primer marcador de rol (como el final)."""
+        try:
+            bajo = self._crudo.lower()
+        except Exception:
+            return False
+        corte = -1
+        for marcador in self._marcadores_corte():
+            try:
+                idx = bajo.find(marcador.lower())
+            except Exception:
+                continue
+            if idx != -1 and (corte == -1 or idx < corte):
+                corte = idx
+        if corte == -1:
+            return False
+        self._crudo = self._crudo[:corte]
+        if self._consumido > len(self._crudo):
+            self._consumido = len(self._crudo)
+        self._congelado = True
+        return True
+
+    def _tope_alcanzado(self) -> bool:
+        return (not self._sin_tope) and len(self._fijas) >= self._max_oraciones
+
+    def _extraer_completas(self):
+        """Oráculas recién completadas [(texto, separador)].
+
+        Usa la misma semántica de corte que el pipeline final
+        (``re.split(r'(?<=[.!?])\\s+', ...)``): lo que el final contaría
+        como oración, el vivo lo cierra igual. Así el tope converge.
+        """
+        tail = self._crudo[self._consumido:]
+        if not tail:
+            return []
+        out = []
+        cursor = 0
+        for m in re.finditer(r'[.!?]\s+', tail):
+            fin = m.end()
+            texto = tail[cursor:m.start() + 1].strip()
+            separador = tail[m.start() + 1:fin]
+            cursor = fin
+            if texto:
+                out.append((texto, separador))
+        self._consumido += cursor
+        return out
+
+    def _basura_oracion(self, texto: str, primera: bool) -> str:
+        """Subconjunto por-oración de _limpiar_basura_generada."""
+        t = texto
+        if self._msg_exito and self._msg_exito.lower() in t.lower():
+            t = re.sub(re.escape(self._msg_exito), '', t,
+                       flags=re.IGNORECASE).strip()
+            t = re.sub(r'^[\!\,\.\;\?]\s*', '', t)
+        if self._tono:
+            t = re.sub(r'[\(\[]\s*' + re.escape(self._tono) + r'\s*[\)\]]',
+                       '', t, flags=re.IGNORECASE).strip()
+        if primera and self._nombre_ia:
+            patron_nombre = (r'^(?:\*.*?\*\s*)?(?:' + re.escape(self._nombre_ia)
+                             + r'|IA|Asistente)\s*:\s*["\']?')
+            t = re.sub(patron_nombre, '', t, flags=re.IGNORECASE)
+        if self._api:
+            t = re.sub(r'\*\*([^*]+)\*\*', r'\1', t)
+            t = re.sub(r'\*([^*]+)\*', r'\1', t)
+        else:
+            t = re.sub(r'\[.*?\]', '', t)
+            t = re.sub(r'\(.*?\)', '', t)
+            t = re.sub(r'\*\*[^*]*\*\*', '', t)
+            t = re.sub(r'\*[^*]*\*', '', t)
+            t = t.replace('*', '')
+        t = _PATRON_EMOJIS.sub('', t)
+        t = _PATRON_EMOTICONOS_TEXTO.sub('', t)
+        t = re.sub(r'\s+([,.;:!?])', r'\1', t)
+        t = re.sub(r'\s{2,}', ' ', t)
+        return t.strip()
+
+    def _corregir_oracion(self, texto: str) -> str:
+        t = (texto or "").strip()
+        if not t:
+            return ""
+        # Misma criba por oración que _quitar_frases_de_soporte.
+        if _ORACIONES_PROHIBIDAS.search(t):
+            return ""
+        primera = len(self._fijas) == 0
+        t = self._basura_oracion(t, primera)
+        if not t:
+            return ""
+        # El género necesita la oración completa (spaCy); por eso corre
+        # aquí y no por palabra. Casos comunes son locales a la oración.
+        if not self._api:
+            try:
+                t = corregir_genero(t, self._sexo_ia, self._sexo_usuario,
+                                    self._nombre_usuario, self._nombre_ia,
+                                    self._tono, self._mensaje_usuario)
+            except Exception:
+                pass
+        return t.strip()
+
+    def _normalizar_separador(self, separador: str) -> str:
+        # Converge con _limpiar_basura_generada: solo sobrevive un \n simple;
+        # lo demás colapsa a un espacio. En modo con tope, _forzar_brevedad
+        # re-uniría todo con " " de todos modos.
+        try:
+            if self._sin_tope and separador == "\n":
+                return "\n"
+        except Exception:
+            pass
+        return " "
+
+    def _recalcular(self):
+        if self._congelado:
+            return None
+        if "```" in self._crudo:
+            # Con código: crudo en vivo (el final lo reconstruye igual).
+            self._solo_crudo = True
+        if not self._solo_crudo and self._cortar_por_marcador():
+            pass
+        if not self._solo_crudo:
+            for texto_or, separador in self._extraer_completas():
+                if self._tope_alcanzado():
+                    self._congelado = True
+                    break
+                corregida = self._corregir_oracion(texto_or)
+                if corregida:
+                    self._fijas.append((corregida, separador))
+        snap = self._snapshot()
+        if snap != self._ultimo_snapshot:
+            self._ultimo_snapshot = snap
+            return snap
+        return None
+
+    def _cuerpo_visible(self) -> str:
+        if self._solo_crudo:
+            return self._crudo
+        # Al alcanzar el tope de oraciones se deja de añadir texto (el final
+        # recortaría lo mismo), así el vivo no muestra de más.
+        cola = "" if self._tope_alcanzado() else self._crudo[self._consumido:]
+        partes = []
+        for i, (oracion, separador) in enumerate(self._fijas):
+            partes.append(oracion)
+            if i < len(self._fijas) - 1 or cola:
+                partes.append(self._normalizar_separador(separador))
+        if cola:
+            partes.append(cola)
+        return "".join(partes)
+
+    def _snapshot(self):
+        cuerpo = self._cuerpo_visible()
+        if not cuerpo.strip():
+            return None
+        partes = []
+        if self._cabecera_exito:
+            partes.append(self._cabecera_exito)
+        # El final no duplica el prefill si el cuerpo ya empieza con él.
+        try:
+            duplica = bool(
+                self._prefill_head
+                and cuerpo.strip().lower().startswith(self._prefill_head))
+        except Exception:
+            duplica = False
+        if self._cabecera_prefill and not duplica:
+            partes.append(self._cabecera_prefill)
+        if not partes:
+            return cuerpo.strip()
+        return f"{' '.join(partes)} {cuerpo}".strip()
+
 def _obtener_llm(modelo: str, temperatura: float, tiempo_memoria: str = KEEP_ALIVE,
                  penalizacion_repeticion: float = 1.0, max_tokens: int | None = None,
                  num_ctx: int = 4096, permitir_parrafos: bool = False,
@@ -1398,8 +1651,42 @@ def _calcular_num_ctx_y_max_tokens_tecnico(mensaje_usuario: str, contexto_archiv
     max_tokens = max(CODE_MAX_TOKENS, min(espacio_para_respuesta, salida_estimada))
     return num_ctx, max_tokens
 
+def _invocar_con_stream(llm, mensajes, on_token=None) -> str:
+    """Invoca el LLM y devuelve el texto completo.
+
+    Si se pasa ``on_token(fragmento)``, emite los fragmentos mientras llegan
+    (streaming nativo: ``ChatOllama.stream`` en local, SSE en API) para poder
+    pintarlos en vivo; si no, usa ``invoke`` clásico. El texto devuelto es el
+    mismo en ambos casos, así que el post-procesado posterior no cambia.
+    """
+    if on_token is None:
+        resultado = llm.invoke(mensajes)
+        return resultado.content or ""
+    partes = []
+
+    def _emitir(fragmento: str):
+        if fragmento:
+            partes.append(fragmento)
+            try:
+                on_token(fragmento)
+            except Exception:
+                pass
+
+    if isinstance(llm, ClienteAPIOnline):
+        llm.stream(mensajes, _emitir)
+    else:
+        for trozo in llm.stream(mensajes):
+            try:
+                contenido = trozo.content or ""
+            except Exception:
+                contenido = ""
+            _emitir(contenido)
+    return "".join(partes)
+
+
 def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool = False,
-               de_voz: bool = False, dictado_dudoso: bool = False) -> str:
+               de_voz: bool = False, dictado_dudoso: bool = False,
+               on_token=None) -> str:
     global _turno_ligero_pendiente
     config = cargar_configuracion()
     nombre = config.get("nombre_ia", "Zerai")
@@ -2183,11 +2470,90 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
         _ruta_llm = "api_chat" if rol_api else "llm_general"
     print(f"[HERRAMIENTAS] turno -> {_ruta_llm}")
 
+    _INDICADORES_SIN_EXITO = ("error", "olvidó decir", "no quedó claro", "falló", "instal", "no pudiste", "aquí están las tareas")
+
+    # Corrección progresiva en vivo: envuelve el on_token para pintar cada
+    # oración ya corregida (mismas reglas del pipeline final). El pipeline
+    # final de abajo no cambia y sigue siendo la autoridad.
+    #
+    # Contrato de on_token hacia la UI: SIEMPRE recibe el texto visible
+    # COMPLETO (snapshot), no fragmentos sueltos. En chat se emite lo ya
+    # corregido; en técnico se emite el crudo acumulado.
+    if on_token is not None:
+        corrector = None
+        if not es_tecnico:
+            _es_chiste_efectivo = bool(contexto_chiste) or peticion_chiste_api
+            _cab_exito = ""
+            if mensaje_sistema_oculto and not contexto_chiste and not peticion_chiste_api:
+                try:
+                    _fue_ok = not any(
+                        ind in mensaje_sistema_oculto.lower()
+                        for ind in _INDICADORES_SIN_EXITO)
+                except Exception:
+                    _fue_ok = False
+                if _fue_ok:
+                    try:
+                        _msg = (config.get("mensaje_exito",
+                                           "¡Listo, tarea completada!") or "").strip()
+                    except Exception:
+                        _msg = ""
+                    if _msg:
+                        if contiene_cifras_sistema:
+                            _cab_exito = f"{_msg} {mensaje_sistema_oculto}".strip()
+                        else:
+                            _cab_exito = _msg
+            try:
+                _msg_basura = (config.get("mensaje_exito") or "").strip()
+            except Exception:
+                _msg_basura = ""
+            try:
+                corrector = CorrectorProgresivo(
+                    nombre_ia=nombre, nombre_usuario=nombre_usuario, tono=tono,
+                    mensaje_usuario=mensaje_usuario,
+                    api=isinstance(llm, ClienteAPIOnline),
+                    max_oraciones=max_oraciones_chat,
+                    sin_tope=bool(_quiere_respuesta_larga(mensaje_usuario)
+                                  or _es_chiste_efectivo),
+                    cabecera=_cab_exito, prefill=frase_prefill or "",
+                    sexo_ia=config.get("sexo_ia", "Femenino"),
+                    sexo_usuario=config.get("sexo_usuario", "Masculino"),
+                    msg_exito=_msg_basura,
+                )
+            except Exception:
+                corrector = None
+
+        _cb_usuario = on_token
+
+        if corrector is not None:
+            def _al_corrector(fragmento: str):
+                try:
+                    snap = corrector.alimentar(fragmento)
+                except Exception:
+                    snap = None
+                if snap is not None:
+                    try:
+                        _cb_usuario(snap)
+                    except Exception:
+                        pass
+
+            on_token = _al_corrector
+        else:
+            _acumulado_crudo = []
+
+            def _al_crudo(fragmento: str):
+                _acumulado_crudo.append(fragmento or "")
+                try:
+                    _cb_usuario("".join(_acumulado_crudo))
+                except Exception:
+                    pass
+
+            on_token = _al_crudo
+
     with _generacion_lock:
         try:
             t0 = time.perf_counter()
             tokens_aprox = sum(len(m.content) for m in mensajes) // 4
-            resultado = llm.invoke(mensajes)
+            texto_generado = _invocar_con_stream(llm, mensajes, on_token)
             print(f"[TIEMPO] Primera generación: {time.perf_counter() - t0:.1f}s (prompt ~ {tokens_aprox} tokens, vía {_ruta_llm})")
         except Exception as e:
             print(f"[ERROR LLM] Falló la generación: {type(e).__name__}: {e}")
@@ -2199,7 +2565,7 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                 historial.append(AIMessage(content=respuesta))
             return respuesta
 
-    respuesta = (resultado.content or "").strip()
+    respuesta = (texto_generado or "").strip()
 
     if not es_tecnico:
         respuesta = _limpiar_respuesta_chat(
@@ -2251,8 +2617,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
 
     respuesta_para_memoria = respuesta
     respuesta_para_pantalla = respuesta
-
-    _INDICADORES_SIN_EXITO = ("error", "olvidó decir", "no quedó claro", "falló", "instal", "no pudiste", "aquí están las tareas")
 
     if mensaje_sistema_oculto and not es_tecnico and respuesta and not contexto_chiste and not peticion_chiste_api:
         fue_accion_exitosa = not any(ind in mensaje_sistema_oculto.lower() for ind in _INDICADORES_SIN_EXITO)

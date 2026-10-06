@@ -82,6 +82,16 @@ DURACION_MAX_INTERRUPCION_SEG = 3.0
 
 UMBRAL_CONFIANZA_DICTADO = 0.45
 
+# Puerta anti-alucinacion para el wake difuso (backend, sin UI).
+# - ratio >= _UMBRAL_WAKE_EXACTO: coincidencia (casi) exacta -> se acepta.
+# - Si no: el nombre debe ir al inicio (indice <= _INDICE_MAX_WAKE_DIFUSO)
+#   y el token debe tener confianza minima (_PROB_MIN_WAKE_DIFUSO).
+# - Sin probabilidades por palabra se exige ratio >= _RATIO_MIN_SIN_PROBS.
+_UMBRAL_WAKE_EXACTO = 0.95
+_INDICE_MAX_WAKE_DIFUSO = 1
+_PROB_MIN_WAKE_DIFUSO = 0.35
+_RATIO_MIN_SIN_PROBS = 0.90
+
 _CLAVES_INTERRUPCION = (
     "callate", "cállate", "calla", "calle", "detente", "deten", "pare",
     "para", "silencio", "basta", "chito", "chitón", "chiton", "pausa",
@@ -521,6 +531,76 @@ def es_relleno(residuo: str) -> bool:
     return all(t in _RELLENO_IGNORABLE for t in tokens)
 
 
+def _prob_minima_span_wake(palabras, indice: int, consumidos: int):
+    """Probabilidad minima del tramo que matcheo el wake, o None sin datos.
+
+    Alinea por orden cada palabra con probabilidad contra los tokens
+    normalizados. Si la correccion del nombre altero el tokenizado y no
+    cuadra, devuelve None para usar el fallback estricto por ratio.
+    """
+    try:
+        items = list(palabras or [])
+    except Exception:
+        return None
+    if not items or indice < 0 or consumidos <= 0:
+        return None
+    try:
+        probs = []
+        for p in items:
+            try:
+                t = normalizar_texto_wake(str((p or {}).get("texto", "")))
+            except Exception:
+                continue
+            if not t:
+                continue
+            try:
+                probs.append(float((p or {}).get("probabilidad", 0.0)))
+            except Exception:
+                probs.append(0.0)
+        if len(probs) < indice + consumidos:
+            return None
+        tramo = probs[indice:indice + consumidos]
+        if not tramo:
+            return None
+        return min(tramo)
+    except Exception:
+        return None
+
+
+def aceptar_wake(hallazgo: dict, palabras) -> tuple:
+    """True si un hallazgo de wake (incluso difuso) puede disparar.
+
+    Devuelve (aceptado, motivo). Los exactos (ratio >= 0.95) siempre pasan
+    ("Zerai", "serai", "se rai"); los difusos ("sera", "cera") deben ir al
+    inicio del segmento y tener confianza minima en el token. Sin
+    probabilidades se exige ratio >= 0.90.
+    """
+    try:
+        ratio = float((hallazgo or {}).get("ratio", 0.0))
+    except Exception:
+        ratio = 0.0
+    try:
+        indice = int((hallazgo or {}).get("indice", -1))
+    except Exception:
+        indice = -1
+    try:
+        consumidos = int((hallazgo or {}).get("tokens_consumidos", 0)) or 1
+    except Exception:
+        consumidos = 1
+    if ratio >= _UMBRAL_WAKE_EXACTO:
+        return True, "exacto"
+    if indice < 0 or indice > _INDICE_MAX_WAKE_DIFUSO:
+        return False, f"mitad-de-frase idx={indice}"
+    prob = _prob_minima_span_wake(palabras, indice, consumidos)
+    if prob is None:
+        if ratio >= _RATIO_MIN_SIN_PROBS:
+            return True, "difuso-sin-probs"
+        return False, f"difuso-sin-probs ratio={ratio:.3f}"
+    if prob >= _PROB_MIN_WAKE_DIFUSO:
+        return True, f"difuso-confiable prob={prob:.2f}"
+    return False, f"difuso-poca-confianza prob={prob:.2f} ratio={ratio:.3f}"
+
+
 class WakeWordListener:
     def __init__(self, on_comando=None, on_confirmar=None, on_estado=None,
                  on_transcripcion=None):
@@ -857,9 +937,14 @@ class WakeWordListener:
         # Mientras habla, lo único que puede reaccionar (además del silencio) es
         # que se diga el nombre de Zerai: corta y abre la ventana para dictar.
         # Cualquier otra cosa (eco, charla, ruido) se ignora sin escribir nada.
-        if buscar_wake_word(texto, wake, umbral)["detectado"]:
+        h_int = buscar_wake_word(texto, wake, umbral)
+        ok_int, motivo_int = aceptar_wake(h_int, resultado.get("palabras"))
+        if h_int["detectado"] and ok_int:
             print(f"[WAKE] Nombre durante el habla: corto TTS y abro ventana: {texto!r}")
             self._ejecutar_interrupcion(abrir_ventana=True, wake=wake, config=cfg)
+        elif h_int["detectado"]:
+            print(f"[WAKE] Posible nombre durante el habla descartado "
+                  f"({motivo_int}): {texto!r}")
         return
 
     def _ejecutar_interrupcion(self, abrir_ventana: bool = False,
@@ -960,6 +1045,15 @@ class WakeWordListener:
             self._cooldown_hasta = ahora + COOLDOWN_TRAS_RUIDO_SEG
             return
 
+        # Puerta anti-alucinacion: un "sera"/"cera" a mitad de frase inventada
+        # no dispara; un "Zerai"/"serai" claro al inicio, si.
+        aceptado, motivo_wake = aceptar_wake(hallazgo, resultado.get("palabras"))
+        if not aceptado:
+            print(f"[WAKE] Wake difuso descartado ({motivo_wake}): {texto!r}")
+            self._cooldown_hasta = ahora + COOLDOWN_TRAS_RUIDO_SEG
+            return
+        fue_exacto = hallazgo.get("ratio", 0.0) >= _UMBRAL_WAKE_EXACTO
+
         print(f"[WAKE] Palabra '{wake}' detectada (ratio={hallazgo['ratio']}): {texto!r}")
         residuo = quitar_wake_del_texto(texto, wake).strip()
 
@@ -988,6 +1082,16 @@ class WakeWordListener:
                     confianza2 = 1.0
                 if texto2 and not es_transcripcion_alucinada(texto2):
                     h2 = buscar_wake_word(texto2, wake, umbral)
+                    # Si el primer hallazgo fue difuso, la etapa precisa debe
+                    # confirmar el wake; si no, era un espejismo y se descarta
+                    # en silencio en vez de ejecutar el texto inventado.
+                    if not fue_exacto:
+                        ok2, motivo2 = aceptar_wake(h2, segundo.get("palabras"))
+                        if not ok2:
+                            print(f"[WAKE] Segunda etapa sin wake confirmado "
+                                  f"({motivo2}): {texto2!r}")
+                            self._cooldown_hasta = ahora + COOLDOWN_TRAS_RUIDO_SEG
+                            return
                     cmd2 = (quitar_wake_del_texto(texto2, wake).strip()
                             if h2["detectado"] and not es_relleno(
                                 quitar_wake_del_texto(texto2, wake).strip())

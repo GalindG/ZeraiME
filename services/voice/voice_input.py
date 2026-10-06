@@ -458,7 +458,8 @@ def _construir_kwargs_transcribe_extra(modelo) -> dict:
 
 
 def _transcribir(audio: np.ndarray, rapido: bool = False, modelo=None,
-                 max_hotwords: int | None = None, con_palabras: bool = False) -> dict:
+                 max_hotwords: int | None = None, con_palabras: bool = False,
+                 solo_wake: bool = False) -> dict:
     if modelo is None:
         try:
             modelo = obtener_modelo()
@@ -471,21 +472,34 @@ def _transcribir(audio: np.ndarray, rapido: bool = False, modelo=None,
     vocabulario_extra_activo = config.get("vocabulario_extra_activo", True)
     vocabulario_extra = config.get("vocabulario_extra", [])[-MAX_HOTWORDS_ACTIVOS:]
 
-    terminos_hotwords = []
-    if nombre_ia and nombre_ia.lower() not in [t.lower() for t in terminos_hotwords]:
-        terminos_hotwords.insert(0, nombre_ia)
-    palabra_wake = (config.get("palabra_activacion") or "").strip()
-    if palabra_wake and palabra_wake.lower() not in [t.lower() for t in terminos_hotwords]:
-        terminos_hotwords.insert(0, palabra_wake)
-    for clave in CLAVES_COMANDO:
-        if clave not in terminos_hotwords:
-            terminos_hotwords.append(clave)
-    if vocabulario_extra_activo:
-        for termino in vocabulario_extra:
-            if termino not in terminos_hotwords:
-                terminos_hotwords.append(termino)
-    if max_hotwords is not None:
-        terminos_hotwords = terminos_hotwords[:max_hotwords]
+    if solo_wake:
+        # Escucha continua: SIN sesgo de comandos ("hora", "clima"...) para que
+        # el ruido de fondo no se transcriba como "Zerai hora". Solo el nombre
+        # de activacion. El recall se conserva via _corregir_nombre_asistente
+        # y el matcher fonetico de wake_word.
+        terminos_hotwords = []
+        palabra_wake = (config.get("palabra_activacion") or "").strip()
+        if palabra_wake:
+            terminos_hotwords.append(palabra_wake)
+        if nombre_ia and nombre_ia.lower() not in [t.lower() for t in terminos_hotwords]:
+            terminos_hotwords.append(nombre_ia)
+        terminos_hotwords = terminos_hotwords[:1]
+    else:
+        terminos_hotwords = []
+        if nombre_ia and nombre_ia.lower() not in [t.lower() for t in terminos_hotwords]:
+            terminos_hotwords.insert(0, nombre_ia)
+        palabra_wake = (config.get("palabra_activacion") or "").strip()
+        if palabra_wake and palabra_wake.lower() not in [t.lower() for t in terminos_hotwords]:
+            terminos_hotwords.insert(0, palabra_wake)
+        for clave in CLAVES_COMANDO:
+            if clave not in terminos_hotwords:
+                terminos_hotwords.append(clave)
+        if vocabulario_extra_activo:
+            for termino in vocabulario_extra:
+                if termino not in terminos_hotwords:
+                    terminos_hotwords.append(termino)
+        if max_hotwords is not None:
+            terminos_hotwords = terminos_hotwords[:max_hotwords]
     hotwords = " ".join(terminos_hotwords) if terminos_hotwords else None
 
     initial_prompt = None
@@ -516,17 +530,36 @@ def _transcribir(audio: np.ndarray, rapido: bool = False, modelo=None,
     t0 = _time.perf_counter()
     with _transcribe_lock:
         if rapido:
-            segmentos, _info = modelo.transcribe(
-                audio,
+            # En escucha continua (solo_wake) el VAD descarta el ruido que no
+            # es habla, para que no llegue al matcher como frase inventada.
+            # El dictado manual rapido sigue sin VAD para no recortar nada.
+            if solo_wake:
+                vad_rapido = True
+                params_vad_rapido = dict(
+                    threshold=0.40,
+                    min_speech_duration_ms=200,
+                    min_silence_duration_ms=300,
+                    speech_pad_ms=200,
+                )
+            else:
+                vad_rapido = False
+                params_vad_rapido = None
+            kwargs_rapido = dict(
                 language="es",
                 beam_size=1,
                 best_of=1,
                 temperature=0.0,
-                vad_filter=False,
+                vad_filter=vad_rapido,
                 condition_on_previous_text=False,
                 hotwords=hotwords,
                 initial_prompt=initial_prompt,
                 word_timestamps=con_palabras,
+            )
+            if params_vad_rapido is not None:
+                kwargs_rapido["vad_parameters"] = params_vad_rapido
+            segmentos, _info = modelo.transcribe(
+                audio,
+                **kwargs_rapido,
                 **kwargs_extra,
             )
         else:
@@ -678,9 +711,13 @@ def transcribir_wake(audio: np.ndarray) -> dict:
         modelo = obtener_modelo_wake()
     except Exception:
         modelo = None
+    # solo_wake: hotwords restringidos al nombre (sin "hora"/"clima"...) para
+    # no inventar "Zerai hora" desde ruido; con_palabras=True para que la
+    # puerta anti-alucinacion de wake_word tenga confianza real por token.
     if modelo is None:
-        return _transcribir(audio, rapido=True)
-    return _transcribir(audio, rapido=True, modelo=modelo, max_hotwords=4)
+        return _transcribir(audio, rapido=True, solo_wake=True, con_palabras=True)
+    return _transcribir(audio, rapido=True, modelo=modelo,
+                        solo_wake=True, con_palabras=True)
 
 def identificar_palabra_dudosa(resultado_transcripcion: dict) -> dict | None:
     palabras = resultado_transcripcion.get("palabras", [])

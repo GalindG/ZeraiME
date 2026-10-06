@@ -1,4 +1,5 @@
 import os
+import queue
 import threading
 import textwrap
 import time
@@ -835,6 +836,7 @@ class InterfazZerai(ctk.CTk):
         self._escucha_activa = bool(self.config.get("escucha_continua_activa", True))
         self._estado_wake = "inactivo"
         self.listener = None
+        self._cola_ui = queue.Queue()
         self._paso_click = 0
         self._click_pendiente_job = None
         self._arrastre = {"activo": False, "x0": 0, "y0": 0, "cont_x0": 0, "cont_y0": 0}
@@ -849,6 +851,7 @@ class InterfazZerai(ctk.CTk):
         self.after(50, self._preparar_piston)
 
         self.after(INTERVALO_HOVER_MS, self._monitorear_hover)
+        self.after(50, self._drenar_cola_ui)
 
         self.deiconify()
         self.update_idletasks()
@@ -1265,6 +1268,31 @@ class InterfazZerai(ctk.CTk):
 
     # ------------------------------------------------- escucha continua
 
+    def _despachar_ui(self, funcion, *args):
+        try:
+            self._cola_ui.put((funcion, args))
+        except Exception:
+            pass
+
+    def _drenar_cola_ui(self):
+        try:
+            while True:
+                funcion, args = self._cola_ui.get_nowait()
+                try:
+                    funcion(*args)
+                except Exception:
+                    pass
+        except queue.Empty:
+            pass
+        try:
+            self.after(50, self._drenar_cola_ui)
+        except Exception:
+            pass
+
+    def _toast_escucha(self, texto: str):
+        if self.chat_tab_ref is not None:
+            self.chat_tab_ref._mostrar_toast(texto)
+
     def _iniciar_escucha(self):
         try:
             from services.voice.wake_word import WakeWordListener
@@ -1289,9 +1317,8 @@ class InterfazZerai(ctk.CTk):
 
         self._pintar_boton_escucha()
 
-        def _progreso(mensaje):
-            if self.chat_tab_ref is not None:
-                self.after(0, lambda: self.chat_tab_ref._mostrar_toast(f"🎙 {mensaje}"))
+        def _progreso(porcentaje, mensaje=None):
+            self._despachar_ui(self._toast_escucha, f"🎙 {mensaje}")
 
         threading.Thread(
             target=lambda: self.listener.iniciar(callback_progreso=_progreso),
@@ -1367,7 +1394,7 @@ class InterfazZerai(ctk.CTk):
             pass
 
     def _wake_comando_hilo(self, texto: str):
-        self.after(0, self._wake_comando_ui, texto)
+        self._despachar_ui(self._wake_comando_ui, texto)
 
     def _wake_comando_ui(self, texto: str):
         if self.chat_tab_ref is None:
@@ -1382,7 +1409,7 @@ class InterfazZerai(ctk.CTk):
         self.chat_tab_ref.recibir_texto_de_voz(texto)
 
     def _wake_confirmar_hilo(self, resultado: dict):
-        self.after(0, self._wake_confirmar_ui, resultado)
+        self._despachar_ui(self._wake_confirmar_ui, resultado)
 
     def _wake_confirmar_ui(self, resultado: dict):
         if self.chat_tab_ref is None:
@@ -1390,7 +1417,7 @@ class InterfazZerai(ctk.CTk):
         self.chat_tab_ref.solicitar_confirmacion_voz(resultado)
 
     def _wake_estado_hilo(self, estado: str, detalle: str = ""):
-        self.after(0, self._wake_estado_ui, estado, detalle)
+        self._despachar_ui(self._wake_estado_ui, estado, detalle)
 
     def _wake_estado_ui(self, estado: str, detalle: str = ""):
         self._estado_wake = estado

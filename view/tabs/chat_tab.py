@@ -1,4 +1,5 @@
 import os
+import queue
 import threading
 import tkinter as tk
 from datetime import datetime
@@ -80,6 +81,13 @@ class ChatTab(ctk.CTkFrame):
 
         self.transcript_lines: list[str] = []
         self._mensajes: list[dict] = []
+        # Estado del streaming de respuesta (texto progresivo).
+        self._cola_stream = queue.Queue()
+        self._stream_item = None
+        self._stream_texto = ""
+        self._stream_generando = False
+        self._stream_bombeando = False
+        self._stream_sesion = 0
         self.ultimo_mensaje_usuario = ""
         self.ultimo_texto_adjunto = ""
         self.ultimo_modo_codigo = False
@@ -1186,11 +1194,18 @@ class ChatTab(ctk.CTkFrame):
                 pass
             self._hero_widget = None
 
-    def _agregar_burbuja(self, autor: str, texto: str, tipo: str = "ia"):
+    def _agregar_burbuja(self, autor: str, texto: str, tipo: str = "ia",
+                         registrar_transcript: bool = True):
         hora_str = datetime.now().strftime("%H:%M")
 
-        self.transcript_lines.append(f"[{hora_str}] {autor}: {texto}")
-        indice_transcript = len(self.transcript_lines) - 1
+        # Con registrar_transcript=False la burbuja es un lienzo temporal
+        # (streaming): el transcript se escribe al finalizar con el texto
+        # real, no con el marcador inicial.
+        if registrar_transcript:
+            self.transcript_lines.append(f"[{hora_str}] {autor}: {texto}")
+            indice_transcript = len(self.transcript_lines) - 1
+        else:
+            indice_transcript = -1
 
         if tipo != "sistema":
             self._ocultar_hero()
@@ -1267,13 +1282,6 @@ class ChatTab(ctk.CTkFrame):
             header, text=hora_str, font=ctk.CTkFont(size=9), text_color=COLOR_TEXTO_HORA
         ).pack(side="left", padx=(6, 0))
 
-        ctk.CTkButton(
-            header, text="⧉", width=20, height=18, corner_radius=4,
-            fg_color="transparent", text_color="#7E7191", hover_color="#3A2C4E",
-            font=ctk.CTkFont(size=11),
-            command=lambda t=texto: self._copiar_texto(t, "Mensaje copiado")
-        ).pack(side="right")
-
         item = {
             "tipo": tipo, "autor": autor, "texto": texto,
             "contenedor": contenedor, "burbuja": burbuja,
@@ -1281,6 +1289,16 @@ class ChatTab(ctk.CTkFrame):
             "_editando": False,
         }
         self._mensajes.append(item)
+
+        # El botón copiar lee item["texto"] al pulsarlo (no el texto de
+        # creación), así sigue copiando bien tras streaming o ediciones.
+        ctk.CTkButton(
+            header, text="⧉", width=20, height=18, corner_radius=4,
+            fg_color="transparent", text_color="#7E7191", hover_color="#3A2C4E",
+            font=ctk.CTkFont(size=11),
+            command=lambda item=item: self._copiar_texto(
+                item["texto"], "Mensaje copiado")
+        ).pack(side="right")
 
         ctk.CTkButton(
             header, text="REPETIR", width=20, height=18, corner_radius=4,
@@ -1357,6 +1375,143 @@ class ChatTab(ctk.CTkFrame):
             self.scroll_chat._parent_canvas.yview_moveto(1.0)
         except Exception:
             pass
+
+    # ------------------------------------------- streaming de respuesta
+
+    def _vaciar_cola_stream(self):
+        try:
+            while True:
+                self._cola_stream.get_nowait()
+        except queue.Empty:
+            pass
+        except Exception:
+            pass
+
+    def _preparar_burbuja_stream(self, autor: str, sesion=None):
+        """Crea la burbuja temporal del streaming (siempre en hilo UI)."""
+        try:
+            if sesion is not None and sesion != self._stream_sesion:
+                return
+            self._stream_texto = ""
+            self._stream_item = None
+            self._agregar_burbuja(autor, "…", tipo="ia",
+                                  registrar_transcript=False)
+            if self._mensajes:
+                self._stream_item = self._mensajes[-1]
+        except Exception:
+            self._stream_item = None
+            return
+        if not self._stream_bombeando:
+            self._stream_bombeando = True
+            try:
+                self.after(80, self._bombear_stream)
+            except Exception:
+                self._stream_bombeando = False
+
+    def _bombear_stream(self):
+        """Pasa los fragmentos a la burbuja unas 12 veces por segundo."""
+        try:
+            if not self._stream_generando:
+                self._vaciar_cola_stream()
+                self._stream_bombeando = False
+                return
+            self._drenar_cola_stream()
+        except Exception:
+            pass
+        finally:
+            if self._stream_generando:
+                try:
+                    self.after(80, self._bombear_stream)
+                except Exception:
+                    self._stream_bombeando = False
+            else:
+                self._stream_bombeando = False
+
+    def _drenar_cola_stream(self):
+        """Pinta el último texto visible recibido (snapshot completo).
+
+        El backend ya envía el texto corregido completo en cada emisión, así
+        que basta quedarse con el más reciente de la cola.
+        """
+        item = self._stream_item
+        if not isinstance(item, dict):
+            return
+        sesion = self._stream_sesion
+        ultimo = None
+        try:
+            while True:
+                ses, trozo = self._cola_stream.get_nowait()
+                if ses == sesion and trozo is not None:
+                    ultimo = trozo
+        except queue.Empty:
+            pass
+        except Exception:
+            return
+        if ultimo is None:
+            return
+        self._stream_texto = ultimo
+        try:
+            item["texto"] = ultimo
+            if item.get("label") is not None:
+                item["label"].configure(text=ultimo)
+        except Exception:
+            pass
+        try:
+            self.scroll_chat.update_idletasks()
+            self.scroll_chat._parent_canvas.yview_moveto(1.0)
+        except Exception:
+            pass
+
+    def _retirar_burbuja_stream(self):
+        """Quita la burbuja temporal (p. ej. para reconstruirla con código)."""
+        item = self._stream_item
+        self._stream_item = None
+        if not isinstance(item, dict):
+            return
+        try:
+            if item in self._mensajes:
+                self._mensajes.remove(item)
+        except Exception:
+            pass
+        try:
+            for lbl in [item.get("label")] + list(item.get("labels_extra") or []):
+                if lbl is not None and lbl in self._bubble_labels:
+                    self._bubble_labels.remove(lbl)
+        except Exception:
+            pass
+        try:
+            item.get("contenedor").destroy()
+        except Exception:
+            pass
+
+    def _finalizar_burbuja_stream(self, autor: str, texto_final: str):
+        """Fija el texto final limpio en la burbuja del streaming.
+
+        Sin bloque de código se reutiliza la burbuja ya pintada; con código
+        se reconstruye con el render completo. Siempre deja transcript e
+        item coherentes para copiar/repetir/editar.
+        """
+        item = self._stream_item
+        self._stream_item = None
+        self._stream_texto = ""
+        self._vaciar_cola_stream()
+        if (isinstance(item, dict)
+                and self._extraer_bloque_codigo(texto_final or "") is None):
+            try:
+                item["texto"] = texto_final
+                if item.get("label") is not None:
+                    item["label"].configure(text=texto_final)
+                hora_str = datetime.now().strftime("%H:%M")
+                self.transcript_lines.append(
+                    f"[{hora_str}] {autor}: {texto_final}")
+                item["indice_transcript"] = len(self.transcript_lines) - 1
+                self._auto_scroll()
+                return
+            except Exception:
+                pass
+        # Con código (o si algo falló): reconstrucción idéntica a la de hoy.
+        self._retirar_burbuja_stream()
+        self._agregar_burbuja(autor, texto_final, tipo="ia")
     def _repetir_en_voz_alta(self, item: dict):
         hablar(
             item["texto"], self.config.get("voz_tts"),
@@ -2324,6 +2479,27 @@ class ChatTab(ctk.CTkFrame):
                            dictado_dudoso: bool = False):
         autor = self.config.get("nombre_ia", "ZeraiME")
 
+        # Streaming: cada generación lleva su sesión para que un worker
+        # viejo (abortado) nunca contamine la burbuja de uno nuevo. Solo se
+        # tocan atributos planos y la cola (thread-safe); Tkinter solo vía
+        # after, que corre en el hilo principal.
+        self._stream_sesion += 1
+        sesion = self._stream_sesion
+        self._stream_generando = True
+        self._stream_texto = ""
+        self._stream_item = None
+        self._vaciar_cola_stream()
+        try:
+            self.after(0, self._preparar_burbuja_stream, autor, sesion)
+        except Exception:
+            pass
+
+        def _al_token(fragmento: str):
+            try:
+                self._cola_stream.put_nowait((sesion, fragmento))
+            except Exception:
+                pass
+
         try:
             respuesta = invocar_ia(
                 mensaje,
@@ -2331,22 +2507,52 @@ class ChatTab(ctk.CTkFrame):
                 modo_codigo=modo_codigo,
                 de_voz=de_voz,
                 dictado_dudoso=dictado_dudoso,
+                on_token=_al_token,
             )
         except Exception as e:
             autor = "⚠️ Sistema"
             respuesta = f"Excepción en LLM: {str(e)}"
 
-        self.after(0, self._finalizar_respuesta, autor, respuesta)
+        self.after(0, self._finalizar_respuesta, autor, respuesta, sesion)
 
-    def _finalizar_respuesta(self, autor: str, respuesta: str):
+    def _finalizar_respuesta(self, autor: str, respuesta: str, sesion=None):
+        # Respuesta de una generación vieja ya superada: se ignora para no
+        # contaminar la burbuja actual.
+        if sesion is not None and sesion != self._stream_sesion:
+            return
+        if sesion is not None:
+            self._stream_generando = False
         if self.generacion_abortada:
             self.generacion_abortada = False
+            # Se conserva lo ya pintado como texto final del parcial.
+            if sesion is not None:
+                try:
+                    self._drenar_cola_stream()
+                except Exception:
+                    pass
+                item = self._stream_item
+                self._stream_item = None
+                self._stream_texto = ""
+                self._vaciar_cola_stream()
+                if isinstance(item, dict):
+                    try:
+                        parcial = item.get("texto", "") or ""
+                        hora_str = datetime.now().strftime("%H:%M")
+                        self.transcript_lines.append(
+                            f"[{hora_str}] {autor}: {parcial} (interrumpido)")
+                        item["indice_transcript"] = len(
+                            self.transcript_lines) - 1
+                    except Exception:
+                        pass
 
             if self.caja_rapida_externa is not None:
                 self.caja_rapida_externa._volver_a_modo_escritura()
             return
 
-        self._agregar_burbuja(autor, respuesta, tipo="ia")
+        if sesion is not None:
+            self._finalizar_burbuja_stream(autor, respuesta)
+        else:
+            self._agregar_burbuja(autor, respuesta, tipo="ia")
         self._desbloquear_ui()
 
         if self.caja_rapida_externa is not None:

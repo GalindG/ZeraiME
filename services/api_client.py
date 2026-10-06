@@ -2,9 +2,11 @@
 
 No agrega dependencias: usa ``requests``. Devuelve un objeto con atributo
 ``.content`` para ser intercambiable con los clientes de LangChain en
-``services/ai_agent.py``.
+``services/ai_agent.py``. Además expone ``stream()`` (SSE) para pintar la
+respuesta por fragmentos mientras se genera.
 """
 
+import json as _json
 import threading
 
 import requests
@@ -58,12 +60,18 @@ class ClienteAPIOnline:
             return self.base_url
         return f"{self.base_url}/chat/completions"
 
-    def invoke(self, mensajes) -> RespuestaAPI:
+    def _cabeceras(self) -> dict:
+        return {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+
+    def _cuerpo(self, mensajes, en_stream: bool = False) -> dict:
         cuerpo = {
             "model": self.modelo,
             "messages": convertir_mensajes(mensajes),
             "temperature": self.temperature,
-            "stream": False,
+            "stream": bool(en_stream),
         }
         if self.max_tokens:
             try:
@@ -72,28 +80,34 @@ class ClienteAPIOnline:
                 pass
         if self.stop:
             cuerpo["stop"] = self.stop
+        return cuerpo
 
+    def _error_http(self, respuesta) -> ErrorAPI:
+        detalle = ""
+        try:
+            detalle = (respuesta.json().get("error") or {}).get("message", "")
+        except Exception:
+            try:
+                detalle = (respuesta.text or "")[:200]
+            except Exception:
+                detalle = ""
+        return ErrorAPI(
+            f"La API respondió {respuesta.status_code}: {detalle}")
+
+    def invoke(self, mensajes) -> RespuestaAPI:
         try:
             with self._lock:
                 respuesta = self._sesion.post(
                     self._url(),
-                    headers={
-                        "Authorization": f"Bearer {self.api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json=cuerpo,
+                    headers=self._cabeceras(),
+                    json=self._cuerpo(mensajes, en_stream=False),
                     timeout=self.timeout,
                 )
         except requests.RequestException as e:
             raise ErrorAPI(f"No se pudo conectar con la API: {e}") from e
 
         if respuesta.status_code >= 400:
-            detalle = ""
-            try:
-                detalle = (respuesta.json().get("error") or {}).get("message", "")
-            except Exception:
-                detalle = (respuesta.text or "")[:200]
-            raise ErrorAPI(f"La API respondió {respuesta.status_code}: {detalle}")
+            raise self._error_http(respuesta)
 
         try:
             datos = respuesta.json()
@@ -102,3 +116,59 @@ class ClienteAPIOnline:
             raise ErrorAPI(f"Respuesta de API inesperada: {e}") from e
 
         return RespuestaAPI(str(contenido))
+
+    def stream(self, mensajes, on_token) -> str:
+        """Generación en streaming (SSE).
+
+        Llama a ``on_token(fragmento)`` por cada trozo de texto mientras
+        llega y devuelve el texto completo acumulado. Los errores de red o
+        de la API lanzan ``ErrorAPI`` igual que en ``invoke``.
+        """
+        try:
+            respuesta = self._sesion.post(
+                self._url(),
+                headers=self._cabeceras(),
+                json=self._cuerpo(mensajes, en_stream=True),
+                timeout=self.timeout,
+                stream=True,
+            )
+        except requests.RequestException as e:
+            raise ErrorAPI(f"No se pudo conectar con la API: {e}") from e
+
+        try:
+            if respuesta.status_code >= 400:
+                raise self._error_http(respuesta)
+
+            acumulado = []
+            for linea in respuesta.iter_lines(decode_unicode=True):
+                if not linea:
+                    continue
+                if isinstance(linea, bytes):
+                    try:
+                        linea = linea.decode("utf-8", "ignore")
+                    except Exception:
+                        continue
+                linea = linea.strip()
+                if not linea.startswith("data:"):
+                    continue
+                datos = linea[5:].strip()
+                if datos == "[DONE]":
+                    break
+                try:
+                    trozo = _json.loads(datos)
+                    delta = (((trozo.get("choices") or [{}])[0].get("delta")
+                              or {}).get("content")) or ""
+                except Exception:
+                    continue
+                if delta:
+                    acumulado.append(delta)
+                    try:
+                        on_token(delta)
+                    except Exception:
+                        pass
+            return "".join(acumulado)
+        finally:
+            try:
+                respuesta.close()
+            except Exception:
+                pass
