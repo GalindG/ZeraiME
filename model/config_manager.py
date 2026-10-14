@@ -51,6 +51,7 @@ DEFAULT_CONFIG = {
     "api_para_clima": False,
     "api_para_reacciones": False,
     "api_para_investigacion": False,
+    "tools_activas": True,
 }
 
 def _sanitizar_nombre(nombre: str) -> str:

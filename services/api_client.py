@@ -117,13 +117,19 @@ class ClienteAPIOnline:
 
         return RespuestaAPI(str(contenido))
 
-    def stream(self, mensajes, on_token) -> str:
+    def stream(self, mensajes, on_token, debe_detenerse=None) -> str:
         """Generación en streaming (SSE).
 
         Llama a ``on_token(fragmento)`` por cada trozo de texto mientras
         llega y devuelve el texto completo acumulado. Los errores de red o
-        de la API lanzan ``ErrorAPI`` igual que en ``invoke``.
+        de la API lanzan ``ErrorAPI`` igual que en ``invoke``. Con
+        ``debe_detenerse()`` activo corta el stream y devuelve lo acumulado.
         """
+        def _parar() -> bool:
+            try:
+                return bool(debe_detenerse()) if debe_detenerse else False
+            except Exception:
+                return False
         try:
             respuesta = self._sesion.post(
                 self._url(),
@@ -141,6 +147,8 @@ class ClienteAPIOnline:
 
             acumulado = []
             for linea in respuesta.iter_lines(decode_unicode=True):
+                if _parar():
+                    break
                 if not linea:
                     continue
                 if isinstance(linea, bytes):

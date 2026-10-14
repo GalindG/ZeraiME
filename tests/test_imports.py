@@ -73,3 +73,22 @@ class ModuleImportTests(TestCase):
 
     def test_23_services_voice_voice_input(self):
         importar("services.voice.voice_input", self)
+
+    def test_24b_view_agent_trace(self):
+        importar("view.tabs.agent_trace", self)
+
+    def test_24_services_tools(self):
+        importar("services.tools", self)
+        importar("services.tools.registro", self)
+        importar("services.tools.protocolo", self)
+        importar("services.tools.autocorrector", self)
+        importar("services.tools.permisos", self)
+        importar("services.tools.traza", self)
+        importar("services.tools.plan", self)
+        importar("services.tools.catalogo", self)
+        importar("services.tools.bucle", self)
+        importar("services.tools.asistente_local", self)
+
+    def test_25_services_search(self):
+        importar("services.search_launcher", self)
+        importar("services.web_providers", self)

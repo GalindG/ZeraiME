@@ -6,6 +6,32 @@ import requests
 import difflib
 import json
 import os
+from urllib.parse import urlsplit, urlunsplit, quote
+
+try:
+    from services.web_providers import buscar_en_cadena
+except Exception:  # pragma: no cover - degradación total si falta el módulo
+    buscar_en_cadena = None
+
+try:
+    from services.websearch import cache as _cache_aprendida
+except Exception:  # pragma: no cover - degradación total si falta el paquete
+    _cache_aprendida = None
+
+try:
+    from services.websearch import pipeline as _pipeline
+except Exception:  # pragma: no cover - degradación total si falta el paquete
+    _pipeline = None
+
+# Función opcional de llamada corta al LLM (sin streaming ni herramientas).
+# La fija la app al arrancar con ``configurar_llm``.
+_LLM_FN = None
+
+
+def configurar_llm(llm_fn) -> None:
+    """Registra la llamada corta al LLM usada para reescribir consultas."""
+    global _LLM_FN
+    _LLM_FN = llm_fn
 
 TIMEOUT_SEGUNDOS = 4
 MAX_CARACTERES_CONTEXTO = 600
@@ -195,16 +221,49 @@ class _ExtractorTextoPlano(HTMLParser):
         return "\n".join(self.fragmentos)
 
 
+def _extraer_html_inteligente(html_text: str, url: str = ""):
+    """Devuelve (titulo, texto). Intenta trafilatura; cae al HTMLParser."""
+    titulo = ""
+    texto = ""
+    if html_text:
+        try:
+            import trafilatura
+            texto = trafilatura.extract(
+                html_text, url=url or None, include_comments=False,
+                include_tables=True, favor_precision=True) or ""
+            try:
+                meta = trafilatura.extract_metadata(html_text)
+                if meta is not None and getattr(meta, "title", None):
+                    titulo = (meta.title or "").strip()
+            except Exception:
+                pass
+        except Exception:
+            texto = ""
+    if not texto or not texto.strip():
+        try:
+            parser = _ExtractorTextoPlano()
+            parser.feed(html_text or "")
+            texto = parser.obtener_texto()
+        except Exception:
+            texto = ""
+    texto = re.sub(r'\n{2,}', '\n', texto or "")
+    if not titulo:
+        m = re.search(r'<title[^>]*>(.*?)</title>', html_text or "",
+                      re.IGNORECASE | re.DOTALL)
+        if m:
+            import html as _html
+            titulo = _html.unescape(m.group(1)).strip()
+    return titulo, texto
+
+
 def _extraer_texto_pagina(url: str, timeout: float = 5.0) -> str:
     try:
         headers = {"User-Agent": "Mozilla/5.0 (ZeraiME asistente local)"}
         resp = requests.get(url, headers=headers, timeout=timeout)
         if resp.status_code != 200 or "text/html" not in resp.headers.get("Content-Type", ""):
             return ""
-        parser = _ExtractorTextoPlano()
-        parser.feed(resp.text)
-        texto = parser.obtener_texto()
-        return re.sub(r'\n{2,}', '\n', texto)
+        _titulo, texto = _extraer_html_inteligente(resp.text, url)
+        return texto
     except Exception as e:
         print(f"[ERROR FETCH RECETA] {url}: {type(e).__name__}: {e}")
         return ""
@@ -508,6 +567,8 @@ MAX_ENTRADAS_INFO_APRENDIDA = 500
 
 
 def _cargar_info_aprendida() -> dict:
+    if _cache_aprendida is not None:
+        return _cache_aprendida.cargar(RUTA_INFO_APRENDIDA)
     if not os.path.exists(RUTA_INFO_APRENDIDA):
         return {}
     try:
@@ -520,6 +581,9 @@ def _cargar_info_aprendida() -> dict:
 
 
 def _guardar_info_aprendida_disco(datos: dict) -> None:
+    if _cache_aprendida is not None:
+        _cache_aprendida.guardar_disco(datos, RUTA_INFO_APRENDIDA)
+        return
     try:
         os.makedirs(os.path.dirname(RUTA_INFO_APRENDIDA), exist_ok=True)
         with open(RUTA_INFO_APRENDIDA, "w", encoding="utf-8") as f:
@@ -528,13 +592,20 @@ def _guardar_info_aprendida_disco(datos: dict) -> None:
         print(f"[ERROR INFO APRENDIDA] No se pudo guardar {RUTA_INFO_APRENDIDA}: {e}")
 
 
-def _guardar_dato_aprendido(termino: str, contexto: str) -> None:
+def _guardar_dato_aprendido(termino: str, contexto: str,
+                            intent: str | None = None, ttl: int | None = None) -> None:
     with _lock_info_aprendida:
         datos = _cargar_info_aprendida()
-        datos[termino] = contexto
-        if len(datos) > MAX_ENTRADAS_INFO_APRENDIDA:
-            clave_a_quitar = next(iter(datos))
-            del datos[clave_a_quitar]
+        if _cache_aprendida is not None:
+            datos[_cache_aprendida.normalizar(termino)] = _cache_aprendida.construir_entrada(
+                contexto, ttl=ttl, intent=intent
+            )
+            datos = _cache_aprendida._podar(datos)
+        else:
+            datos[termino] = contexto
+            if len(datos) > MAX_ENTRADAS_INFO_APRENDIDA:
+                clave_a_quitar = next(iter(datos))
+                del datos[clave_a_quitar]
         _guardar_info_aprendida_disco(datos)
 
 
@@ -569,28 +640,19 @@ def _buscar_en_info_aprendida(termino: str) -> str:
     if not datos:
         return ""
 
-    if termino in datos:
-        print(f"[INFO APRENDIDA] Coincidencia exacta para '{termino}'.")
+    # Coincidencia EXACTA normalizada (sin difflib): el caché difuso devolvía
+    # datos de otro tema y sin TTL. Ver services/websearch/cache.py.
+    if _cache_aprendida is not None:
+        valor = _cache_aprendida.buscar(datos, termino)
+        if valor:
+            print(f"[INFO APRENDIDA] Coincidencia exacta para '{termino}'.")
+            return valor
+        print(f"[INFO APRENDIDA] Sin coincidencia guardada para '{termino}'.")
+        return ""
+
+    # Fallback si falta el paquete: coincidencia exacta literal.
+    if isinstance(datos.get(termino), str):
         return datos[termino]
-
-    mejor_clave, mejor_puntaje = None, 0.0
-
-    for clave in datos:
-        palabras_clave = set(_tema_web(clave))
-        if not palabras_clave:
-            continue
-        similitud = difflib.SequenceMatcher(None, termino.lower(), clave.lower()).ratio()
-        solapamiento = len(palabras_termino & palabras_clave) / len(palabras_termino)
-        puntaje = max(similitud, solapamiento)
-        if puntaje > mejor_puntaje:
-            mejor_puntaje, mejor_clave = puntaje, clave
-
-    if mejor_clave and mejor_puntaje >= 0.7:
-        print(f"[INFO APRENDIDA] Coincidencia por similitud: '{termino}' -> '{mejor_clave}' "
-              f"(score={mejor_puntaje:.2f})")
-        return datos[mejor_clave]
-
-    print(f"[INFO APRENDIDA] Sin coincidencia guardada para '{termino}'.")
     return ""
 
 
@@ -804,7 +866,197 @@ def _buscar_duckduckgo(termino: str, max_resultados: int = 5, sufijo_busqueda: s
     return _limpiar_texto_extraido(body_top)
 
 
+_PREFIJOS_CONVERSACIONALES = re.compile(
+    r'^\s*(?:oye|ey|eh|hola|zerai|dime|me\s+puedes\s+decir|'
+    r'podr[ií]as\s+decirme|podrias\s+decirme|sabes|a\s+ver|'
+    r'qu[eé]\s+es|que\s+es|qui[eé]n\s+es|quien\s+es|cu[aá]l\s+es|'
+    r'cual\s+es|cu[aá]nto\s+es|cuanto\s+es)\s+',
+    re.IGNORECASE,
+)
+
+
+def _reescribir_consulta(consulta: str) -> str:
+    """Quita prefijos conversacionales/vocativos antes de buscar."""
+    t = (consulta or "").strip()
+    anterior = None
+    while anterior != t:
+        anterior = t
+        t = _PREFIJOS_CONVERSACIONALES.sub("", t, count=1)
+    t = re.sub(r'\b(?:por favor|porfa|porfavor)\b', '', t, flags=re.IGNORECASE)
+    t = re.sub(r'[¿?¡!]+', ' ', t)
+    t = re.sub(r'\s+', ' ', t).strip(" .,;:").strip("\"'")
+    return t
+
+
+def _tokens(texto: str) -> list:
+    return re.findall(r"[a-záéíóúñ0-9]+", (texto or "").lower())
+
+
+def puntuar_bm25(consulta: str, documentos: list, k1: float = 1.5,
+                 b: float = 0.75) -> list:
+    """BM25 propio (~sin dependencias). Devuelve un score por documento."""
+    consulta_tokens = _tokens(consulta)
+    docs_tokens = [_tokens(d) for d in documentos]
+    n = len(docs_tokens)
+    if n == 0 or not consulta_tokens:
+        return [0.0] * n
+
+    longitudes = [len(d) for d in docs_tokens]
+    promedio = (sum(longitudes) / n) or 1.0
+
+    df = {}
+    for doc in docs_tokens:
+        for t in set(doc):
+            df[t] = df.get(t, 0) + 1
+
+    import math
+    scores = []
+    for doc in docs_tokens:
+        dl = len(doc) or 1
+        tf = {}
+        for t in doc:
+            tf[t] = tf.get(t, 0) + 1
+        score = 0.0
+        for t in consulta_tokens:
+            if t not in tf:
+                continue
+            idf = math.log(1 + (n - df.get(t, 0) + 0.5) / (df.get(t, 0) + 0.5))
+            denom = tf[t] + k1 * (1 - b + b * dl / promedio)
+            score += idf * (tf[t] * (k1 + 1)) / denom
+        scores.append(score)
+    return scores
+
+
+_DOMINIOS_CONFIABLES = (
+    "wikipedia.org", ".edu", ".gov", ".gob", ".org", "rae.es",
+)
+
+
+def _heuristica_candidato(c) -> float:
+    texto = f"{c.get('titulo', '')} {c.get('snippet', '')}"
+    s = 0.0
+    if _es_snippet_en_espanol(texto):
+        s += 1.0
+    if _parece_spam_o_anuncio(texto) or _es_boilerplate_navegacion(texto):
+        s -= 2.0
+    dominio = _dominio_de_url(c.get("url", ""))
+    if any(d in dominio for d in _DOMINIOS_CONFIABLES):
+        s += 1.0
+    return s
+
+
+def rerankear(consulta: str, candidatos: list, tope: int = 3) -> list:
+    """Ordena candidatos por BM25 (0.6) + heurísticas (0.4) y corta a ``tope``."""
+    candidatos = [c for c in (candidatos or []) if c.get("url")]
+    if not candidatos:
+        return []
+    docs = [f"{c.get('titulo', '')} {c.get('snippet', '')} "
+            f"{c.get('texto', '')}" for c in candidatos]
+    bm25 = puntuar_bm25(consulta, docs)
+    max_bm25 = max(bm25) or 1.0
+    heur = [_heuristica_candidato(c) for c in candidatos]
+    max_heur = max((abs(h) for h in heur), default=1.0) or 1.0
+    for c, s, h in zip(candidatos, bm25, heur):
+        c["_score"] = 0.6 * (s / max_bm25) + 0.4 * (h / max_heur)
+    candidatos.sort(key=lambda c: c.get("_score", 0.0), reverse=True)
+    return candidatos[:tope]
+
+
+def _contexto_de_candidatos(consulta: str, candidatos: list):
+    """Construye el contexto factual a partir del top rerankeado."""
+    top = rerankear(consulta, candidatos, tope=3)
+    if not top:
+        return "", False
+    lineas = []
+    hay_espanol = False
+    for c in top:
+        dominio = _dominio_de_url(c.get("url", ""))
+        titulo = (c.get("titulo") or "").strip()
+        snippet = (c.get("snippet") or c.get("texto") or "").strip()
+        if not snippet:
+            continue
+        if _es_snippet_en_espanol(snippet):
+            hay_espanol = True
+        etiqueta = f"[{dominio}] " if dominio else ""
+        if titulo and titulo.lower() not in snippet.lower()[:80]:
+            lineas.append(f"{etiqueta}{titulo}: {snippet}")
+        else:
+            lineas.append(f"{etiqueta}{snippet}")
+    contexto = "\n".join(lineas)
+    return contexto, (not hay_espanol)
+
+
+def _contexto_pipeline(termino: str):
+    """Contexto factual vía pipeline (motores + descarga + rerank híbrido).
+
+    Devuelve:
+    - ``None`` si el pipeline no está disponible o no hubo candidatos
+      (el llamador puede usar la ruta legada).
+    - ``""`` si corrió pero NO hay evidencia relevante (no se debe inventar).
+    - el texto de contexto si hay evidencia.
+
+    Siempre incluye el snippet del motor para cada fuente, de modo que sirve
+    como respaldo si la descarga de la página falla o llega pobre.
+    """
+    if _pipeline is None or buscar_en_cadena is None:
+        return None
+    t0 = time.perf_counter()
+    consulta = termino
+    if _LLM_FN is not None:
+        try:
+            plan = _pipeline.planear(termino, _LLM_FN)
+            queries = plan.get("queries") or []
+            if queries:
+                consulta = queries[0]
+        except Exception:
+            consulta = termino
+    t_plan = int((time.perf_counter() - t0) * 1000)
+    busy_ms = t_plan
+
+    deadline = time.monotonic() + _pipeline.DEADLINE_RAPIDO
+    t_buscar = time.perf_counter()
+    try:
+        candidatos = buscar_en_cadena(
+            consulta, max_res=8,
+            timeout_total=min(4.0, _pipeline.DEADLINE_RAPIDO)) or []
+    except Exception:
+        candidatos = []
+    busy_ms += int((time.perf_counter() - t_buscar) * 1000)
+    if not candidatos:
+        print(f"[BÚSQUEDA t] planear={t_plan}ms buscar={busy_ms - t_plan}ms "
+              f"sin candidatos")
+        return None
+    try:
+        resultado = _pipeline.construir_contexto(
+            consulta, candidatos, max_fuentes=5, permitir_descarga=True,
+            max_paginas=3, deadline=deadline)
+    except Exception:
+        return None
+    tiempos = resultado.get("tiempos", {}) or {}
+    print(f"[BÚSQUEDA t] planear={t_plan}ms buscar={busy_ms - t_plan}ms "
+          f"descargar={tiempos.get('descargar')}ms rankear={tiempos.get('rankear')}ms "
+          f"total={busy_ms + int(tiempos.get('total', 0))}ms")
+    if not resultado.get("ok"):
+        return ""
+    return resultado.get("contexto", "")
+
+
 def _buscar_online(termino: str):
+    termino = _reescribir_consulta(termino) or termino
+
+    # Cadena nueva (SearXNG → Brave/Tavily → ddgs → Wikipedia).
+    if buscar_en_cadena is not None:
+        try:
+            candidatos = buscar_en_cadena(termino, max_res=8) or []
+        except Exception:
+            candidatos = []
+        if candidatos:
+            contexto, fuente_no_espanola = _contexto_de_candidatos(
+                termino, candidatos)
+            if contexto:
+                return contexto, fuente_no_espanola
+
+    # Fallback: camino ddgs + Wikipedia previo (siempre disponible).
     contexto = _buscar_wikipedia(termino)
     if contexto:
         return contexto, False
@@ -915,13 +1167,22 @@ def obtener_contexto_factual(consulta: str) -> str:
         print("[BÚSQUEDA] Sin conexión a internet, se usa info_aprendida.json tal cual.")
         return contexto_local
 
-    contexto_online_crudo, fuente_no_espanola = _buscar_online(termino)
-
-    if not contexto_online_crudo:
-        print("[BÚSQUEDA] Hay internet pero sin resultados nuevos, se usa lo guardado localmente.")
-        return contexto_local
-
-    contexto_online = _preparar_contexto(contexto_online_crudo, fuente_no_espanola)
+    contexto_pipeline = _contexto_pipeline(termino)
+    if contexto_pipeline is None:
+        # Pipeline no disponible o sin candidatos: ruta legada.
+        contexto_online_crudo, fuente_no_espanola = _buscar_online(termino)
+        if not contexto_online_crudo:
+            print("[BÚSQUEDA] Hay internet pero sin resultados nuevos, se usa lo guardado localmente.")
+            return contexto_local
+        contexto_online = _preparar_contexto(contexto_online_crudo, fuente_no_espanola)
+    elif contexto_pipeline == "":
+        # El pipeline corrió pero no halló evidencia relevante: NO inventar.
+        # No se devuelve el caché local aquí para no arrastrar datos ajenos.
+        print("[BÚSQUEDA] Sin evidencia relevante; no se responde con datos ajenos.")
+        return ""
+    else:
+        # El pipeline ya dimensiona y limpia su contexto (hasta ~1500 chars).
+        contexto_online = contexto_pipeline
 
     if not termino_valido:
         return contexto_online
@@ -955,6 +1216,81 @@ _DOMINIOS_INVESTIGACION_BAJA_CALIDAD = (
     "amazon.", "mercadolibre", "youtube.com", "twitter.com", "x.com",
 )
 
+# Ni siquiera se intenta descargar: requieren login, son tiendas o redes
+# sociales. Evita timeouts y respuestas 403/999 que solo hacen perder tiempo.
+_DOMINIOS_NO_DESCARGAR = _DOMINIOS_INVESTIGACION_BAJA_CALIDAD + (
+    "linkedin.com", "play.google", "apps.apple", "instagram.com",
+    "tiktok.com", "threads.net", "telegram", "wa.me", "whatsapp",
+    "google.com/maps", "booking.com", "ebay.", "aliexpress", "temu.",
+)
+
+
+def _codificar_url(url: str) -> str:
+    """Codifica caracteres no ASCII del path (ej. 'ó') para evitar 404."""
+    try:
+        partes = urlsplit(url)
+        ruta = quote(partes.path, safe="/%")
+        return urlunsplit((partes.scheme, partes.netloc, ruta,
+                           partes.query, partes.fragment))
+    except Exception:
+        return url
+
+
+def _url_bloqueada_para_descarga(url: str) -> bool:
+    bajo = (url or "").lower()
+    return any(d in bajo for d in _DOMINIOS_NO_DESCARGAR)
+
+
+def _relevancia_simple(consulta: str, texto: str) -> float:
+    """Fracción de palabras clave de la consulta presentes en el texto."""
+    claves = _palabras_clave_investigacion(consulta)
+    if not claves:
+        return 0.0
+    presentes = set(re.findall(r'[a-záéíóúñ0-9]+', (texto or "").lower()))
+    return len(claves & presentes) / len(claves)
+
+
+def _construir_variantes_investigacion(termino: str) -> list:
+    """Pares (query, etiqueta) ordenados por prioridad de búsqueda."""
+    variantes = []
+    palabras = [p for p in (termino or "").split() if p]
+    contenido = [p for p in palabras
+                 if p not in _STOPWORDS_INVESTIGACION and len(p) > 2]
+    temporal = bool(contenido) and any(p in termino for p in (
+        "año", "años", "ano", "anos", "ultimo", "último", "ultimos",
+        "últimos", "reciente", "recientes"))
+    # 1) La consulta natural primero: como en Google, suele resolver sin
+    # degradar el término a una sola palabra genérica.
+    variantes.append((termino, "término directo"))
+    # 2) Listado completo genérico (sirve para premios, rankings, deportes...).
+    if contenido:
+        variantes.append((f"todos los {' '.join(contenido[:4])}", "listado completo"))
+    # 3) Búsquedas por año (deterministas) y lista de años si es temporal.
+    if temporal:
+        from datetime import datetime as _dt
+        anio = _dt.now().year
+        anios = " ".join(str(anio - 1 - i) for i in range(5))
+        for i in range(5):
+            y = anio - 1 - i
+            variantes.append((f"{' '.join(contenido[:3])} {y}", f"año {y}"))
+        variantes.append((f"lista {' '.join(contenido[:4])} {anios}", "lista de años"))
+    # 4) Frase exacta solo si es corta.
+    if 2 <= len(palabras) <= 4:
+        variantes.append((f'"{termino}"', "frase exacta"))
+    if len(palabras) > 4 and contenido:
+        variantes.append((" ".join(contenido[:4]), "núcleo"))
+    if len(palabras) <= 4:
+        for sufijo in ("información", "wiki"):
+            variantes.append((f"{termino} {sufijo}", sufijo))
+
+    vistos, salida = set(), []
+    for query, etiqueta in variantes:
+        query = (query or "").strip()
+        if query and query not in vistos:
+            vistos.add(query)
+            salida.append((query, etiqueta))
+    return salida
+
 _STOPWORDS_INVESTIGACION = {
     "para", "con", "del", "de", "la", "el", "los", "las", "un", "una",
     "y", "al", "a", "en", "que", "es", "son", "como", "cómo", "cuál",
@@ -962,7 +1298,13 @@ _STOPWORDS_INVESTIGACION = {
     "necesito", "dame", "busca", "buscar", "investiga", "investigar",
     "investigación", "investigacion", "información", "informacion",
     "detalles", "todo", "todos", "todas", "me", "mi", "su", "sus",
-    "hazme", "realiza", "genera", "dime"
+    "hazme", "realiza", "genera", "dime",
+    # temporales y cantidades: no aportan al tema central
+    "ultimo", "último", "ultimos", "últimos", "ultima", "última",
+    "ultimas", "últimas", "ano", "año", "anos", "años", "mes", "meses",
+    "semana", "semanas", "dia", "día", "dias", "días", "reciente",
+    "recientes", "actual", "actuales", "dos", "tres", "cuatro", "cinco",
+    "seis", "siete", "ocho", "nueve", "diez",
 }
 
 
@@ -1064,21 +1406,7 @@ def _extraer_texto_pagina_con_titulo(
             print(f"[INVESTIGACION] Descartado {url} por tamaño {len(resp.text)}")
             return "", ""
 
-        titulo = ""
-        match_title = re.search(
-            r'<title[^>]*>(.*?)</title>',
-            resp.text,
-            re.IGNORECASE | re.DOTALL
-        )
-        if match_title:
-            import html as _html
-            titulo = _html.unescape(match_title.group(1)).strip()
-
-        parser = _ExtractorTextoPlano()
-        parser.feed(resp.text)
-        texto = parser.obtener_texto()
-        texto = re.sub(r'\n{2,}', '\n', texto)
-
+        titulo, texto = _extraer_html_inteligente(resp.text, url)
         return titulo, texto
 
     except Exception as e:
@@ -1300,11 +1628,93 @@ def _agregar_fuente_investigacion(
     return True
 
 
+_UMBRAL_RELEVANCIA_INVESTIGACION = 0.34
+
+
+def _relevancia_claves(claves, texto: str) -> float:
+    if not claves:
+        return 1.0
+    presentes = set(re.findall(r'[a-záéíóúñ0-9]+', (texto or "").lower()))
+    return len(set(claves) & presentes) / len(set(claves))
+
+
+def _score_candidato_inv(titulo: str, url: str, snippet: str, claves) -> float:
+    """Puntúa un candidato para investigación: relevancia + señales de listado."""
+    texto = f"{titulo} {snippet}"
+    score = _relevancia_claves(claves, texto)
+    low = texto.lower()
+    url_low = (url or "").lower()
+    if "wikipedia.org" in url_low:
+        score += 0.3            # artículos de referencia
+    if "github.com/" in url_low and "/search" not in url_low:
+        score += 0.35           # perfiles de GitHub (coincidan o no el título)
+    if any(k in low for k in ("lista", "todos los", "historia", "historial",
+                              "ganadores del goty", "año por año", "por año")):
+        score += 0.25           # listados históricos completos
+    if any(k in low for k in ("2025", "2026")) and "lista" not in low:
+        score -= 0.1            # noticia de un solo año
+    return score
+
+
+def _candidatos_variante(query: str, permitir_no_espanol: bool = False,
+                         max_resultados: int = 6, claves_core=None) -> list:
+    """Candidatos para investigación vía la cadena nueva; si no, ddgs.
+
+    El gate de relevancia usa el TEMA CENTRAL (``claves_core``), no la
+    variante, para no colar páginas no relacionadas (ej. "los últimos años").
+    """
+    claves = claves_core or _palabras_clave_investigacion(query)
+    query_limpia = _reescribir_consulta(query) or query
+    salida = []
+    if buscar_en_cadena is not None:
+        try:
+            res = buscar_en_cadena(query_limpia, max_res=max_resultados) or []
+        except Exception:
+            res = []
+        for c in res:
+            href = (c.get("url") or "").strip()
+            if not href:
+                continue
+            body = (c.get("snippet") or c.get("titulo") or "").strip()
+            titulo = (c.get("titulo") or "").strip()
+            # El gate mezcla relevancia por palabras clave + señales fuertes
+            # (perfil de GitHub, Wikipedia, listados). NO filtra por idioma.
+            score = _score_candidato_inv(titulo, href, body, claves)
+            if score < _UMBRAL_RELEVANCIA_INVESTIGACION:
+                continue
+            salida.append((score, href, body, body[:80]))
+        if salida:
+            return salida
+
+    filtrados = []
+    vistos = set()
+    for permitir in (False, True):
+        for puntaje, href, body, preview in _recolectar_candidatos_ddg(
+                query_limpia, max_resultados, "", permitir):
+            if href in vistos:
+                continue
+            score = puntaje * 0.1 + _score_candidato_inv("", href, body, claves)
+            if score < _UMBRAL_RELEVANCIA_INVESTIGACION:
+                continue
+            vistos.add(href)
+            filtrados.append((score, href, body, preview))
+    return filtrados
+
+
 def obtener_investigacion_profunda(
         consulta: str,
-        max_fuentes: int = _MAX_FUENTES_INVESTIGACION
+        max_fuentes: int = _MAX_FUENTES_INVESTIGACION,
+        callback_progreso=None
 ) -> dict:
     consulta = (consulta or "").strip()
+
+    def _avisar(texto: str):
+        if callback_progreso is None:
+            return
+        try:
+            callback_progreso(texto)
+        except Exception:
+            pass
 
     print(f"[INVESTIGACION] ===== Iniciando investigación: '{consulta}' =====")
 
@@ -1322,180 +1732,157 @@ def obtener_investigacion_profunda(
 
     fuentes = []
     urls_vistas = set()
+    urls_intentadas = set()
+    snippets_usados = [0]
 
     termino = _limpiar_consulta_investigacion(consulta)
     print(f"[INVESTIGACION] Término normalizado: '{termino}'")
+    # Preguntas temporales ("últimos N años") necesitan más fuentes (una por
+    # edición) para completar el dato con honestidad.
+    if any(p in termino for p in ("año", "años", "ano", "anos", "ultimo",
+                                  "último", "ultimos", "últimos", "reciente",
+                                  "recientes")):
+        max_fuentes = max(max_fuentes, 6)
+    # Tema central para el gate de relevancia (todas las variantes se juzgan
+    # contra estas palabras clave, no contra su propia consulta).
+    claves_core = _palabras_clave_investigacion(termino)
 
+    _avisar("Consultando Wikipedia")
     for fuente_wiki in _buscar_wikipedia_investigacion(termino, max_resultados=2):
-        _agregar_fuente_investigacion(
-            fuentes,
-            urls_vistas,
-            fuente_wiki,
-            max_fuentes
-        )
+        if _agregar_fuente_investigacion(fuentes, urls_vistas, fuente_wiki, max_fuentes):
+            _avisar(f"{len(fuentes)}/{max_fuentes} fuentes")
+    if fuentes:
+        _avisar(f"{len(fuentes)} fuentes encontradas")
 
-    variantes = [
-        "información",
-        "wiki",
-        "datos",
-    ]
+    # Preguntas temporales: 1 fuente por variante-año para cubrir cada edición.
+    _es_temporal = any(p in termino for p in (
+        "año", "años", "ano", "anos", "ultimo", "último", "ultimos",
+        "últimos", "reciente", "recientes"))
+    _max_por_variante = 1 if _es_temporal else max_fuentes
 
-    for variante in variantes:
+    def _procesar(query: str, etiqueta: str, permitir_no_espanol: bool = False,
+                  penalizacion: float = 0.0, tipo: str = "web"):
         if len(fuentes) >= max_fuentes:
-            break
-
-        print(f"[INVESTIGACION] Buscando en DDG: '{termino} {variante}'")
-
-        candidatos = _recolectar_candidatos_ddg(
-            termino,
-            max_resultados=6,
-            sufijo_busqueda=variante,
-            permitir_no_espanol=False,
-        )
-
+            return
+        _avisar(f"Buscando: {etiqueta}")
+        print(f"[INVESTIGACION] Buscando ({etiqueta}): '{query}'")
+        candidatos = _candidatos_variante(
+            query, permitir_no_espanol=permitir_no_espanol,
+            claves_core=claves_core)
         if not candidatos:
-            print("[INVESTIGACION] DDG no devolvió candidatos.")
-            continue
+            print("[INVESTIGACION] Sin candidatos.")
+            return
 
         candidatos.sort(key=lambda c: c[0], reverse=True)
+        agregadas_aqui = 0
 
         for puntaje_snippet, href, body, preview in candidatos[:5]:
-            if len(fuentes) >= max_fuentes:
+            if len(fuentes) >= max_fuentes or agregadas_aqui >= _max_por_variante:
                 break
 
-            if href in urls_vistas:
+            if href in urls_vistas or href in urls_intentadas:
                 continue
 
+            if _url_bloqueada_para_descarga(href):
+                print(f"[INVESTIGACION] Descartado dominio bloqueado: {href}")
+                urls_intentadas.add(href)
+                continue
+
+            urls_intentadas.add(href)
+            _avisar(f"Leyendo fuente {len(fuentes) + 1}/{max_fuentes}")
             print(f"[INVESTIGACION] Descargando candidato DDG: {href}")
 
-            titulo_pagina, texto_pagina = _extraer_texto_pagina_con_titulo(href)
+            titulo_pagina, texto_pagina = _extraer_texto_pagina_con_titulo(
+                _codificar_url(href))
 
-            if not texto_pagina:
-                print(f"[INVESTIGACION] Sin texto útil en: {href}")
-                continue
+            titulo = titulo_pagina or body[:80] or _dominio_de_url(href)
 
-            texto_inicial = texto_pagina[:700]
-
-            if _es_boilerplate_navegacion(texto_inicial):
-                print(f"[INVESTIGACION] Descartado por boilerplate: {href}")
-                continue
-
-            if _parece_spam_o_anuncio(texto_inicial):
-                print(f"[INVESTIGACION] Descartado por spam/anuncio: {href}")
-                continue
-
-            if _parece_opinion_personal(texto_inicial):
-                print(f"[INVESTIGACION] Descartado por opinión personal: {href}")
-                continue
-
-            if _parece_lista_palabras_clave(texto_inicial):
-                print(f"[INVESTIGACION] Descartado por lista de keywords: {href}")
-                continue
-
-            fragmento = _extraer_fragmento_relevante(
-                texto_pagina,
-                consulta,
-                _MAX_CHARS_FRAGMENTO_INVESTIGACION
-            )
+            fragmento = ""
+            if texto_pagina:
+                texto_inicial = texto_pagina[:700]
+                if (_es_boilerplate_navegacion(texto_inicial)
+                        or _parece_spam_o_anuncio(texto_inicial)
+                        or _parece_opinion_personal(texto_inicial)
+                        or _parece_lista_palabras_clave(texto_inicial)):
+                    print(f"[INVESTIGACION] Descartado por ruido: {href}")
+                    continue
+                fragmento = _extraer_fragmento_relevante(
+                    texto_pagina, consulta, _MAX_CHARS_FRAGMENTO_INVESTIGACION)
 
             if len(fragmento) < 120:
-                print(f"[INVESTIGACION] Fragmento demasiado corto: {href}")
+                # La descarga falló o no dio texto: usar el snippet de DDG
+                # como fuente débil (máximo 2) en vez de perder el dato.
+                if snippets_usados[0] >= 2:
+                    continue
+                frag_snip = _extraer_fragmento_relevante(
+                    body, consulta, _MAX_CHARS_FRAGMENTO_INVESTIGACION)
+                if len(frag_snip) < 120:
+                    print(f"[INVESTIGACION] Sin texto útil en: {href}")
+                    continue
+                candidato = {
+                    "titulo": _normalizar_texto_investigacion(titulo)[:160],
+                    "url": href,
+                    "dominio": _dominio_de_url(href),
+                    "fragmento": frag_snip,
+                    "tipo": "snippet",
+                    "score": (_score_fuente_investigacion(
+                        titulo, frag_snip, href, consulta)
+                        + puntaje_snippet * 0.25 + penalizacion - 2.0),
+                }
+                if _agregar_fuente_investigacion(
+                        fuentes, urls_vistas, candidato, max_fuentes):
+                    snippets_usados[0] += 1
+                    agregadas_aqui += 1
+                    _avisar(f"{len(fuentes)}/{max_fuentes} fuentes")
                 continue
 
-            titulo = (
-                    titulo_pagina
-                    or body[:80]
-                    or _dominio_de_url(href)
-            )
+            # El snippet del buscador suele traer el dato clave (nombre,
+            # ubicación, bio) que la página no expone: se antepone siempre.
+            if body and body.strip() and body.strip()[:60].lower() not in \
+                    fragmento.lower():
+                fragmento = (body.strip() + "\n" + fragmento)[
+                    :_MAX_CHARS_FRAGMENTO_INVESTIGACION]
 
-            score = _score_fuente_investigacion(
-                titulo,
-                fragmento,
-                href,
-                consulta
-            ) + (puntaje_snippet * 0.25)
+            score = (_score_fuente_investigacion(
+                titulo, fragmento, href, consulta)
+                + puntaje_snippet * 0.25 + penalizacion)
 
             candidato = {
                 "titulo": _normalizar_texto_investigacion(titulo)[:160],
                 "url": href,
                 "dominio": _dominio_de_url(href),
                 "fragmento": fragmento,
-                "tipo": "web",
+                "tipo": tipo,
                 "score": score,
             }
 
-            _agregar_fuente_investigacion(
-                fuentes,
-                urls_vistas,
-                candidato,
-                max_fuentes
-            )
+            if _agregar_fuente_investigacion(
+                    fuentes, urls_vistas, candidato, max_fuentes):
+                agregadas_aqui += 1
+                _avisar(f"{len(fuentes)}/{max_fuentes} fuentes")
 
+    for query, etiqueta in _construir_variantes_investigacion(termino):
+        if len(fuentes) >= max_fuentes:
+            break
+        _procesar(query, etiqueta)
+
+    # Refinamiento: si sigue pobre, buscar el núcleo de la entidad.
+    if len(fuentes) < 2:
+        palabras = [p for p in termino.split() if p]
+        nucleo = " ".join(palabras[:3])
+        if nucleo and nucleo != termino:
+            print(f"[INVESTIGACION] Refinando con núcleo: '{nucleo}'")
+            _procesar(f'"{nucleo}"', "núcleo exacto")
+            _procesar(f"{nucleo} biografía", "núcleo biografía")
+
+    # Último recurso: fuentes en inglés (penalizadas).
     if len(fuentes) < 2:
         print(
             "[INVESTIGACION] Muy pocas fuentes en español, "
             "intentando inglés como último recurso."
         )
-
-        candidatos = _recolectar_candidatos_ddg(
-            termino,
-            max_resultados=6,
-            sufijo_busqueda="information",
-            permitir_no_espanol=True,
-        )
-
-        if candidatos:
-            candidatos.sort(key=lambda c: c[0], reverse=True)
-
-            for puntaje_snippet, href, body, preview in candidatos[:4]:
-                if len(fuentes) >= max_fuentes:
-                    break
-
-                if href in urls_vistas:
-                    continue
-
-                titulo_pagina, texto_pagina = _extraer_texto_pagina_con_titulo(href)
-
-                if not texto_pagina:
-                    continue
-
-                fragmento = _extraer_fragmento_relevante(
-                    texto_pagina,
-                    consulta,
-                    _MAX_CHARS_FRAGMENTO_INVESTIGACION
-                )
-
-                if len(fragmento) < 120:
-                    continue
-
-                titulo = (
-                        titulo_pagina
-                        or body[:80]
-                        or _dominio_de_url(href)
-                )
-
-                score = _score_fuente_investigacion(
-                    titulo,
-                    fragmento,
-                    href,
-                    consulta
-                ) + (puntaje_snippet * 0.25) - 1.0
-
-                candidato = {
-                    "titulo": _normalizar_texto_investigacion(titulo)[:160],
-                    "url": href,
-                    "dominio": _dominio_de_url(href),
-                    "fragmento": fragmento,
-                    "tipo": "web_en",
-                    "score": score,
-                }
-
-                _agregar_fuente_investigacion(
-                    fuentes,
-                    urls_vistas,
-                    candidato,
-                    max_fuentes
-                )
+        _procesar(f"{termino} information", "inglés",
+                  permitir_no_espanol=True, penalizacion=-1.0, tipo="web_en")
 
     fuentes.sort(key=lambda f: f.get("score", 0), reverse=True)
     fuentes = fuentes[:max_fuentes]

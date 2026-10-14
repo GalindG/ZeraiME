@@ -366,6 +366,17 @@ class AIAgentPureTests(TestCase):
             )
         )
 
+    def test_tokens_codigo_no_corta(self):
+        num_ctx, max_tokens = self.mod._calcular_num_ctx_y_max_tokens_tecnico(
+            "hazme un juego tipo tetris en javascript", "")
+        self.assertGreaterEqual(max_tokens, self.mod.CODE_MAX_TOKENS_CODIGO)
+        self.assertGreaterEqual(num_ctx, 4096)
+
+    def test_tokens_edicion_pura_piso_menor(self):
+        _ctx, max_tokens = self.mod._calcular_num_ctx_y_max_tokens_tecnico(
+            "quita los comentarios", "", piso=self.mod.CODE_MAX_TOKENS)
+        self.assertEqual(max_tokens, self.mod.CODE_MAX_TOKENS)
+
     def test_pregunta_factual(self):
         self.assertTrue(
             self.mod._es_pregunta_factual(
@@ -545,3 +556,65 @@ class AIAgentPureTests(TestCase):
             "Zerai:",
             resultado,
         )
+class RuteoConstruccionTests(TestCase):
+    """Las peticiones de construcción van al MODELO_CODIGO con tools."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("services.ai_agent", cls)
+
+    def test_peticion_construccion_positivos(self):
+        positivos = [
+            "Hazme un codigo en javascript para jugar tetris",
+            "Dame un codigo en javascript que sea un tetris en 3d muy decorado",
+            "genera un archivo html con una pagina web sencilla",
+            "creame un script de python que ordene archivos",
+            "quiero un juego de snake en html",
+            "escribe una aplicacion web con formulario",
+        ]
+        for mensaje in positivos:
+            with self.subTest(mensaje=mensaje):
+                self.assertTrue(self.mod._es_peticion_construccion(mensaje))
+
+    def test_peticion_construccion_negativos(self):
+        negativos = [
+            "hola como estas",
+            "cuentame un chiste",
+            "que es python",
+            "crea una tarea para manana",
+            "dime el clima",
+        ]
+        for mensaje in negativos:
+            with self.subTest(mensaje=mensaje):
+                self.assertFalse(self.mod._es_peticion_construccion(mensaje))
+
+    def test_gate_tools_ampliado(self):
+        config = {"tools_activas": True}
+        self.assertTrue(self.mod._debe_usar_tools(
+            config, False, "genera un archivo html con mi nombre"))
+        self.assertTrue(self.mod._debe_usar_tools(
+            config, False, "Hazme un codigo en javascript para jugar tetris"))
+        self.assertFalse(self.mod._debe_usar_tools(
+            config, False, "hola como estas"))
+        self.assertFalse(self.mod._debe_usar_tools(
+            {"tools_activas": False}, True, "crea un juego"))
+
+    def test_limpiar_respuesta_chat_protege_codigo(self):
+        texto = ("Aquí tienes el juego.\n"
+                 "```javascript\nconst a = [1, 2];\nif (a[0]) { f(x); }\n```\n"
+                 "Guárdalo y ábrelo en el navegador.")
+        resultado = self.mod._limpiar_respuesta_chat(
+            texto, "Zerai", "Usuario", "neutral",
+            mensaje_usuario="hazme un juego", max_oraciones=2,
+            max_caracteres=350)
+        self.assertIn("```javascript", resultado)
+        self.assertIn("const a = [1, 2];", resultado)
+        self.assertIn("a[0]", resultado)
+
+    def test_prompt_tools_incluye_carpeta_y_plan(self):
+        prompt = self.mod._prompt_tools()
+        self.assertIn("[TOOL", prompt)
+        self.assertIn("[/TOOL]", prompt)
+        self.assertIn("plan", prompt.lower())
+        self.assertIn("cache", prompt)
+        self.assertTrue(len(prompt) > 400)

@@ -1,0 +1,53 @@
+use_default_settings:
+  engines:
+    remove:
+      - ahmia
+      - torch
+
+general:
+  debug: false
+  instance_name: "ZeraiME Search"
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  default_lang: "es"
+  # Sesga resultados a español sin bloquear otros idiomas si hay pocos.
+  languages:
+    - es
+    - en
+  formats:
+    - html
+    - json
+
+server:
+  # Clave fija del proyecto (no usar la de ejemplo "ultrasecretkey").
+  secret_key: "3b7c14c9986d18bbd29d6e9c3efacf0ea22774bf49ba65780b9a50b169326015"
+  limiter: false          # sin valkey/redis
+  image_proxy: false
+  method: "GET"
+  # Confía en el cliente local (evita el warning de X-Forwarded-For).
+  public_instance: false
+
+outgoing:
+  request_timeout: 5.0
+  max_request_timeout: 10.0
+  pool_connections: 100
+  pool_maxsize: 20
+
+# Motores fiables primero (los que suelen responder desde red doméstica).
+# Los motores con bloqueos (brave) o lentos (ddg/wikidata) se dejan activos
+# pero SearXNG devuelve resultados parciales aunque fallen.
+engines:
+  - name: wikipedia
+    disabled: false
+  - name: bing
+    disabled: false
+  - name: mojeek
+    disabled: false
+  - name: marginalia
+    disabled: false
+  - name: qwant
+    disabled: false
+  - name: startpage
+    disabled: false

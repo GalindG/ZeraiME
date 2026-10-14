@@ -15,8 +15,10 @@ from services.ai_agent import (
     invocar_ia, reiniciar_memoria, liberar_vram, precargar_modelo_chat,
     deshacer_ultimo_turno, editar_ultimo_mensaje_ia,
     generar_investigacion_profunda, es_peticion_investigacion_texto,
-    descargar_modelo_local,
+    descargar_modelo_local, invalidar_cache_llm, _debe_usar_tools,
+    _es_pregunta_factual,
 )
+from view.tabs.panel_agente import PanelAgente
 from services.web_search import verificar_conexion
 from model.constantes import (
     MODELO_CHAT, MODELO_CODIGO, obtener_config_api,
@@ -33,10 +35,22 @@ from services.file_search_engine import (
 )
 from tkinter import ttk, Menu
 from model.code_verifier import verificar_codigo
+from model.code_editor import extraer_codigo, extraer_bloque_incompleto
+from services.tools.protocolo import limpiar_bloques as _limpiar_bloques_tool
+from utils.workspace import (
+    crear_archivo_ws, resolver_seguro, ruta_base,
+    detectar_peticion_build_save,
+)
 from view.floating_bubble import ClipboardWatcher
 import difflib
 
 COLOR_BG_CHAT = "#17121F"
+COLOR_TEXTO = "#EFE8F6"
+# Paleta oficial de diffs y código (única permitida para la traza).
+COLOR_DIFF_BG_AGREGADO = "#1E3A2A"
+COLOR_DIFF_FG_AGREGADO = "#8FE0AE"
+COLOR_DIFF_BG_ELIMINADO = "#3A2020"
+COLOR_DIFF_FG_ELIMINADO = "#E89A9A"
 COLOR_BUBBLE_USUARIO = "#2A2440"
 COLOR_BUBBLE_IA = "#2E1B2E"
 COLOR_BUBBLE_SISTEMA = "#2E2417"
@@ -88,6 +102,23 @@ class ChatTab(ctk.CTkFrame):
         self._stream_generando = False
         self._stream_bombeando = False
         self._stream_sesion = 0
+        self._guardado_pendiente = None
+        # Traza del agente (panel lateral fijo).
+        self._traza = None
+        self._traza_cola = queue.Queue()
+        self._traza_bombeando = False
+        self._tarjetas_archivo = set()
+        # Estado del indicador animado ("pensando"/"investigando").
+        self._estado_actual = "dormido"
+        self._anim_estado_job = None
+        self._anim_estado_base = ""
+        self._anim_estado_color = COLOR_ACCENT_SISTEMA
+        self._anim_estado_paso = 0
+        # Burbuja "pensando" animada dentro del propio chat.
+        self._think_item = None
+        self._think_job = None
+        self._think_activo = False
+        self._think_paso = 0
         self.ultimo_mensaje_usuario = ""
         self.ultimo_texto_adjunto = ""
         self.ultimo_modo_codigo = False
@@ -292,8 +323,34 @@ class ChatTab(ctk.CTkFrame):
         self.btn_overflow = self._crear_boton_icono(
             grupo_der, "⋯", self._abrir_menu_overflow, "Más acciones del chat")
 
-        self.scroll_chat = ctk.CTkScrollableFrame(self, fg_color=COLOR_BG_CHAT, corner_radius=12)
-        self.scroll_chat.pack(fill="both", expand=True, padx=14, pady=(0, 8))
+        # Área de chat: conversación a la izquierda + panel FIJO del agente a
+        # la derecha (pensamiento, etapas y código en vivo; nunca se mueve con
+        # el scroll del chat).
+        self.zona_chat = ctk.CTkFrame(self, fg_color="transparent")
+        self.zona_chat.pack(fill="both", expand=True, padx=14, pady=(0, 8))
+
+        self.scroll_chat = ctk.CTkScrollableFrame(
+            self.zona_chat, fg_color=COLOR_BG_CHAT, corner_radius=12)
+        self.scroll_chat.pack(side="left", fill="both", expand=True)
+
+        self.columna_panel = ctk.CTkFrame(self.zona_chat, fg_color="transparent")
+        self.columna_panel.pack(side="right", fill="y", padx=(8, 0))
+
+        self.btn_panel_agente = ctk.CTkButton(
+            self.columna_panel, text="🛠️", width=32, height=32, corner_radius=8,
+            fg_color=COLOR_PILL_FONDO, hover_color=COLOR_PILL_BORDE,
+            border_width=1, border_color=COLOR_PILL_BORDE,
+            text_color=COLOR_ROSA_SUAVE, font=ctk.CTkFont(size=14),
+            command=self._alternar_panel_agente)
+        self.btn_panel_agente.pack(side="right", anchor="n", pady=(2, 0))
+        aplicar_tooltip(self.btn_panel_agente,
+                        "Mostrar/ocultar panel del agente (pensamiento y etapas)")
+
+        self.panel_agente = PanelAgente(
+            self.columna_panel, on_detener=self._detener_generacion)
+        self.panel_agente.pack(side="right", fill="y", padx=(0, 6))
+        self.panel_agente.pack_forget()   # oculto hasta la primera generación
+        self._panel_visible = False
 
         self.lbl_toast = ctk.CTkLabel(self, text="", font=ctk.CTkFont(size=11), text_color="#7E7191")
         self.lbl_toast.pack(fill="x", padx=18)
@@ -364,6 +421,18 @@ class ChatTab(ctk.CTkFrame):
         )
         self.btn_tools.grid(row=0, column=4)
         aplicar_tooltip(self.btn_tools, "Herramientas: código, imagen, buscador, investigación")
+
+        self.btn_buscar = ctk.CTkButton(
+            fila_controles, text="🔎 Buscar", width=104, height=38, corner_radius=10,
+            fg_color=COLOR_BTN_ADJUNTAR, hover_color=COLOR_BTN_ADJUNTAR_HOVER,
+            font=ctk.CTkFont(size=12, weight="bold"), text_color="white",
+            cursor="hand2",
+            command=self._enviar_investigacion
+        )
+        self.btn_buscar.grid(row=0, column=5, padx=(8, 0))
+        aplicar_tooltip(
+            self.btn_buscar,
+            "Buscar en internet (investigación del texto escrito)")
 
         self._sincronizar_chip_codigo()
 
@@ -516,6 +585,10 @@ class ChatTab(ctk.CTkFrame):
     def _activar_modo_api(self, clave: str) -> None:
         self.config[clave] = True
         self._guardar_config_perfil()
+        try:
+            invalidar_cache_llm()
+        except Exception:
+            pass
         modelo_local = MODELO_CHAT if clave == "modo_api_chat" else MODELO_CODIGO
         threading.Thread(
             target=descargar_modelo_local, args=(modelo_local,), daemon=True
@@ -530,6 +603,10 @@ class ChatTab(ctk.CTkFrame):
         else:
             self.config[clave] = False
             self._guardar_config_perfil()
+            try:
+                invalidar_cache_llm()
+            except Exception:
+                pass
             self._mostrar_toast(f"Modo API ({etiqueta}) desactivado")
         self._pintar_botones_api()
 
@@ -549,6 +626,10 @@ class ChatTab(ctk.CTkFrame):
         else:
             self.config[clave] = deseado
             self._guardar_config_perfil()
+            try:
+                invalidar_cache_llm()
+            except Exception:
+                pass
         self._pintar_botones_api()
 
     def _abrir_config_api(self):
@@ -651,7 +732,11 @@ class ChatTab(ctk.CTkFrame):
                 modelo_codigo=entry_modelo_code.get(),
             )
             try:
-                lbl_estado.configure(text="Credenciales guardadas.", text_color="#3CB371")
+                invalidar_cache_llm()
+            except Exception:
+                pass
+            try:
+                lbl_estado.configure(text="Credenciales guardadas y aplicadas.", text_color="#3CB371")
                 ventana.after(2500, _limpiar_estado)
             except Exception:
                 pass
@@ -1095,16 +1180,29 @@ class ChatTab(ctk.CTkFrame):
     _PATRON_BLOQUE_CODIGO = re.compile(r"```(\w*)\n?(.*?)```", re.DOTALL)
 
     def _extraer_bloque_codigo(self, texto: str):
-        match = self._PATRON_BLOQUE_CODIGO.search(texto)
-        if not match:
+        # Elige el bloque de código MÁS GRANDE (no el primero): evita que un
+        # bloque corto al inicio deje el código real "fuera" del recuadro.
+        mejor = None
+        for m in self._PATRON_BLOQUE_CODIGO.finditer(texto or ""):
+            if mejor is None or len(m.group(2) or "") > len(mejor.group(2) or ""):
+                mejor = m
+        if mejor is None:
             return None
 
-        lenguaje = (match.group(1) or "").strip()
-        codigo = match.group(2).strip("\n")
-        texto_antes = texto[:match.start()].strip()
-        texto_despues = texto[match.end():].strip()
+        lenguaje = (mejor.group(1) or "").strip()
+        codigo = (mejor.group(2) or "").strip("\n")
+        texto_antes = texto[:mejor.start()].strip()
+        texto_despues = texto[mejor.end():].strip()
 
         return texto_antes, lenguaje, codigo, texto_despues
+
+    def _extraer_bloque_codigo_incompleto(self, texto: str):
+        """Bloque de código sin cerca de cierre (respuesta cortada).
+
+        Delega en ``model.code_editor``; se usa solo cuando no hay ningún
+        bloque cerrado, para que el markdown no quede como texto plano.
+        """
+        return extraer_bloque_incompleto(texto)
 
     def _obtener_codigo_original_para_diff(self) -> str:
         if not self.ultimo_mensaje_usuario:
@@ -1116,10 +1214,10 @@ class ChatTab(ctk.CTkFrame):
         return codigo_original
 
     def _pintar_diff(self, txt_diff: ctk.CTkTextbox, codigo_viejo: str, codigo_nuevo: str):
-        COLOR_BG_AGREGADO = "#1E3A2A"
-        COLOR_FG_AGREGADO = "#8FE0AE"
-        COLOR_BG_ELIMINADO = "#3A2020"
-        COLOR_FG_ELIMINADO = "#E89A9A"
+        COLOR_BG_AGREGADO = COLOR_DIFF_BG_AGREGADO
+        COLOR_FG_AGREGADO = COLOR_DIFF_FG_AGREGADO
+        COLOR_BG_ELIMINADO = COLOR_DIFF_BG_ELIMINADO
+        COLOR_FG_ELIMINADO = COLOR_DIFF_FG_ELIMINADO
 
         lineas_viejo = codigo_viejo.splitlines()
         lineas_nuevo = codigo_nuevo.splitlines()
@@ -1228,7 +1326,13 @@ class ChatTab(ctk.CTkFrame):
         alineacion = "e" if es_usuario else "w"
         inicial = "T" if es_usuario else (autor[:1].upper() if autor else "IA")
 
-        segmento_codigo = self._extraer_bloque_codigo(texto) if tipo == "ia" else None
+        codigo_incompleto = False
+        segmento_codigo = None
+        if tipo == "ia":
+            segmento_codigo = self._extraer_bloque_codigo(texto)
+            if segmento_codigo is None:
+                segmento_codigo = self._extraer_bloque_codigo_incompleto(texto)
+                codigo_incompleto = segmento_codigo is not None
         es_burbuja_ancha = segmento_codigo is not None
 
         contenedor = ctk.CTkFrame(self.scroll_chat, fg_color="transparent")
@@ -1349,6 +1453,12 @@ class ChatTab(ctk.CTkFrame):
                 command=lambda c=codigo_nuevo: self._copiar_texto(c, "Código copiado, listo para pegar")
             ).pack(padx=12, pady=(0, 10))
 
+            if codigo_incompleto:
+                ctk.CTkLabel(
+                    burbuja, text="⚠️ Código incompleto (respuesta cortada)",
+                    font=ctk.CTkFont(size=10), text_color="#E0B84B", anchor="w",
+                ).pack(fill="x", padx=12, pady=(0, 10))
+
             if texto_despues:
                 label_despues = ctk.CTkLabel(
                     burbuja, text=texto_despues, justify="left",
@@ -1378,12 +1488,174 @@ class ChatTab(ctk.CTkFrame):
 
     # ------------------------------------------- streaming de respuesta
 
+    def _iniciar_pensando(self, item=None, autor=None):
+        """Muestra (o reutiliza) una burbuja con animación de 'pensando'."""
+        self._detener_pensando()
+        if item is None:
+            autor = autor or self.config.get("nombre_ia", "ZeraiME")
+            self._agregar_burbuja(autor, "", tipo="ia", registrar_transcript=False)
+            item = self._mensajes[-1] if self._mensajes else None
+        self._think_item = item
+        self._think_paso = 0
+        self._think_activo = True
+        self._animar_pensando()
+
+    def _animar_pensando(self):
+        if not self._think_activo:
+            return
+        item = self._think_item
+        if not isinstance(item, dict) or item.get("label") is None:
+            self._think_activo = False
+            return
+        simbolos = ("✳", "✧", "✦", "✧")
+        paso = self._think_paso
+        try:
+            simbolo = simbolos[paso % len(simbolos)]
+            puntos = "." * (1 + (paso % 3))
+            item["label"].configure(text=f"{simbolo} Pensando{puntos}",
+                                    text_color=COLOR_ACCENT_IA)
+        except Exception:
+            pass
+        self._think_paso = paso + 1
+        try:
+            self._think_job = self.after(420, self._animar_pensando)
+        except Exception:
+            self._think_job = None
+
+    def _detener_pensando(self):
+        self._think_activo = False
+        job = getattr(self, "_think_job", None)
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+            self._think_job = None
+
+    def _retirar_pensando(self):
+        """Quita la burbuja de 'pensando' (para investigación)."""
+        item = self._think_item
+        self._detener_pensando()
+        self._think_item = None
+        if not isinstance(item, dict):
+            return
+        try:
+            if item in self._mensajes:
+                self._mensajes.remove(item)
+        except Exception:
+            pass
+        try:
+            lbl = item.get("label")
+            if lbl is not None and lbl in self._bubble_labels:
+                self._bubble_labels.remove(lbl)
+        except Exception:
+            pass
+        try:
+            item.get("contenedor").destroy()
+        except Exception:
+            pass
+
     def _vaciar_cola_stream(self):
         try:
             while True:
                 self._cola_stream.get_nowait()
         except queue.Empty:
             pass
+        except Exception:
+            pass
+
+    # ------------------------------------------- traza del agente (chat)
+
+    def _vaciar_cola_traza(self):
+        try:
+            while True:
+                self._traza_cola.get_nowait()
+        except queue.Empty:
+            pass
+        except Exception:
+            pass
+
+    def _alternar_panel_agente(self):
+        if self._panel_visible:
+            try:
+                self.panel_agente.pack_forget()
+            except Exception:
+                pass
+            self._panel_visible = False
+        else:
+            self._mostrar_panel_agente()
+
+    def _mostrar_panel_agente(self):
+        try:
+            if not self._panel_visible:
+                self.panel_agente.pack(side="right", fill="y", padx=(0, 6),
+                                       before=self.btn_panel_agente)
+                self._panel_visible = True
+        except Exception:
+            pass
+
+    def _crear_traza(self, sesion=None):
+        """La traza ya no es una burbuja dentro del chat: es el panel lateral
+        fijo (no se queda atrás cuando la respuesta crece)."""
+        if sesion is not None and sesion != self._stream_sesion:
+            return
+        try:
+            self.panel_agente.reiniciar()
+            self._mostrar_panel_agente()
+            self._traza = self.panel_agente
+        except Exception:
+            self._traza = None
+            return
+        self._vaciar_cola_traza()
+        if not self._traza_bombeando:
+            self._traza_bombeando = True
+            try:
+                self.after(90, self._bombear_traza)
+            except Exception:
+                self._traza_bombeando = False
+
+    def _bombear_traza(self):
+        try:
+            traza = self._traza
+            if traza is None:
+                self._traza_bombeando = False
+                return
+            while True:
+                ses, ev = self._traza_cola.get_nowait()
+                if ses == self._stream_sesion:
+                    traza.agregar_evento(ev)
+                    # Tarjeta de archivo entregable DENTRO del chat.
+                    if (ev or {}).get("tipo") == "archivo":
+                        clave = (ev.get("nombre"), ev.get("accion"))
+                        if clave not in self._tarjetas_archivo:
+                            self._tarjetas_archivo.add(clave)
+                            self.after(0, self._agregar_tarjeta_archivo,
+                                       ev.get("nombre", ""),
+                                       ev.get("accion", ""))
+        except queue.Empty:
+            pass
+        except Exception:
+            pass
+        if self._traza is not None:
+            try:
+                self.after(90, self._bombear_traza)
+            except Exception:
+                self._traza_bombeando = False
+        else:
+            self._traza_bombeando = False
+
+    def _cerrar_traza(self, texto_final: str = None):
+        traza = self._traza
+        self._traza = None
+        if traza is None:
+            return
+        try:
+            if texto_final is not None:
+                traza.finalizar(texto_final)
+        except Exception:
+            pass
+        try:
+            traza.detener_animaciones()
         except Exception:
             pass
 
@@ -1394,13 +1666,14 @@ class ChatTab(ctk.CTkFrame):
                 return
             self._stream_texto = ""
             self._stream_item = None
-            self._agregar_burbuja(autor, "…", tipo="ia",
+            self._agregar_burbuja(autor, "", tipo="ia",
                                   registrar_transcript=False)
             if self._mensajes:
                 self._stream_item = self._mensajes[-1]
         except Exception:
             self._stream_item = None
             return
+        self._iniciar_pensando(self._stream_item)
         if not self._stream_bombeando:
             self._stream_bombeando = True
             try:
@@ -1449,23 +1722,128 @@ class ChatTab(ctk.CTkFrame):
             return
         if ultimo is None:
             return
+        # Nunca mostrar bloques [TOOL] crudos: se limpian y se pone placeholder.
+        try:
+            raw = ultimo or ""
+            if self._traza is not None:
+                try:
+                    self._traza.actualizar_stream(raw)
+                except Exception:
+                    pass
+            limpio = _limpiar_bloques_tool(raw)
+            if "[TOOL" in raw.upper():
+                limpio = (limpio.rstrip() + "\n\n🔧 usando herramienta…"
+                          if limpio.strip() else "🔧 usando herramienta…")
+            ultimo = limpio
+        except Exception:
+            pass
+        # Llegó contenido real: se apaga la animación de "pensando".
+        self._detener_pensando()
         self._stream_texto = ultimo
         try:
             item["texto"] = ultimo
-            if item.get("label") is not None:
-                item["label"].configure(text=ultimo)
+            self._pintar_stream_incremental(item, ultimo)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ stream
+
+    def _pintar_stream_incremental(self, item: dict, texto: str):
+        """Pinta el snapshot del stream con APPEND incremental (sin parpadeo).
+
+        Antes se reconfiguraba un CTkLabel con TODO el texto cada 80 ms (y se
+        forzaba scroll al fondo siempre): relayout completo = parpadeo. Ahora
+        el cuerpo es un CTkTextbox y solo se inserta lo nuevo; el scroll solo
+        sigue si el usuario ya estaba abajo.
+        """
+        caja = item.get("stream_box")
+        if caja is None:
+            try:
+                burbuja = item.get("burbuja")
+                label = item.get("label")
+                if burbuja is None:
+                    return
+                # La burbuja de streaming se vuelve ancha (como las de código)
+                # para dar espacio al texto que viene.
+                cont = item.get("contenedor")
+                if cont is not None:
+                    try:
+                        cont.pack_configure(fill="x", padx=(10, 10), pady=5)
+                        fila = cont.winfo_children()[0]
+                        fila.pack_configure(fill="x")
+                        burbuja.pack_configure(side="left", fill="x",
+                                               expand=True, padx=(8, 0))
+                    except Exception:
+                        pass
+                caja = ctk.CTkTextbox(
+                    burbuja, wrap="word", height=34,
+                    font=ctk.CTkFont(size=13), fg_color=COLOR_BUBBLE_IA,
+                    text_color=COLOR_TEXTO, border_width=0,
+                    activate_scrollbars=False)
+                caja.pack(fill="x", padx=12, pady=(2, 10))
+                if label is not None:
+                    label.pack_forget()
+                item["stream_box"] = caja
+                item["_stream_pintado"] = ""
+            except Exception:
+                return
+        pintado = item.get("_stream_pintado", "")
+        if texto == pintado:
+            return
+        cerca_del_final = True
+        try:
+            pos = self.scroll_chat._parent_canvas.yview()
+            cerca_del_final = pos[1] >= 0.92
         except Exception:
             pass
         try:
-            self.scroll_chat.update_idletasks()
-            self.scroll_chat._parent_canvas.yview_moveto(1.0)
+            caja.configure(state="normal")
+            if not pintado:
+                caja.delete("1.0", "end")
+                caja.insert("1.0", texto)
+            elif texto.startswith(pintado):
+                caja.insert("end", texto[len(pintado):])
+            else:
+                prefijo = os.path.commonprefix([pintado, texto])
+                linea = prefijo.count("\n")
+                col = len(prefijo) - (prefijo.rfind("\n") + 1)
+                caja.delete(f"1.0 + {linea} lines + {col} chars", "end")
+                caja.insert("end", texto[len(prefijo):])
+            caja.configure(state="disabled")
+            item["_stream_pintado"] = texto
+            try:
+                caja.see("end")
+            except Exception:
+                pass
+        except Exception:
+            try:
+                caja.configure(state="disabled")
+            except Exception:
+                pass
+            return
+        # Altura en pasos (no por píxel) para no hacer relayout en cada bomba.
+        try:
+            lineas_visibles = texto.count("\n") + 1
+            alto_deseado = min(34 + (lineas_visibles + 1) * 20, 420)
+            alto_actual = int(caja.cget("height") or 34)
+            if abs(alto_deseado - alto_actual) >= 20:
+                caja.configure(height=alto_deseado)
         except Exception:
             pass
+        if cerca_del_final:
+            try:
+                self.scroll_chat.update_idletasks()
+                self.scroll_chat._parent_canvas.yview_moveto(1.0)
+            except Exception:
+                pass
 
     def _retirar_burbuja_stream(self):
         """Quita la burbuja temporal (p. ej. para reconstruirla con código)."""
         item = self._stream_item
         self._stream_item = None
+        if self._think_item is item:
+            self._think_item = None
+        self._detener_pensando()
         if not isinstance(item, dict):
             return
         try:
@@ -1493,14 +1871,31 @@ class ChatTab(ctk.CTkFrame):
         """
         item = self._stream_item
         self._stream_item = None
+        if self._think_item is item:
+            self._think_item = None
+        self._detener_pensando()
         self._stream_texto = ""
         self._vaciar_cola_stream()
-        if (isinstance(item, dict)
-                and self._extraer_bloque_codigo(texto_final or "") is None):
+        _tiene_codigo = (
+            self._extraer_bloque_codigo(texto_final or "") is not None
+            or self._extraer_bloque_codigo_incompleto(texto_final or "") is not None
+        )
+        if isinstance(item, dict) and not _tiene_codigo:
             try:
                 item["texto"] = texto_final
+                caja = item.pop("stream_box", None)
+                if caja is not None:
+                    # Vuelve al label normal (una sola vez, sin parpadeo).
+                    try:
+                        caja.destroy()
+                    except Exception:
+                        pass
+                item.pop("_stream_pintado", None)
                 if item.get("label") is not None:
-                    item["label"].configure(text=texto_final)
+                    item["label"].configure(text=texto_final,
+                                            text_color=COLOR_TEXTO)
+                    if not item["label"].winfo_manager():
+                        item["label"].pack(fill="x", padx=12, pady=(2, 10))
                 hora_str = datetime.now().strftime("%H:%M")
                 self.transcript_lines.append(
                     f"[{hora_str}] {autor}: {texto_final}")
@@ -1676,6 +2071,9 @@ class ChatTab(ctk.CTkFrame):
         self.ultimo_modo_investigacion = True
 
         self._bloquear_ui(procesando=True)
+        self._set_estado_modelo("investigando")
+        # Burbuja "pensando" animada dentro del chat durante la investigación.
+        self._iniciar_pensando(autor=self.config.get("nombre_ia", "ZeraiME"))
 
         threading.Thread(
             target=self._hilo_investigacion,
@@ -1686,7 +2084,15 @@ class ChatTab(ctk.CTkFrame):
     def _hilo_investigacion(self, mensaje: str):
         try:
             print(f"[CHAT] Lanzando investigación profunda: {mensaje}")
-            resultado = generar_investigacion_profunda(mensaje)
+
+            def _progreso(fase: str):
+                try:
+                    self.after(0, self._set_fase_investigacion, fase)
+                except Exception:
+                    pass
+
+            resultado = generar_investigacion_profunda(
+                mensaje, callback_progreso=_progreso)
         except Exception as e:
             resultado = {
                 "ok": False,
@@ -1696,6 +2102,7 @@ class ChatTab(ctk.CTkFrame):
         self.after(0, self._finalizar_investigacion, resultado)
 
     def _finalizar_investigacion(self, resultado: dict):
+        self._retirar_pensando()
         if self.generacion_abortada:
             self.generacion_abortada = False
             if self.caja_rapida_externa is not None:
@@ -2145,12 +2552,70 @@ class ChatTab(ctk.CTkFrame):
             "dormido": ("⚪ Dormido", "#A79BB8", COLOR_PILL_BORDE),
             "despertando": ("🟡 Despertando…", COLOR_ACCENT_SISTEMA, COLOR_ACCENT_SISTEMA),
             "listo": ("🟢 Listo", COLOR_ROSA_SUAVE, COLOR_BTN_DESPERTAR),
-            "pensando": ("🟡 Pensando…", COLOR_ACCENT_SISTEMA, COLOR_ACCENT_SISTEMA),
+            "pensando": ("Pensando", COLOR_ACCENT_SISTEMA, COLOR_ACCENT_SISTEMA),
+            "investigando": ("Investigando", COLOR_MORADO_SUAVE, COLOR_MORADO_SUAVE),
         }
         texto, color, borde = mapa.get(estado, ("⚪ Dormido", "#A79BB8", COLOR_PILL_BORDE))
+        self._estado_actual = estado
+        self._detener_animacion_estado()
+        try:
+            self.pill_estado.configure(border_color=borde)
+        except Exception:
+            pass
+        # Estados "en curso": animación de asterisco + puntos suspensivos en la
+        # paleta del programa. El resto son estáticos.
+        if estado in ("pensando", "investigando"):
+            self._anim_estado_base = texto
+            self._anim_estado_color = color
+            self._anim_estado_paso = 0
+            self._animar_estado()
+            return
         try:
             self.lbl_estado.configure(text=texto, text_color=color)
-            self.pill_estado.configure(border_color=borde)
+        except Exception:
+            pass
+
+    def _detener_animacion_estado(self):
+        job = getattr(self, "_anim_estado_job", None)
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+            self._anim_estado_job = None
+
+    def _animar_estado(self):
+        simbolos = ("✳", "✧", "✦", "✧")
+        paso = getattr(self, "_anim_estado_paso", 0)
+        base = getattr(self, "_anim_estado_base", "")
+        color = getattr(self, "_anim_estado_color", COLOR_ACCENT_SISTEMA)
+        try:
+            simbolo = simbolos[paso % len(simbolos)]
+            puntos = "." * (1 + (paso % 3))
+            self.lbl_estado.configure(text=f"{simbolo} {base}{puntos}", text_color=color)
+        except Exception:
+            pass
+        self._anim_estado_paso = paso + 1
+        try:
+            self._anim_estado_job = self.after(420, self._animar_estado)
+        except Exception:
+            self._anim_estado_job = None
+
+    def _set_fase_investigacion(self, texto: str):
+        """Actualiza el subtítulo de la animación de investigación en vivo."""
+        if getattr(self, "_estado_actual", "") != "investigando":
+            return
+        try:
+            self._anim_estado_base = (texto or "Investigando")[:60]
+        except Exception:
+            pass
+
+    def _mostrar_fase_pill(self, texto: str):
+        """Fase de búsqueda/progreso en el pill animado (pensando/investigando)."""
+        try:
+            if getattr(self, "_estado_actual", "") in ("pensando", "investigando"):
+                base = (texto or "Pensando").replace("🔎 ", "").strip() or "Pensando"
+                self._anim_estado_base = base[:60]
         except Exception:
             pass
 
@@ -2215,6 +2680,8 @@ class ChatTab(ctk.CTkFrame):
 
     def _detener_generacion(self):
         self.generacion_abortada = True
+        self._detener_pensando()
+        self._cerrar_traza(None)
         threading.Thread(target=liberar_vram, daemon=True).start()
 
         self._agregar_burbuja("Sistema", "Generación detenida por el usuario.", tipo="sistema")
@@ -2230,6 +2697,7 @@ class ChatTab(ctk.CTkFrame):
         self.btn_adjuntar.configure(state="disabled")
         self.btn_mic_manual.configure(state="disabled")
         self.btn_tools.configure(state="disabled")
+        self.btn_buscar.configure(state="disabled")
         self.btn_overflow.configure(state="disabled")
         self.btn_liberar_ram.configure(state="disabled")
 
@@ -2250,13 +2718,14 @@ class ChatTab(ctk.CTkFrame):
         self.btn_adjuntar.configure(state="normal")
         self.btn_mic_manual.configure(state="normal")
         self.btn_tools.configure(state="normal")
+        self.btn_buscar.configure(state="normal")
         self.btn_overflow.configure(state="normal")
         self.btn_apagar.configure(state="normal")
         self.btn_despertar.configure(state="disabled")
         self.btn_detener.configure(state="disabled")
         self.btn_liberar_ram.configure(state="normal")
 
-        if self.lbl_estado.cget("text").startswith("🟡"):
+        if self._estado_actual in ("pensando", "investigando", "despertando"):
             self._set_estado_modelo("listo")
 
         if self._cola_voz_pendiente:
@@ -2290,6 +2759,12 @@ class ChatTab(ctk.CTkFrame):
         self.transcript_lines.clear()
         self._bubble_labels.clear()
         self._mensajes.clear()
+        self._tarjetas_archivo = set()
+        try:
+            self.panel_agente.pack_forget()
+            self._panel_visible = False
+        except Exception:
+            pass
 
         self.ultimo_mensaje_usuario = ""
         self.ultimo_texto_adjunto = ""
@@ -2421,6 +2896,21 @@ class ChatTab(ctk.CTkFrame):
         if not mensaje_crudo and not ruta_adjunto:
             return
 
+        # En modo código, "genera y guarda el archivo" NO debe secuestrarse:
+        # fluye a generación y al terminar se ofrece el diálogo de guardado.
+        self._guardado_pendiente = None
+        if mensaje_crudo and not ruta_adjunto and self._var_modo_codigo.get():
+            try:
+                build = detectar_peticion_build_save(mensaje_crudo)
+            except Exception:
+                build = None
+            if build:
+                self._guardado_pendiente = build
+
+        # Las acciones sobre archivos YA NO se interceptan con regex: todo
+        # fluye al agente, que planea y usa tools reales (crear/editar/mover)
+        # con confirmación integrada y tarjetas de archivo entregable.
+
         if (mensaje_crudo and not ruta_adjunto
                 and not self._var_modo_codigo.get()
                 and es_peticion_investigacion_texto(mensaje_crudo)):
@@ -2489,6 +2979,28 @@ class ChatTab(ctk.CTkFrame):
         self._stream_texto = ""
         self._stream_item = None
         self._vaciar_cola_stream()
+        self._tarjetas_archivo = set()
+        try:
+            self._vaciar_cola_traza()
+        except Exception:
+            pass
+
+        _usar_tools = False
+        try:
+            _usar_tools = _debe_usar_tools(self.config, modo_codigo, mensaje)
+        except Exception:
+            _usar_tools = False
+        _es_busqueda = False
+        try:
+            _es_busqueda = _es_pregunta_factual(mensaje)
+        except Exception:
+            _es_busqueda = False
+        if _usar_tools or _es_busqueda:
+            try:
+                self.after(0, self._crear_traza, sesion)
+            except Exception:
+                pass
+
         try:
             self.after(0, self._preparar_burbuja_stream, autor, sesion)
         except Exception:
@@ -2500,6 +3012,25 @@ class ChatTab(ctk.CTkFrame):
             except Exception:
                 pass
 
+        def _al_evento(ev: dict):
+            try:
+                self._traza_cola.put_nowait((sesion, ev))
+            except Exception:
+                pass
+
+        def _al_progreso(texto: str):
+            # Fase visible en la traza (dentro del chat) y en el pill animado.
+            try:
+                if texto:
+                    self._traza_cola.put_nowait(
+                        (sesion, {"tipo": "fase", "texto": texto}))
+            except Exception:
+                pass
+            try:
+                self.after(0, self._mostrar_fase_pill, texto)
+            except Exception:
+                pass
+
         try:
             respuesta = invocar_ia(
                 mensaje,
@@ -2508,6 +3039,10 @@ class ChatTab(ctk.CTkFrame):
                 de_voz=de_voz,
                 dictado_dudoso=dictado_dudoso,
                 on_token=_al_token,
+                permiso_cb=self._pedir_permiso_tool,
+                traza_cb=_al_evento,
+                progreso_cb=_al_progreso,
+                debe_detenerse=lambda: self.generacion_abortada,
             )
         except Exception as e:
             autor = "⚠️ Sistema"
@@ -2524,6 +3059,8 @@ class ChatTab(ctk.CTkFrame):
             self._stream_generando = False
         if self.generacion_abortada:
             self.generacion_abortada = False
+            self._guardado_pendiente = None
+            self._cerrar_traza(None)
             # Se conserva lo ya pintado como texto final del parcial.
             if sesion is not None:
                 try:
@@ -2532,11 +3069,18 @@ class ChatTab(ctk.CTkFrame):
                     pass
                 item = self._stream_item
                 self._stream_item = None
+                if self._think_item is item:
+                    self._think_item = None
+                self._detener_pensando()
                 self._stream_texto = ""
                 self._vaciar_cola_stream()
                 if isinstance(item, dict):
                     try:
                         parcial = item.get("texto", "") or ""
+                        if not parcial and item.get("label") is not None:
+                            parcial = "(generación detenida)"
+                            item["label"].configure(
+                                text=parcial, text_color=COLOR_TEXTO)
                         hora_str = datetime.now().strftime("%H:%M")
                         self.transcript_lines.append(
                             f"[{hora_str}] {autor}: {parcial} (interrumpido)")
@@ -2553,7 +3097,12 @@ class ChatTab(ctk.CTkFrame):
             self._finalizar_burbuja_stream(autor, respuesta)
         else:
             self._agregar_burbuja(autor, respuesta, tipo="ia")
+        self._cerrar_traza(respuesta)
         self._desbloquear_ui()
+        # Si el agente ya creó archivos (tarjetas entregadas), el diálogo
+        # viejo de "guardar código" sobraría: crearía duplicados.
+        if not self._tarjetas_archivo:
+            self._procesar_guardado_pendiente(respuesta)
 
         if self.caja_rapida_externa is not None:
             self.caja_rapida_externa.mostrar_respuesta(respuesta)
@@ -2580,3 +3129,309 @@ class ChatTab(ctk.CTkFrame):
                 self.config.get("voz_tono", 0.0),
                 self.config.get("voz_dinamismo", 0.0),
             ))
+
+    # ------------------------------------------- archivos (workspace)
+
+    def _ultimo_bloque_codigo_ia(self) -> str:
+        for item in reversed(self._mensajes):
+            if item.get("tipo") == "ia":
+                cand = extraer_codigo(item.get("texto", "") or "")
+                if cand and cand.strip():
+                    return cand
+        return ""
+
+    def _agregar_tarjeta_archivo(self, nombre: str, accion: str = ""):
+        """Tarjeta de archivo DENTRO del chat: el agente entrega el archivo.
+
+        Aparece cuando el bucle agéntico crea/edita un archivo en la carpeta
+        de trabajo (evento 'archivo' de la traza). Da acceso directo con
+        Abrir / Abrir carpeta — antes el archivo se guardaba en silencio y el
+        usuario no recibía nada.
+        """
+        if not nombre:
+            return
+        try:
+            self._ocultar_hero()
+        except Exception:
+            pass
+        verbos = {"crear": "creado", "editar": "editado", "agregar": "actualizado",
+                  "mover": "movido", "renombrar": "renombrado",
+                  "mkdir": "carpeta creada"}
+        verbo = verbos.get(accion, accion or "listo")
+        try:
+            ruta, base = resolver_seguro(nombre)
+        except Exception:
+            ruta, base = None, None
+        existe = bool(ruta) and os.path.exists(ruta)
+        detalle = ""
+        if existe:
+            try:
+                kb = max(1, os.path.getsize(ruta) // 1024)
+                detalle = f" · {kb} KB" if kb > 1 else " · <1 KB"
+            except OSError:
+                pass
+
+        contenedor = ctk.CTkFrame(self.scroll_chat, fg_color="transparent")
+        contenedor.pack(anchor="w", padx=(10, 60), pady=4, fill="none")
+        tarjeta = ctk.CTkFrame(contenedor, fg_color=COLOR_BUBBLE_IA,
+                               corner_radius=12, border_width=1,
+                               border_color=COLOR_ACCENT_IA)
+        tarjeta.pack(anchor="w")
+        ctk.CTkLabel(
+            tarjeta, text=f"📄 {nombre} — {verbo}{detalle}",
+            font=ctk.CTkFont(size=12, weight="bold"), text_color=COLOR_TEXTO,
+            anchor="w", justify="left",
+        ).pack(fill="x", padx=12, pady=(8, 2))
+        if ruta:
+            ctk.CTkLabel(
+                tarjeta, text=ruta, font=ctk.CTkFont(size=10),
+                text_color=COLOR_TEXTO_HORA, anchor="w", justify="left",
+                wraplength=self._calcular_wraplength(),
+            ).pack(fill="x", padx=12)
+
+        fila = ctk.CTkFrame(tarjeta, fg_color="transparent")
+        fila.pack(fill="x", padx=10, pady=(6, 8))
+
+        def _abrir():
+            if existe:
+                try:
+                    os.startfile(ruta)  # nosec: ruta validada en el sandbox
+                except OSError as e:
+                    self._mostrar_toast(f"No pude abrirlo: {e}")
+
+        def _abrir_carpeta():
+            import subprocess
+            if existe:
+                try:
+                    subprocess.Popen(
+                        ["explorer", "/select,", os.path.normpath(ruta)])
+                except OSError:
+                    pass
+
+        if existe:
+            ctk.CTkButton(
+                fila, text="📂 Abrir", height=26, corner_radius=8, width=100,
+                font=ctk.CTkFont(size=11, weight="bold"),
+                fg_color=COLOR_BTN_DESPERTAR,
+                hover_color=COLOR_BTN_DESPERTAR_HOVER,
+                command=_abrir).pack(side="left", padx=(2, 6))
+            ctk.CTkButton(
+                fila, text="🗀 Abrir carpeta", height=26, corner_radius=8,
+                width=120, font=ctk.CTkFont(size=11),
+                fg_color="transparent", border_width=1,
+                border_color=COLOR_PILL_BORDE, text_color=COLOR_ROSA_SUAVE,
+                hover_color=COLOR_PILL_BORDE,
+                command=_abrir_carpeta).pack(side="left")
+        self._auto_scroll()
+
+    def _pedir_permiso_tool(self, nombre: str, params: dict) -> bool:
+        """Puente worker→UI: muestra el diálogo y espera la decisión."""
+        ev = threading.Event()
+        holder = {"ok": False}
+
+        def _abrir():
+            try:
+                self._confirmar_permiso_tool(nombre, params, ev, holder)
+            except Exception:
+                holder["ok"] = False
+                ev.set()
+
+        try:
+            self.after(0, _abrir)
+        except Exception:
+            return False
+        try:
+            if not ev.wait(timeout=90):
+                return False
+        except Exception:
+            return False
+        return bool(holder["ok"])
+
+    def _confirmar_permiso_tool(self, nombre, params, ev, holder):
+        ventana = ctk.CTkToplevel(self)
+        ventana.title("Permiso de herramienta")
+        ventana.geometry("480x300")
+        ventana.minsize(440, 260)
+        ventana.transient(self.winfo_toplevel())
+        ventana.grab_set()
+        ventana.configure(fg_color=COLOR_BG_CHAT)
+
+        ctk.CTkLabel(
+            ventana, text="🛠️ Zerai quiere usar una herramienta",
+            font=ctk.CTkFont(size=15, weight="bold"), text_color="#EFE8F6",
+        ).pack(anchor="w", padx=20, pady=(18, 6))
+
+        ctk.CTkLabel(
+            ventana, text=f"Herramienta: {nombre}",
+            font=ctk.CTkFont(size=13, weight="bold"), text_color=COLOR_ROSA_SUAVE,
+            anchor="w",
+        ).pack(fill="x", padx=20, pady=(0, 6))
+
+        detalle = "\n".join(f"{k}: {str(v)[:80]}" for k, v in (params or {}).items())
+        if detalle:
+            caja = ctk.CTkTextbox(
+                ventana, height=110, font=ctk.CTkFont(family="Consolas", size=11),
+                fg_color=COLOR_CODE_BG, wrap="word",
+            )
+            caja.pack(fill="x", padx=20, pady=(0, 8))
+            caja.insert("1.0", detalle)
+            caja.configure(state="disabled")
+
+        fila = ctk.CTkFrame(ventana, fg_color="transparent")
+        fila.pack(pady=(8, 16))
+
+        def decidir(ok):
+            holder["ok"] = bool(ok)
+            try:
+                ev.set()
+            except Exception:
+                pass
+            try:
+                ventana.destroy()
+            except Exception:
+                pass
+
+        ctk.CTkButton(
+            fila, text="✓ Autorizar", width=140, corner_radius=8,
+            fg_color=COLOR_BTN_DESPERTAR, hover_color=COLOR_BTN_DESPERTAR_HOVER,
+            command=lambda: decidir(True),
+        ).pack(side="left", padx=(0, 10))
+        ctk.CTkButton(
+            fila, text="✕ Denegar", width=140, corner_radius=8,
+            fg_color="transparent", border_width=1, border_color="#3A2C4E",
+            text_color="#CFC2DA", hover_color="#3A2C4E",
+            command=lambda: decidir(False),
+        ).pack(side="left")
+
+        ventana.bind("<Return>", lambda _e: decidir(True))
+        ventana.bind("<Escape>", lambda _e: decidir(False))
+        ventana.protocol("WM_DELETE_WINDOW", lambda: decidir(False))
+
+    def _procesar_guardado_pendiente(self, respuesta: str):
+        """Tras responder en modo código, ofrece guardar si el usuario lo pidió."""
+        pendiente = getattr(self, "_guardado_pendiente", None)
+        self._guardado_pendiente = None
+        if not pendiente:
+            return
+        codigo = ""
+        try:
+            codigo = extraer_codigo(respuesta or "")
+        except Exception:
+            codigo = ""
+        if not (codigo and codigo.strip()):
+            self._mostrar_toast(
+                "No encontré código para guardar; no se creó el archivo")
+            return
+        nombre = pendiente.get("sugerencia") or "archivo.txt"
+        self._iniciar_guardado_archivo(
+            nombre, f"guárdalo como {nombre}", registrar_usuario=False)
+
+    def _iniciar_guardado_archivo(self, nombre: str, mensaje_usuario: str,
+                                  registrar_usuario: bool = True):
+        autor = self.config.get("nombre_ia", "ZeraiME")
+        if registrar_usuario:
+            self._agregar_burbuja("Tú", mensaje_usuario, tipo="usuario")
+
+        codigo = self._ultimo_bloque_codigo_ia()
+
+        if not codigo.strip():
+            self._agregar_burbuja(
+                autor,
+                "No veo un bloque de código reciente para guardar. Genera el "
+                "código primero y luego dime «guárdalo como archivo.ext».",
+                tipo="ia")
+            return
+
+        ruta, base = resolver_seguro(nombre)
+        if ruta is None:
+            self._agregar_burbuja(
+                autor,
+                f"No puedo guardar en «{nombre}»: usa un nombre dentro de tu "
+                f"carpeta de trabajo ({base}).",
+                tipo="ia")
+            return
+
+        existe = os.path.exists(ruta)
+        self._confirmar_guardado(nombre, ruta, base, codigo, existe)
+
+    def _confirmar_guardado(self, nombre: str, ruta: str, base: str,
+                            codigo: str, existe: bool):
+        ventana = ctk.CTkToplevel(self)
+        ventana.title("Guardar archivo")
+        ventana.geometry("520x300")
+        ventana.minsize(460, 280)
+        ventana.transient(self.winfo_toplevel())
+        ventana.grab_set()
+        ventana.configure(fg_color=COLOR_BG_CHAT)
+
+        ctk.CTkLabel(
+            ventana, text="📄 Guardar archivo en tu carpeta de trabajo",
+            font=ctk.CTkFont(size=15, weight="bold"), text_color="#EFE8F6",
+        ).pack(anchor="w", padx=20, pady=(18, 8))
+
+        try:
+            rel = os.path.relpath(ruta, base)
+        except Exception:
+            rel = nombre
+
+        ctk.CTkLabel(
+            ventana, text=f"Nombre: {rel}",
+            font=ctk.CTkFont(size=12), text_color=COLOR_ROSA_SUAVE,
+            anchor="w", justify="left", wraplength=470,
+        ).pack(fill="x", padx=20, pady=(0, 4))
+
+        ctk.CTkLabel(
+            ventana, text=f"Carpeta: {base}",
+            font=ctk.CTkFont(size=11), text_color="#A79BB8",
+            anchor="w", justify="left", wraplength=470,
+        ).pack(fill="x", padx=20, pady=(0, 4))
+
+        ctk.CTkLabel(
+            ventana, text=f"Tamaño: {len(codigo)} caracteres",
+            font=ctk.CTkFont(size=11), text_color="#A79BB8", anchor="w",
+        ).pack(fill="x", padx=20, pady=(0, 4))
+
+        if existe:
+            ctk.CTkLabel(
+                ventana, text="⚠️ Ya existe un archivo con ese nombre. Se "
+                              "sobrescribirá si continúas.",
+                font=ctk.CTkFont(size=11), text_color="#E0B84B",
+                anchor="w", justify="left", wraplength=470,
+            ).pack(fill="x", padx=20, pady=(0, 4))
+
+        fila = ctk.CTkFrame(ventana, fg_color="transparent")
+        fila.pack(pady=(14, 16))
+
+        def confirmar():
+            ventana.destroy()
+            res = crear_archivo_ws(nombre, codigo, sobrescribir=True)
+            if res.get("ok"):
+                self._mostrar_toast("Archivo guardado")
+                # Tarjeta entregable con Abrir / Abrir carpeta.
+                self._agregar_tarjeta_archivo(res.get("rel") or nombre,
+                                              "crear")
+            else:
+                self._agregar_burbuja(
+                    "Sistema",
+                    f"No se pudo guardar: {res.get('error', 'error desconocido')}",
+                    tipo="sistema")
+
+        def cancelar():
+            ventana.destroy()
+            self._mostrar_toast("Guardado cancelado")
+
+        ctk.CTkButton(
+            fila, text="✓ Guardar", width=130, corner_radius=8,
+            fg_color=COLOR_BTN_DESPERTAR, hover_color=COLOR_BTN_DESPERTAR_HOVER,
+            command=confirmar,
+        ).pack(side="left", padx=(0, 10))
+
+        ctk.CTkButton(
+            fila, text="✕ Cancelar", width=130, corner_radius=8,
+            fg_color="transparent", border_width=1, border_color="#3A2C4E",
+            text_color="#CFC2DA", hover_color="#3A2C4E", command=cancelar,
+        ).pack(side="left")
+
+        ventana.bind("<Return>", lambda _e: confirmar())
+        ventana.bind("<Escape>", lambda _e: cancelar())
+        ventana.protocol("WM_DELETE_WINDOW", cancelar)

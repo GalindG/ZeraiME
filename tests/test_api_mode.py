@@ -625,6 +625,136 @@ class RuteoAPITests(TestCase):
         self.assertTrue(s.startswith("¡Listo, tarea completada!"))
         self.assertIn("Hecho.", s)
 
+    def test_prompt_tecnico_api_incluye_personalidad(self):
+        from unittest.mock import patch
+        comun = dict(
+            nombre="Zerai", nombre_usuario="Ana",
+            personalidad="Soy dulce pero rigurosa.", memoria_texto="",
+            es_tecnico=True, tono="tierno",
+        )
+        con_api = self.mod._construir_instruccion_sistema(es_api=True, **comun)
+        sin_api = self.mod._construir_instruccion_sistema(es_api=False, **comun)
+        self.assertIn("Soy dulce pero rigurosa.", con_api)
+        self.assertIn("tierno", con_api)
+        self.assertNotIn("Soy dulce pero rigurosa.", sin_api)
+
+    def test_contexto_tecnico_api_incluye_historial(self):
+        from unittest.mock import patch
+        from langchain_core.messages import HumanMessage, AIMessage
+
+        self.mod.reiniciar_memoria()
+        with self.mod._historial_lock:
+            self.mod._historial_tecnico.append(
+                HumanMessage(content="turno previo del usuario"))
+            self.mod._historial_tecnico.append(
+                AIMessage(content="respuesta previa de la ia"))
+
+        capturado = {}
+
+        class LLMFalso:
+            def invoke(self, mensajes):
+                capturado["texto"] = "\n".join(
+                    getattr(m, "content", "") for m in mensajes)
+                return type("R", (), {"content": "ok"})()
+
+        real = self.mod.cargar_configuracion
+
+        def cfg(*a, **k):
+            c = dict(real(*a, **k))
+            c["modo_api_codigo"] = True
+            return c
+
+        with patch.object(self.mod, "cargar_configuracion", side_effect=cfg), \
+             patch.object(self.mod, "_rol_api_para_modelo",
+                          return_value="codigo"), \
+             patch.object(self.mod, "_hay_internet", return_value=True), \
+             patch.object(self.mod, "obtener_config_api",
+                          return_value=self._config_api_valida()), \
+             patch.object(self.mod, "verificar_codigo", return_value=""), \
+             patch.object(self.mod, "_obtener_llm",
+                          return_value=LLMFalso()):
+            self.mod.invocar_ia("sigue con el codigo", modo_codigo=True)
+
+        self.assertIn("turno previo del usuario", capturado.get("texto", ""))
+        self.assertIn("respuesta previa de la ia", capturado.get("texto", ""))
+
+    def test_cache_api_cambia_al_cambiar_key(self):
+        self.mod.invalidar_cache_llm()
+        base = self._config_api_valida()
+        with patch.object(self.mod, "_rol_api_para_modelo", return_value="chat"):
+            with patch.object(self.mod, "obtener_config_api",
+                              return_value=dict(base, api_key="sk-uno")):
+                c1 = self.mod._obtener_llm(self.const.MODELO_CHAT, 0.7)
+            with patch.object(self.mod, "obtener_config_api",
+                              return_value=dict(base, api_key="sk-dos")):
+                c2 = self.mod._obtener_llm(self.const.MODELO_CHAT, 0.7)
+        self.assertIsNot(c1, c2)
+        self.assertEqual(c1.api_key, "sk-uno")
+        self.assertEqual(c2.api_key, "sk-dos")
+
+    def test_invalidar_cache_api(self):
+        self.mod.invalidar_cache_llm()
+        base = self._config_api_valida()
+        with patch.object(self.mod, "_rol_api_para_modelo", return_value="chat"), \
+             patch.object(self.mod, "obtener_config_api", return_value=base):
+            c1 = self.mod._obtener_llm(self.const.MODELO_CHAT, 0.7)
+            c2 = self.mod._obtener_llm(self.const.MODELO_CHAT, 0.7)
+            self.assertIs(c1, c2)
+            self.mod.invalidar_cache_llm()
+            c3 = self.mod._obtener_llm(self.const.MODELO_CHAT, 0.7)
+        self.assertIsNot(c1, c3)
+
+    def test_contexto_tecnico_local_incluye_historial(self):
+        # El modelo local YA recibe contexto de turnos técnicos anteriores
+        # (presupuestado por tamaño): antes iba en limpio y olvidaba todo.
+        from unittest.mock import patch
+        from langchain_core.messages import HumanMessage, AIMessage
+
+        self.mod.reiniciar_memoria()
+        with self.mod._historial_lock:
+            self.mod._historial_tecnico.append(
+                HumanMessage(content="turno previo del usuario"))
+            self.mod._historial_tecnico.append(
+                AIMessage(content="respuesta previa de la ia"))
+
+        capturado = {}
+
+        class LLMFalso:
+            def invoke(self, mensajes):
+                capturado["texto"] = "\n".join(
+                    getattr(m, "content", "") for m in mensajes)
+                return type("R", (), {"content": "ok"})()
+
+        real = self.mod.cargar_configuracion
+
+        def cfg(*a, **k):
+            c = dict(real(*a, **k))
+            c["modo_api_codigo"] = False
+            return c
+
+        with patch.object(self.mod, "cargar_configuracion", side_effect=cfg), \
+             patch.object(self.mod, "_rol_api_para_modelo", return_value=None), \
+             patch.object(self.mod, "verificar_codigo", return_value=""), \
+             patch.object(self.mod, "_obtener_llm",
+                           return_value=LLMFalso()):
+            self.mod.invocar_ia("sigue con el codigo", modo_codigo=True)
+
+        self.assertIn("turno previo del usuario", capturado.get("texto", ""))
+        self.assertIn("respuesta previa de la ia", capturado.get("texto", ""))
+
+    def test_recortar_historial_por_tokens(self):
+        from langchain_core.messages import HumanMessage, AIMessage
+        msgs = [HumanMessage(content="a" * 100), AIMessage(content="b" * 100),
+                HumanMessage(content="c" * 100), AIMessage(content="d" * 100)]
+        # presupuesto para ~2 mensajes: conserva los últimos y no empieza en AI
+        recorte = self.mod._recortar_historial_por_tokens(msgs, 250)
+        self.assertTrue(recorte)
+        self.assertNotIsInstance(recorte[0], AIMessage)
+        self.assertEqual(recorte[-1].content, "d" * 100)
+        # presupuesto enorme: entran todos (máx 12)
+        completo = self.mod._recortar_historial_por_tokens(msgs, 10_000)
+        self.assertEqual(len(completo), 4)
+
     def test_limpiador_api_conserva_parentesis(self):
         texto = "Claro (esto es una prueba) y sigue."
         self.assertIn("(esto es una prueba)",

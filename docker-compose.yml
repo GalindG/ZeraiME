@@ -7,6 +7,18 @@ services:
     ports:
       - "2000:2000"
     volumes:
-      - ${PISTON_PACKAGES_DIR}:/piston/packages
+      - ${PISTON_PACKAGES_DIR:-./piston_packages}:/piston/packages
     tmpfs:
       - /tmp:exec
+
+  searxng:
+    image: searxng/searxng:latest
+    container_name: zerai-searxng
+    restart: unless-stopped
+    ports:
+      - "8888:8080"
+    volumes:
+      - ./docker/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    environment:
+      - SEARXNG_BASE_URL=http://localhost:8888/
+      - SEARXNG_SETTINGS_PATH=/etc/searxng/settings.yml

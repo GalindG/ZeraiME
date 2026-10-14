@@ -20,3 +20,8 @@ dateparser
 ddgs
 PyMuPDF
 python-docx
+trafilatura
+httpx
+rank_bm25
+fastembed
+playwright

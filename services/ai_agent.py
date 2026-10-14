@@ -23,11 +23,16 @@ from model.constantes import (
     MODELO_CHAT, MODELO_CODIGO, obtener_config_api, api_key_configurada,
 )
 from services.api_client import ClienteAPIOnline, ErrorAPI
+from utils.workspace import (
+    detectar_peticion_workspace, listar_ws, leer_archivo_ws,
+    formatear_listado, formatear_contenido,
+)
 
 KEEP_ALIVE = "30m"
 MAX_MENSAJES_MEMORIA = 30
 TIMEOUT_OLLAMA_SEGUNDOS = 1800.0
-CODE_MAX_TOKENS = 1024
+CODE_MAX_TOKENS = 1024            # piso para ediciones puntuales (baratas)
+CODE_MAX_TOKENS_CODIGO = 4096     # piso para generar código nuevo (no cortar)
 CODE_MAX_TOKENS_TOPE = 12288
 CODE_PENALIZACION_BASE = 1.05
 MAX_CARACTERES_ARCHIVO_ADJUNTO = 3500
@@ -514,6 +519,27 @@ def _marcar_ultimo_turno(es_tecnico: bool) -> None:
     global _ultimo_turno_tecnico
     _ultimo_turno_tecnico = es_tecnico
 
+def _recortar_historial_por_tokens(mensajes, presupuesto_chars: int,
+                                   max_mensajes: int = 12):
+    """Conserva los mensajes más recientes que quepan en el presupuesto.
+
+    Se usa para darle contexto de conversación al modelo local en turnos
+    técnicos sin reventar num_ctx (antes iba sin NINGÚN historial y olvidaba
+    todo). Nunca deja una respuesta de la IA colgando al inicio.
+    """
+    seleccion = []
+    acumulado = 0
+    for m in reversed(list(mensajes)[-max_mensajes:]):
+        largo = len(getattr(m, "content", "") or "")
+        if seleccion and acumulado + largo > max(0, presupuesto_chars):
+            break
+        seleccion.append(m)
+        acumulado += largo
+    seleccion.reverse()
+    while seleccion and isinstance(seleccion[0], AIMessage):
+        seleccion.pop(0)
+    return seleccion
+
 def reiniciar_memoria() -> None:
     global _ultimo_turno_tecnico
     with _historial_lock:
@@ -562,6 +588,40 @@ def _es_mensaje_tecnico(mensaje: str) -> bool:
     if _texto_contiene_palabra(texto, _VERBOS_DEPURACION): return True
     return False
 
+_VERBOS_CONSTRUCCION = (
+    "crea", "crear", "creame", "créame", "genera", "generar", "haz", "hazme",
+    "hacer", "escribe", "escribir", "escribeme", "escríbeme", "programa",
+    "programar", "implementa", "implementar", "desarrolla", "desarrollar",
+    "construye", "construir", "dame", "quiero", "necesito", "muestrame",
+    "muéstrame", "regalame", "regálame", "pasame", "pásame", "podeis",
+    "agrega", "agregar", "agrégale", "agregale", "añade", "anade", "añadele",
+    "anadele", "modifica", "modificar", "edita", "editar", "mejora",
+    "mejorar", "actualiza", "actualizar", "corrige", "corregir", "arregla",
+    "arreglar", "cambia", "cambiar", "optimiza", "optimizar", "ponle",
+    "completa", "completar", "termina", "terminar",
+)
+
+_ARTEFACTOS_CONSTRUCCION = (
+    "codigo", "código", "programa ", "script", "pagina web", "página web",
+    "sitio web", "juego", "videojuego", "aplicacion", "aplicación", " app ",
+    "html", "javascript", "python", "tetris", "snake", " pong", "arcade",
+    "formulario", "componente", "algoritmo", "backend", "frontend",
+    "landing", "dashboard", ".py", ".js", ".html", ".css", ".json", ".csv",
+    ".ts", ".jsx", ".java", ".sql",
+)
+
+
+def _es_peticion_construccion(mensaje: str) -> bool:
+    """Petición de construcción (verbo + artefacto de código).
+
+    Estas peticiones van al MODELO_CODIGO con tools activas: el modelo de
+    chat (Gemma) no debe intentar programar ni cargar su pesos para esto.
+    """
+    low = f" {(mensaje or '').lower()} "
+    if not any(v in low for v in _VERBOS_CONSTRUCCION):
+        return False
+    return any(a in low for a in _ARTEFACTOS_CONSTRUCCION)
+
 def _es_comando_os(mensaje: str) -> bool:
     texto = mensaje.lower()
     return _texto_contiene_palabra(texto, _PALABRAS_OS)
@@ -595,9 +655,21 @@ def _construir_instruccion_sistema(nombre: str, nombre_usuario: str, personalida
                 f"--------------------------------------------------------\n"
             )
 
+        # La API (DeepSeek) sí conserva la personalidad elegida también en modo
+        # código; el modelo local mantiene el prompt técnico neutro de siempre.
+        extra_personalidad = ""
+        if es_api:
+            extra_personalidad = (
+                f"\nIDENTIDAD Y ESTILO: Eres {nombre}, la asistente de {nombre_usuario}. "
+                f"Tu personalidad base es: {personalidad}\n"
+                f"El tono de tus respuestas es EXCLUSIVAMENTE: {tono}. "
+                f"Conserva esa personalidad y ese tono al hablar, SIN sacrificar el rigor "
+                f"técnico ni la exactitud del código. Háblale con naturalidad, no como un manual.\n"
+            )
+
         return (
             f"Eres {nombre}, un ingeniero de software senior experto en crear y depurar código para {nombre_usuario}.\n"
-            f"{extra_piston}\n"
+            f"{extra_piston}{extra_personalidad}\n"
             "REGLAS ESTRICTAS:\n"
             "1. Si el usuario pide crear código desde cero, escribe un código limpio, optimizado y bien comentado.\n"
             "2. Si hay una ALERTA DE PISTON arriba, tu diagnóstico debe basarse ÚNICA Y EXCLUSIVAMENTE en esa salida.\n"
@@ -1198,6 +1270,19 @@ def _limpiar_respuesta_chat(texto: str, nombre_ia: str, nombre_usuario: str, ton
                             mensaje_usuario: str = "", es_chiste: bool = False,
                             max_oraciones: int = 2, api: bool = False,
                             max_caracteres: int = 350) -> str:
+    if "```" in (texto or ""):
+        # Respuesta con bloques de código (típico en turnos con tools):
+        # se limpia SOLO la prosa y NUNCA se recorta, o el código muere.
+        partes = re.split(r"(```[\s\S]*?(?:```|$))", texto)
+        for i, parte in enumerate(partes):
+            if parte.startswith("```"):
+                continue
+            parte = _quitar_frases_de_soporte(parte)
+            parte = _limpiar_basura_generada(parte, nombre_ia, nombre_usuario,
+                                             tono, api=api)
+            partes[i] = parte
+        return "".join(partes).strip()
+
     texto = _quitar_frases_de_soporte(texto)
     texto = _limpiar_basura_generada(texto, nombre_ia, nombre_usuario, tono, api=api)
 
@@ -1460,6 +1545,17 @@ class CorrectorProgresivo:
             return cuerpo.strip()
         return f"{' '.join(partes)} {cuerpo}".strip()
 
+def invalidar_cache_llm() -> None:
+    """Descarta los clientes cacheados (local y API).
+
+    Necesario cuando cambian credenciales/modelo de la API en caliente: sin
+    esto, el cliente viejo se reutiliza hasta reiniciar el programa.
+    """
+    with _llm_cache_lock:
+        _llm_cache.clear()
+    print("[API] Caché de modelos invalidada (aplicarán los cambios al instante).")
+
+
 def _obtener_llm(modelo: str, temperatura: float, tiempo_memoria: str = KEEP_ALIVE,
                  penalizacion_repeticion: float = 1.0, max_tokens: int | None = None,
                  num_ctx: int = 4096, permitir_parrafos: bool = False,
@@ -1471,7 +1567,8 @@ def _obtener_llm(modelo: str, temperatura: float, tiempo_memoria: str = KEEP_ALI
             if api_key_configurada(api["api_key"]):
                 modelo_api = (api["modelo_chat"] if rol_api == "chat"
                               else api["modelo_codigo"])
-                clave_api = ("api", api["base_url"], modelo_api, temperatura, max_tokens)
+                clave_api = ("api", api["base_url"], api["api_key"],
+                             modelo_api, temperatura, max_tokens)
                 with _llm_cache_lock:
                     cliente = _llm_cache.get(clave_api)
                     if cliente is None:
@@ -1504,6 +1601,40 @@ def _obtener_llm(modelo: str, temperatura: float, tiempo_memoria: str = KEEP_ALI
             llm = ChatOllama(**kwargs)
             _llm_cache[clave] = llm
         return llm
+
+def reescribir_consulta_busqueda(prompt: str) -> str:
+    """Llamada CORTA al LLM (API) para reescribir una consulta de búsqueda.
+
+    Sin streaming ni herramientas, con timeout de 3 s. Solo usa la API (no
+    carga el modelo local). Si falla o no hay key, devuelve "" para que la
+    búsqueda use el fallback por regex.
+    """
+    try:
+        if not _hay_internet():
+            return ""
+        api = obtener_config_api()
+        if not api_key_configurada(api.get("api_key")):
+            return ""
+        cliente = ClienteAPIOnline(
+            api_key=api["api_key"], base_url=api["base_url"],
+            modelo=api["modelo_chat"], temperature=0.0,
+            max_tokens=160, timeout=3.0,
+        )
+        respuesta = cliente.invoke([HumanMessage(content=prompt)])
+        return (respuesta.content or "").strip()
+    except Exception:
+        return ""
+
+
+def registrar_reescritor_busqueda() -> None:
+    """Registra la reescritura de consultas con LLM en la capa de búsqueda."""
+    try:
+        from services.web_search import configurar_llm
+        configurar_llm(reescribir_consulta_busqueda)
+        print("[BÚSQUEDA] Reescritura de consultas con LLM activada (API).")
+    except Exception:
+        pass
+
 
 def _construir_instruccion_documento(nombre: str, nombre_usuario: str, tono: str) -> str:
     return (
@@ -1635,11 +1766,12 @@ def _obtener_prefill_memoria(mensaje: str) -> str:
 
     return ""
 
-def _calcular_num_ctx_y_max_tokens_tecnico(mensaje_usuario: str, contexto_archivo: str) -> int:
+def _calcular_num_ctx_y_max_tokens_tecnico(mensaje_usuario: str, contexto_archivo: str,
+                                           piso: int = CODE_MAX_TOKENS_CODIGO) -> tuple:
     tokens_aprox = (len(mensaje_usuario) + len(contexto_archivo)) // 4
     margen_prompt = tokens_aprox + 800
 
-    salida_estimada = max(CODE_MAX_TOKENS, min(tokens_aprox + 500, CODE_MAX_TOKENS_TOPE))
+    salida_estimada = max(piso, min(tokens_aprox + 500, CODE_MAX_TOKENS_TOPE))
 
     num_ctx = 32768
     for tope in (4096, 8192, 16384, 32768):
@@ -1648,17 +1780,233 @@ def _calcular_num_ctx_y_max_tokens_tecnico(mensaje_usuario: str, contexto_archiv
             break
 
     espacio_para_respuesta = num_ctx - margen_prompt
-    max_tokens = max(CODE_MAX_TOKENS, min(espacio_para_respuesta, salida_estimada))
+    max_tokens = max(piso, min(espacio_para_respuesta, salida_estimada))
     return num_ctx, max_tokens
 
-def _invocar_con_stream(llm, mensajes, on_token=None) -> str:
+_SEÑALES_TOOLS_CHAT = (
+    "archivo", "carpeta", "lee ", "leer", "crea ", "crear ", "créame",
+    "creame", "edita", "editar", "borra", "elimina", "busca", "buscar",
+    "localiza", "renombra", "mueve", "guarda", "lista los", "lista mis",
+    "genera", "escribe", "hazme", "haz un", "haz una", "construye",
+    "desarrolla", "implementa", "programa", "dame un codigo",
+    "dame un código", "dame el codigo", "dame el código", "proyecto",
+    "pagina web", "página web", "html", "javascript", "python", "script",
+    "juego", "tetris", "snake", ".py", ".js", ".html", ".txt", ".md",
+    ".json", ".csv",
+)
+
+
+def _debe_usar_tools(config, es_tecnico: bool, mensaje: str) -> bool:
+    try:
+        activas = bool(config.get("tools_activas", True))
+    except Exception:
+        activas = True
+    if not activas:
+        return False
+    if es_tecnico:
+        return True
+    low = (mensaje or "").lower()
+    return any(s in low for s in _SEÑALES_TOOLS_CHAT)
+
+
+def _dict_a_langchain(m: dict):
+    rol = (m or {}).get("role", "user")
+    contenido = (m or {}).get("content", "") or ""
+    if rol == "system":
+        return SystemMessage(content=contenido)
+    if rol == "assistant":
+        return AIMessage(content=contenido)
+    if rol == "tool":
+        return HumanMessage(content=f"[RESULTADO DE HERRAMIENTA]\n{contenido}")
+    return HumanMessage(content=contenido)
+
+
+def _prompt_tools() -> str:
+    try:
+        from services.tools.catalogo import registrar_catalogo
+        from services.tools.registro import catalogo_texto
+        from utils.workspace import ruta_base
+        registrar_catalogo()
+        catalogo = catalogo_texto()
+        carpeta = ruta_base()
+    except Exception as e:
+        print(f"[TOOLS] No pude construir el prompt de herramientas: {e}")
+        return ""
+    return (
+        "HERRAMIENTAS: puedes actuar de verdad sobre los archivos de tu "
+        f"carpeta de trabajo: {carpeta}\n"
+        "NUNCA digas que no puedes crear archivos, dar archivos o escribir "
+        "código completo: SÍ puedes, usa la herramienta 'crear'. Escribe el "
+        "código COMPLETO y funcional, nunca esqueletos con comentarios vacíos.\n\n"
+        "FORMATO para usar una herramienta (llamadas cortas, en una línea):\n"
+        "[TOOL: nombre | clave: valor | clave: valor]\n\n"
+        "FORMATO obligatorio cuando el valor lleva código o texto de varias "
+        "líneas (el contenido va en crudo, tal cual, y se cierra con [/TOOL]):\n"
+        "[TOOL]\n"
+        "nombre: crear\n"
+        "archivo: juego.html\n"
+        "contenido:\n"
+        "<!DOCTYPE html>\n"
+        "<html>...código completo aquí, línea por línea...</html>\n"
+        "[/TOOL]\n\n"
+        "MÉTODO DE TRABAJO (síguelo siempre en tareas de construcción):\n"
+        "1. PLANEA: [TOOL: plan | items: paso 1; paso 2; paso 3] (3-6 pasos).\n"
+        "2. EJECUTA paso a paso usando las herramientas (lee antes de editar).\n"
+        "3. MARCA cada paso: [TOOL: plan_marcar | texto: paso].\n"
+        "4. NO llames a 'verificar' ni a 'ejecutar_python': Python revisa "
+        "automáticamente cada archivo al guardarlo y te avisará si hay errores "
+        "(entonces corrige con 'editar').\n"
+        "5. Guarda hallazgos importantes con 'notas_guardar' (quedan en la "
+        "carpeta cache/ del proyecto y podrás releerlos con 'notas_leer' en "
+        "futuras conversaciones).\n\n"
+        "REGLAS: una herramienta por bloque; NO inventes nombres (si dudas, "
+        "escribe el más parecido, se autocorrige); 'crear' sobrescribe si el "
+        "archivo ya existe; ESCRIBE EL CÓDIGO UNA SOLA VEZ (dentro de crear): "
+        "nunca lo repitas en tu respuesta ni en pasos siguientes; para "
+        "modificar un archivo existente usa 'editar', de preferencia POR "
+        "LÍNEAS: [TOOL: editar | archivo: juego.js | lineas: 45-50 | nuevo: "
+        "...] (una sola llamada con anterior y nuevo, o con lineas y nuevo; "
+        "NO las partas en varias llamadas); si creas HTML y JS que se "
+        "referencian, cuida que cada "
+        "getElementById('x') del JS exista en el HTML con el tipo de etiqueta "
+        "correcto (p. ej. getContext() exige <canvas id='x'>, no <div>); si "
+        "necesitas datos de internet usa 'buscar_web' "
+        "(si no hay internet, trabaja con tu conocimiento y las notas del "
+        "proyecto); cuando termines responde en español, breve, sin mostrar "
+        "estos bloques.\n"
+        "HERRAMIENTAS DISPONIBLES:\n" + catalogo
+    )
+
+
+def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
+                       permiso_cb, objetivo, traza_cb=None, debe_detenerse=None):
+    from services.tools.bucle import MAX_PASOS, ejecutar_tarea
+    from services.tools import asistente_local, protocolo
+
+    prompt_tools = _prompt_tools()
+    scratch = ([{"role": "system", "content": prompt_tools}]
+               if prompt_tools else [])
+    if not prompt_tools:
+        print("[TOOLS] ADVERTENCIA: prompt de herramientas vacío; el modelo "
+              "no podrá usar tools este turno.")
+    for m in mensajes:
+        tipo = type(m).__name__
+        if "System" in tipo:
+            scratch.append({"role": "system", "content": getattr(m, "content", "")})
+        elif tipo.startswith("AI"):
+            scratch.append({"role": "assistant", "content": getattr(m, "content", "")})
+        else:
+            scratch.append({"role": "user", "content": getattr(m, "content", "")})
+
+    def _generar(msgs):
+        lc = [_dict_a_langchain(x) for x in msgs]
+        if on_token is None:
+            with _generacion_lock:
+                return _invocar_con_stream(llm, lc, None,
+                                           debe_detenerse=debe_detenerse)
+
+        # CORTE TEMPRANO DE NEGATIVA: si el modelo empieza con el clásico
+        # "lo siento, no puedo escribir código completo", se corta el stream
+        # de inmediato (ahorra minutos de generación inútil) y el bucle le
+        # contra-argumenta para que construya de verdad.
+        cortar = threading.Event()
+        acumulado = []
+
+        def _token_envuelto(fragmento):
+            try:
+                on_token(fragmento)
+            except Exception:
+                pass
+            acumulado.append(fragmento or "")
+            texto = "".join(acumulado)
+            if (not cortar.is_set() and len(texto) >= 40
+                    and "[TOOL" not in texto.upper()):
+                try:
+                    from services.tools.bucle import es_negativa_construccion
+                    if es_negativa_construccion(texto):
+                        print("[TOOLS] Negativa detectada en vivo: cortando "
+                              "generación para contra-argumentar.")
+                        cortar.set()
+                except Exception:
+                    pass
+
+        def _parar():
+            if cortar.is_set():
+                return True
+            try:
+                return bool(debe_detenerse()) if debe_detenerse else False
+            except Exception:
+                return False
+
+        with _generacion_lock:
+            return _invocar_con_stream(llm, lc, _token_envuelto,
+                                       debe_detenerse=_parar)
+
+    max_pasos = MAX_PASOS if es_tecnico else max(6, MAX_PASOS // 2)
+    res = ejecutar_tarea(
+        scratch, _generar, emitir=traza_cb, pedir_permiso=permiso_cb,
+        objetivo=objetivo, debe_detenerse=debe_detenerse, max_pasos=max_pasos)
+    respuesta = protocolo.limpiar_bloques(res.get("respuesta", "") or "").strip()
+
+    # AUTO-CONTINUACIÓN ILIMITADA: si el bloque ``` quedó abierto, sigue.
+    if respuesta and asistente_local.cerca_abierta(respuesta):
+        def _gen_cont(ancla):
+            lc = [
+                SystemMessage(content=(
+                    "Continúa EXACTAMENTE donde lo dejaste. No repitas nada "
+                    "anterior, no agregues explicaciones, solo continúa el "
+                    "código:")),
+                HumanMessage(content=ancla),
+            ]
+            with _generacion_lock:
+                return _invocar_con_stream(llm, lc, on_token,
+                                            debe_detenerse=debe_detenerse)
+
+        respuesta = asistente_local.completar_codigo(
+            respuesta, _gen_cont, emitir=traza_cb, debe_detenerse=debe_detenerse)
+
+    # RESCATE FINAL: si la auto-continuación completó el código pero el bucle
+    # no guardó ningún archivo (el modelo se negó o lo escribió inline),
+    # Python lo guarda y corrige la respuesta de negativa.
+    if respuesta and not res.get("archivos"):
+        try:
+            from services.tools import bucle as _bucle
+            if _bucle._es_tarea_construccion(objetivo or ""):
+                from services.tools.traza import Traza
+                tr_rescate = Traza(emitir=traza_cb, guardar_log=False)
+                guardados = _bucle._rescatar_codigo(
+                    respuesta, objetivo or "", tr_rescate,
+                    res.get("pasos", 0), [], incluir_incompletos=False)
+                if guardados:
+                    from services.tools import cache_proyecto
+                    cache_proyecto.guardar_sesion({
+                        "objetivo": objetivo or "",
+                        "archivos": guardados,
+                        "resumen": "rescate tras auto-continuación de código",
+                    })
+                    if _bucle.es_negativa_construccion(respuesta):
+                        respuesta = _bucle._respuesta_cierre(guardados, "")
+        except Exception as e:
+            print(f"[TOOLS] El rescate final de código falló: {e}")
+
+    return respuesta
+
+
+def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None) -> str:
     """Invoca el LLM y devuelve el texto completo.
 
     Si se pasa ``on_token(fragmento)``, emite los fragmentos mientras llegan
     (streaming nativo: ``ChatOllama.stream`` en local, SSE en API) para poder
     pintarlos en vivo; si no, usa ``invoke`` clásico. El texto devuelto es el
     mismo en ambos casos, así que el post-procesado posterior no cambia.
+    Con ``debe_detenerse()`` activo, corta el stream y devuelve lo acumulado.
     """
+    def _parar() -> bool:
+        try:
+            return bool(debe_detenerse()) if debe_detenerse else False
+        except Exception:
+            return False
+
     if on_token is None:
         resultado = llm.invoke(mensajes)
         return resultado.content or ""
@@ -1673,9 +2021,12 @@ def _invocar_con_stream(llm, mensajes, on_token=None) -> str:
                 pass
 
     if isinstance(llm, ClienteAPIOnline):
-        llm.stream(mensajes, _emitir)
+        llm.stream(mensajes, _emitir, debe_detenerse=debe_detenerse)
     else:
         for trozo in llm.stream(mensajes):
+            if _parar():
+                print("[STREAM] Detenido por el usuario.")
+                break
             try:
                 contenido = trozo.content or ""
             except Exception:
@@ -1686,7 +2037,8 @@ def _invocar_con_stream(llm, mensajes, on_token=None) -> str:
 
 def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool = False,
                de_voz: bool = False, dictado_dudoso: bool = False,
-               on_token=None) -> str:
+               on_token=None, permiso_cb=None, traza_cb=None,
+               progreso_cb=None, debe_detenerse=None) -> str:
     global _turno_ligero_pendiente
     config = cargar_configuracion()
     nombre = config.get("nombre_ia", "Zerai")
@@ -1713,6 +2065,53 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                 + "\n[...contenido truncado por límite de contexto...]"
         )
 
+    # --- Carpeta de trabajo: listar o leer archivos (estilo asistente) ---
+    if not modo_codigo and not contexto_archivo:
+        accion_ws = detectar_peticion_workspace(mensaje_usuario_limpio)
+        if accion_ws and accion_ws.get("tipo") == "listar":
+            res_ws = listar_ws(accion_ws.get("subcarpeta") or "")
+            respuesta_ws = formatear_listado(res_ws)
+            with _historial_lock:
+                _historial_chat.append(HumanMessage(content=mensaje_usuario))
+                _historial_chat.append(AIMessage(content=respuesta_ws))
+                _marcar_ultimo_turno(False)
+                _gestionar_ventana_deslizante(_historial_chat)
+            print("[HERRAMIENTAS] turno -> workspace_listar")
+            return respuesta_ws
+        if accion_ws and accion_ws.get("tipo") == "leer":
+            res_ws = leer_archivo_ws(accion_ws["nombre"])
+            if not res_ws.get("ok"):
+                # "abre youtube" y similares no deben interceptarse como archivo.
+                if not (accion_ws.get("tiene_extension")
+                        or accion_ws.get("menciona_archivo")):
+                    accion_ws = None
+                else:
+                    respuesta_ws = (
+                        f"No encontré '{accion_ws['nombre']}' en tu carpeta "
+                        f"de trabajo.")
+                    with _historial_lock:
+                        _historial_chat.append(HumanMessage(content=mensaje_usuario))
+                        _historial_chat.append(AIMessage(content=respuesta_ws))
+                        _marcar_ultimo_turno(False)
+                        _gestionar_ventana_deslizante(_historial_chat)
+                    print("[HERRAMIENTAS] turno -> workspace_no_encontrado")
+                    return respuesta_ws
+            if accion_ws and res_ws.get("ok"):
+                if accion_ws.get("pide_accion"):
+                    # Hay una instrucción ("resume", "corrige"...): el archivo
+                    # se inyecta como contexto efímero y responde el LLM.
+                    contexto_archivo = res_ws["texto"][:MAX_CARACTERES_ARCHIVO_ADJUNTO]
+                    print("[HERRAMIENTAS] turno -> workspace_leer_llm")
+                else:
+                    respuesta_ws = formatear_contenido(res_ws)
+                    with _historial_lock:
+                        _historial_chat.append(HumanMessage(content=mensaje_usuario))
+                        _historial_chat.append(AIMessage(content=respuesta_ws))
+                        _marcar_ultimo_turno(False)
+                        _gestionar_ventana_deslizante(_historial_chat)
+                    print("[HERRAMIENTAS] turno -> workspace_leer")
+                    return respuesta_ws
+
     alias_detectado = _detectar_apertura_directa(mensaje_usuario, programas)
     if alias_detectado:
         respuesta = abrir_programa.invoke({"nombre": alias_detectado})
@@ -1734,7 +2133,11 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     if contexto_archivo:
         es_tecnico = bool(modo_codigo)
     else:
-        es_tecnico = modo_codigo or _es_mensaje_tecnico(mensaje_usuario)
+        es_tecnico = (modo_codigo or _es_mensaje_tecnico(mensaje_usuario)
+                      or _es_peticion_construccion(mensaje_usuario))
+
+    # Se calcula una sola vez: decide tokens/num_ctx y la vía de generación.
+    _usar_tools = _debe_usar_tools(config, es_tecnico, mensaje_usuario)
 
     intenciones_multi = (
         _intenciones_directas_presentes(texto_lower)
@@ -2045,7 +2448,9 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
         else:
             resultado_verificacion = verificar_codigo(contexto_archivo if contexto_archivo else mensaje_usuario)
         print(f"[DEBUG PISTON] {resultado_verificacion!r}")
-        max_tokens_respuesta = CODE_MAX_TOKENS
+        # OVERRIDE A: en modo código NO se limita la salida (ni API ni local).
+        # None => los wrappers omiten num_predict/max_tokens por completo.
+        max_tokens_respuesta = None
         respuesta_larga_solicitada = False
     else:
         modelo_elegido = MODELO_CHAT
@@ -2054,7 +2459,12 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
         historial = _historial_chat
         resultado_verificacion = ""
         respuesta_larga_solicitada = _quiere_respuesta_larga(mensaje_usuario) or bool(contexto_archivo)
-        max_tokens_respuesta = CHAT_MAX_TOKENS_LARGO if respuesta_larga_solicitada else CHAT_MAX_TOKENS_CORTO
+        if _usar_tools:
+            # Con tools activas el modelo necesita escribir bloques [TOOL: crear...]
+            # con archivos COMPLETOS: 150/400 tokens no alcanzan físicamente.
+            max_tokens_respuesta = None
+        else:
+            max_tokens_respuesta = CHAT_MAX_TOKENS_LARGO if respuesta_larga_solicitada else CHAT_MAX_TOKENS_CORTO
 
     memoria_texto = ""
     frase_prefill = ""
@@ -2197,7 +2607,17 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     elif es_pregunta_de_mundo_real:
         print("[DEBUG] Pregunta factual detectada. Ejecutando búsqueda...")
         consulta_busqueda = _quitar_saludo_vocativo(mensaje_usuario_limpio, nombre)
+        if progreso_cb is not None:
+            try:
+                progreso_cb("🔎 Buscando en internet…")
+            except Exception:
+                pass
         contexto_factual = obtener_contexto_factual(consulta_busqueda)
+        if progreso_cb is not None:
+            try:
+                progreso_cb("")
+            except Exception:
+                pass
         print(f"[BÚSQUEDA WEB] Texto extraído: {contexto_factual}")
     else:
         contexto_factual = ""
@@ -2255,9 +2675,24 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
             return respuesta_api
 
     if es_tecnico:
-        num_ctx_final, max_tokens_respuesta = _calcular_num_ctx_y_max_tokens_tecnico(mensaje_usuario, contexto_archivo)
+        # El helper solo se usa para dimensionar num_ctx; la salida queda
+        # SIN TOPE en modo código (OVERRIDE A).
+        num_ctx_final, _max_tokens_ignorado = _calcular_num_ctx_y_max_tokens_tecnico(
+            mensaje_usuario, contexto_archivo,
+            piso=CODE_MAX_TOKENS if es_edicion_pura else CODE_MAX_TOKENS_CODIGO)
+    elif _usar_tools:
+        # Chat con tools: el prompt de herramientas + el archivo a crear no
+        # caben en 4096; se dimensiona como en modo código.
+        num_ctx_final, _ = _calcular_num_ctx_y_max_tokens_tecnico(
+            mensaje_usuario, contexto_archivo)
     else:
         num_ctx_final = CHAT_NUM_CTX
+
+    if _usar_tools and num_ctx_final < 16384:
+        # El scratchpad agéntico añade prompt de tools + memoria del proyecto
+        # (cache/) + archivos inyectados + resultados de tools: con 4096
+        # Ollama truncaría el prefijo EN SILENCIO y el modelo perdería todo.
+        num_ctx_final = 16384
     llm = _obtener_llm(
         modelo_elegido, temperatura_final, KEEP_ALIVE, penalizacion,
         max_tokens_respuesta, num_ctx_final, respuesta_larga_solicitada)
@@ -2279,7 +2714,18 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     # Un chiste se genera en limpio: sin memoria temporal ni datos del usuario,
     # para que no arrastre los temas de la conversación (se obsesionaba con lo
     # anterior). La memoria persistente no se toca, solo este turno.
-    if es_tecnico or es_modo_documento or usar_turno_ligero or peticion_chiste_api:
+    #
+    # Código: el modelo local TAMBIÉN recibe contexto de turnos anteriores
+    # (presupuestado por tamaño para no reventar num_ctx). Antes generaba en
+    # limpio y "olvidaba" la conversación: el usuario tenía que repetirle todo.
+    if es_tecnico and rol_api:
+        historial_previo = historial_completo[-12:]
+    elif es_tecnico:
+        presupuesto = max(1000, num_ctx_final * 2 - len(mensaje_usuario)
+                          - len(contexto_archivo or ""))
+        historial_previo = _recortar_historial_por_tokens(
+            historial_completo, presupuesto)
+    elif es_modo_documento or usar_turno_ligero or peticion_chiste_api:
         historial_previo = []
 
     mensajes = [SystemMessage(content=instruccion_sistema)]
@@ -2481,7 +2927,10 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     # corregido; en técnico se emite el crudo acumulado.
     if on_token is not None:
         corrector = None
-        if not es_tecnico:
+        # En turnos con tools el stream va CRUDO (como en técnico): el
+        # corrector oración-a-oración destruiría los bloques [TOOL] y el
+        # código que la UI pinta en vivo.
+        if not es_tecnico and not _usar_tools:
             _es_chiste_efectivo = bool(contexto_chiste) or peticion_chiste_api
             _cab_exito = ""
             if mensaje_sistema_oculto and not contexto_chiste and not peticion_chiste_api:
@@ -2549,21 +2998,36 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
 
             on_token = _al_crudo
 
-    with _generacion_lock:
-        try:
-            t0 = time.perf_counter()
-            tokens_aprox = sum(len(m.content) for m in mensajes) // 4
-            texto_generado = _invocar_con_stream(llm, mensajes, on_token)
+    _error_generacion = None
+    try:
+        t0 = time.perf_counter()
+        tokens_aprox = sum(len(m.content) for m in mensajes) // 4
+        if _usar_tools:
+            # El bucle adquiere _generacion_lock en cada paso internamente.
+            texto_generado = _invocar_con_tools(
+                llm, mensajes, es_tecnico, on_token, config,
+                permiso_cb, mensaje_usuario_limpio, traza_cb=traza_cb,
+                debe_detenerse=debe_detenerse)
+            print(f"[TIEMPO] Generación con tools: {time.perf_counter() - t0:.1f}s "
+                  f"(prompt ~ {tokens_aprox} tokens, vía {_ruta_llm})")
+        else:
+            with _generacion_lock:
+                texto_generado = _invocar_con_stream(llm, mensajes, on_token,
+                                                     debe_detenerse=debe_detenerse)
             print(f"[TIEMPO] Primera generación: {time.perf_counter() - t0:.1f}s (prompt ~ {tokens_aprox} tokens, vía {_ruta_llm})")
-        except Exception as e:
-            print(f"[ERROR LLM] Falló la generación: {type(e).__name__}: {e}")
-            if isinstance(llm, ClienteAPIOnline):
-                print(f"[API] Error de generación: {e}")
-            respuesta = f"[Aviso del Verificador: El modelo no respondió a tiempo. Detalle: {str(e)}]" if es_tecnico else "Perdón... se me trabaron los pensamientos por un momento y no pude responder a tiempo. ¿Me lo repites?"
-            with _historial_lock:
-                historial.append(HumanMessage(content=mensaje_usuario))
-                historial.append(AIMessage(content=respuesta))
-            return respuesta
+    except Exception as e:
+        _error_generacion = e
+
+    if _error_generacion is not None:
+        e = _error_generacion
+        print(f"[ERROR LLM] Falló la generación: {type(e).__name__}: {e}")
+        if isinstance(llm, ClienteAPIOnline):
+            print(f"[API] Error de generación: {e}")
+        respuesta = f"[Aviso del Verificador: El modelo no respondió a tiempo. Detalle: {str(e)}]" if es_tecnico else "Perdón... se me trabaron los pensamientos por un momento y no pude responder a tiempo. ¿Me lo repites?"
+        with _historial_lock:
+            historial.append(HumanMessage(content=mensaje_usuario))
+            historial.append(AIMessage(content=respuesta))
+        return respuesta
 
     respuesta = (texto_generado or "").strip()
 
@@ -2577,7 +3041,9 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
         )
         sexo_ia = config.get("sexo_ia", "Femenino")
         sexo_usuario = config.get("sexo_usuario", "Masculino")
-        if not isinstance(llm, ClienteAPIOnline):
+        # Con bloques de código no se toca la respuesta: el corrector de
+        # género reescribe palabras y rompería el código.
+        if not isinstance(llm, ClienteAPIOnline) and "```" not in respuesta:
             respuesta = corregir_genero(respuesta, sexo_ia, sexo_usuario, nombre_usuario, nombre, tono, mensaje_usuario)
 
     if frase_prefill:
@@ -2693,11 +3159,19 @@ def _extraer_json_investigacion(raw: str) -> dict:
 
     return {}
 
-def generar_investigacion_profunda(consulta: str) -> dict:
+def generar_investigacion_profunda(consulta: str, callback_progreso=None) -> dict:
     from services.web_search import obtener_investigacion_profunda
     import json as _json
 
     consulta = (consulta or "").strip()
+
+    def _avisar(texto: str):
+        if callback_progreso is None:
+            return
+        try:
+            callback_progreso(texto)
+        except Exception:
+            pass
 
     if not consulta:
         return {
@@ -2706,11 +3180,13 @@ def generar_investigacion_profunda(consulta: str) -> dict:
         }
 
     print(f"[INVESTIGACION] Solicitando fuentes para: {consulta}")
+    _avisar("Buscando fuentes")
 
     try:
         resultado_busqueda = obtener_investigacion_profunda(
             consulta,
-            max_fuentes=4
+            max_fuentes=4,
+            callback_progreso=callback_progreso,
         )
     except Exception as e:
         print(f"[INVESTIGACION] Error obteniendo fuentes: {type(e).__name__}: {e}")
@@ -2739,6 +3215,7 @@ def generar_investigacion_profunda(consulta: str) -> dict:
 
     tipo_tema = _detectar_tipo_tema(consulta)
     print(f"[INVESTIGACION] Tipo de tema detectado: {tipo_tema}")
+    _avisar("Sintetizando conclusión")
 
     prompt_investigacion = _construir_prompt_especializado(
         consulta,
@@ -2939,7 +3416,15 @@ def _construir_prompt_especializado(consulta: str, contexto: str, tipo_tema: str
         "3. Si las fuentes se contradicen, indícalo en 'analisis' y elige la fuente más confiable.\n"
         "4. Escribe en español, claro, profesional y sin emojis.\n"
         "5. No repitas textualmente grandes bloques; sintetiza.\n"
-        "6. Si la información es insuficiente, dilo claramente en 'conclusion'.\n\n"
+        "6. Si la información es insuficiente, dilo claramente en 'conclusion'.\n"
+        "7. COINCIDENCIA DE IDENTIDAD: si buscas el perfil de una persona y una "
+        "fuente es un perfil (GitHub, LinkedIn, red social) cuya institución, "
+        "ciudad, estudios o biografía COINCIDEN con la consulta, considéralo el "
+        "resultado correcto aunque el nombre aparezca abreviado o con un apodo "
+        "(ej. 'Pablo C.' corresponde a 'Pablo Cortez Rodriguez'). Explica esa "
+        "coincidencia en 'analisis' y NO lo descartes como 'sin vínculo'. Si "
+        "varios perfiles encajan, señala el que mejor coincida por ubicación e "
+        "institución.\n\n"
     )
 
     if tipo_tema == "matematicas":

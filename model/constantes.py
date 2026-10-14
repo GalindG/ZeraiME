@@ -121,3 +121,84 @@ def api_key_configurada(api_key: str) -> bool:
     if not api_key or not api_key.strip():
         return False
     return "(pon tu api" not in api_key.strip().lower()
+
+
+# ---------------------------------------------------------------- búsqueda web
+
+_BUSQUEDA_PATH = _CONFIG_DIR / "config_busqueda.json"
+
+_BUSQUEDA_DEFAULTS = {
+    "SEARXNG_URL": "http://localhost:8888",
+    "BRAVE_KEY": "",
+    "TAVILY_KEY": "",
+    "REWRITE_LLM": False,
+}
+
+
+def _leer_config_busqueda() -> dict:
+    try:
+        if _BUSQUEDA_PATH.exists():
+            with open(_BUSQUEDA_PATH, "r", encoding="utf-8") as f:
+                contenido = json.load(f)
+            if isinstance(contenido, dict):
+                return contenido
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {}
+
+
+def obtener_config_busqueda() -> dict:
+    """Config de búsqueda (relee el archivo: aplica sin reiniciar)."""
+    with _lock_config:
+        contenido = _leer_config_busqueda()
+
+    cfg = {
+        "searxng_url": _BUSQUEDA_DEFAULTS["SEARXNG_URL"],
+        "brave_key": _BUSQUEDA_DEFAULTS["BRAVE_KEY"],
+        "tavily_key": _BUSQUEDA_DEFAULTS["TAVILY_KEY"],
+        "rewrite_llm": _BUSQUEDA_DEFAULTS["REWRITE_LLM"],
+    }
+    mapeo = {
+        "searxng_url": "SEARXNG_URL",
+        "brave_key": "BRAVE_KEY",
+        "tavily_key": "TAVILY_KEY",
+    }
+    for destino, clave in mapeo.items():
+        valor = contenido.get(clave)
+        if isinstance(valor, str) and valor.strip():
+            cfg[destino] = valor.strip()
+    if isinstance(contenido.get("REWRITE_LLM"), bool):
+        cfg["rewrite_llm"] = contenido["REWRITE_LLM"]
+
+    # Crear el archivo con defaults la primera vez (sin pisar lo existente).
+    try:
+        combinado = dict(contenido)
+        for clave, valor in _BUSQUEDA_DEFAULTS.items():
+            if clave not in combinado:
+                combinado[clave] = valor
+        _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        with open(_BUSQUEDA_PATH, "w", encoding="utf-8") as f:
+            json.dump(combinado, f, indent=4, ensure_ascii=False)
+    except OSError:
+        pass
+    return cfg
+
+
+def guardar_config_busqueda(searxng_url=None, brave_key=None, tavily_key=None,
+                            rewrite_llm=None) -> None:
+    with _lock_config:
+        contenido = _leer_config_busqueda() or dict(_BUSQUEDA_DEFAULTS)
+        if searxng_url is not None:
+            contenido["SEARXNG_URL"] = searxng_url.strip()
+        if brave_key is not None:
+            contenido["BRAVE_KEY"] = brave_key.strip()
+        if tavily_key is not None:
+            contenido["TAVILY_KEY"] = tavily_key.strip()
+        if rewrite_llm is not None:
+            contenido["REWRITE_LLM"] = bool(rewrite_llm)
+        try:
+            _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            with open(_BUSQUEDA_PATH, "w", encoding="utf-8") as f:
+                json.dump(contenido, f, indent=4, ensure_ascii=False)
+        except OSError:
+            pass

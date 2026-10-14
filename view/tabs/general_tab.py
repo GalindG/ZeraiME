@@ -715,6 +715,12 @@ class GeneralTab(ctk.CTkFrame):
         self.config.clear()
         self.config.update(nueva_config)
 
+        try:
+            from services.ai_agent import invalidar_cache_llm
+            invalidar_cache_llm()
+        except Exception:
+            pass
+
         self._construir_widgets()
         self._mostrar_estado_perfil(f"Perfil '{nombre_perfil}' activado")
 
@@ -730,6 +736,12 @@ class GeneralTab(ctk.CTkFrame):
 
         self.config.clear()
         self.config.update(nueva_config)
+
+        try:
+            from services.ai_agent import invalidar_cache_llm
+            invalidar_cache_llm()
+        except Exception:
+            pass
 
         self._construir_widgets()
         self._mostrar_estado_perfil(
@@ -751,6 +763,12 @@ class GeneralTab(ctk.CTkFrame):
         self.config.clear()
         self.config.update(nueva_config)
 
+        try:
+            from services.ai_agent import invalidar_cache_llm
+            invalidar_cache_llm()
+        except Exception:
+            pass
+
         self._construir_widgets()
         self._mostrar_estado_perfil(f"Perfil '{nombre.strip()}' creado a partir de '{perfil_actual}'")
 
@@ -766,6 +784,12 @@ class GeneralTab(ctk.CTkFrame):
 
         self.config.clear()
         self.config.update(nueva_config)
+
+        try:
+            from services.ai_agent import invalidar_cache_llm
+            invalidar_cache_llm()
+        except Exception:
+            pass
 
         self._construir_widgets()
         self._mostrar_estado_perfil(f"Perfil '{perfil_actual}' eliminado, ahora activo: '{nuevo_activo}'")
@@ -793,7 +817,13 @@ class GeneralTab(ctk.CTkFrame):
 
         guardar_configuracion(self.config)
 
-        self.lbl_estado.configure(text="¡Guardado correctamente!", text_color="#3CB371")
+        try:
+            from services.ai_agent import invalidar_cache_llm
+            invalidar_cache_llm()
+        except Exception:
+            pass
+
+        self.lbl_estado.configure(text="¡Guardado y aplicado!", text_color="#3CB371")
         self.after(2000, lambda: self.lbl_estado.configure(text=""))
 
     def _configurar_voz(self):

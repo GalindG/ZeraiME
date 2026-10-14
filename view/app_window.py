@@ -800,6 +800,18 @@ class InterfazZerai(ctk.CTk):
         super().__init__()
 
         try:
+            from services.ai_agent import registrar_reescritor_busqueda
+            registrar_reescritor_busqueda()
+        except Exception:
+            pass
+
+        try:
+            from services.websearch import rank as _rank_busqueda
+            _rank_busqueda.precalentar()
+        except Exception:
+            pass
+
+        try:
             self.overrideredirect(True)
             print("[Root] overrideredirect OK")
         except Exception as e:
@@ -1017,6 +1029,10 @@ class InterfazZerai(ctk.CTk):
         )
         self.boton_cerrar.pack(side="right")
         aplicar_tooltip(self.boton_cerrar, "Cerrar ZeraiME")
+        try:
+            self.protocol("WM_DELETE_WINDOW", self._cerrar_aplicacion)
+        except Exception:
+            pass
 
         self.boton_maestro = ctk.CTkButton(
             self.contenedor_boton, text="✳", width=self.esc(58), height=self.esc(58),
@@ -1233,6 +1249,11 @@ class InterfazZerai(ctk.CTk):
         self._set_avatar_visible(not self._avatar_visible)
 
     def _cerrar_aplicacion(self):
+        try:
+            from services.websearch import fetcher as _fetcher
+            _fetcher.cerrar_navegador()
+        except Exception:
+            pass
         try:
             self.quit()
         except Exception:

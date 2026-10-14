@@ -57,6 +57,22 @@ class CodeEditorTests(TestCase):
             ruta = Path(td) / "carpeta_inexistente" / "ejemplo.py"
             self.assertFalse(self.mod.aplicar_cambios(str(ruta), "x = 1"))
 
+    def test_extraer_bloque_incompleto(self):
+        texto = "Mira:\n```html\n<div>\n<h1>Hola</h1>"
+        res = self.mod.extraer_bloque_incompleto(texto)
+        self.assertIsNotNone(res)
+        antes, lenguaje, codigo, despues = res
+        self.assertEqual(antes, "Mira:")
+        self.assertEqual(lenguaje, "html")
+        self.assertIn("<h1>Hola</h1>", codigo)
+        self.assertEqual(despues, "")
+
+    def test_extraer_bloque_incompleto_sin_cerca(self):
+        self.assertIsNone(self.mod.extraer_bloque_incompleto("solo texto"))
+
+    def test_extraer_bloque_incompleto_vacio(self):
+        self.assertIsNone(self.mod.extraer_bloque_incompleto("```html\n"))
+
 
 class CodeVerifierTests(TestCase):
     @classmethod
