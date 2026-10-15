@@ -365,6 +365,15 @@ class RuteoAPITests(TestCase):
 
                 return R()
 
+            def stream(self, mensajes):
+                capturado["texto"] = "\n".join(
+                    getattr(m, "content", "") for m in mensajes)
+
+                class R:
+                    content = "ok"
+
+                yield R()
+
         real_config = self.mod.cargar_configuracion
 
         def cfg(*a, **k):
@@ -429,6 +438,15 @@ class RuteoAPITests(TestCase):
                     content = "ok"
 
                 return R()
+
+            def stream(self, mensajes):
+                capturado["texto"] = "\n".join(
+                    getattr(m, "content", "") for m in mensajes)
+
+                class R:
+                    content = "ok"
+
+                yield R()
 
         real_config = self.mod.cargar_configuracion
 
@@ -657,6 +675,11 @@ class RuteoAPITests(TestCase):
                     getattr(m, "content", "") for m in mensajes)
                 return type("R", (), {"content": "ok"})()
 
+            def stream(self, mensajes):
+                capturado["texto"] = "\n".join(
+                    getattr(m, "content", "") for m in mensajes)
+                yield type("R", (), {"content": "ok"})()
+
         real = self.mod.cargar_configuracion
 
         def cfg(*a, **k):
@@ -725,6 +748,11 @@ class RuteoAPITests(TestCase):
                     getattr(m, "content", "") for m in mensajes)
                 return type("R", (), {"content": "ok"})()
 
+            def stream(self, mensajes):
+                capturado["texto"] = "\n".join(
+                    getattr(m, "content", "") for m in mensajes)
+                yield type("R", (), {"content": "ok"})()
+
         real = self.mod.cargar_configuracion
 
         def cfg(*a, **k):
@@ -786,6 +814,15 @@ class RuteoAPITests(TestCase):
                     content = "ok"
 
                 return R()
+
+            def stream(self, mensajes):
+                capturado["texto"] = "\n".join(
+                    getattr(m, "content", "") for m in mensajes)
+
+                class R:
+                    content = "ok"
+
+                yield R()
 
         real = self.mod.cargar_configuracion
 

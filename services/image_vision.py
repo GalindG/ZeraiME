@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import os
 import time
 import requests
 from PIL import Image
@@ -28,9 +29,10 @@ TAMANO_MAXIMO_IMAGEN = 768
 CALIDAD_JPEG = 90
 
 
-def _codificar_imagen_base64(ruta_imagen: str) -> str:
+def _codificar_imagen_base64(ruta_imagen: str,
+                             tamano_maximo: int = TAMANO_MAXIMO_IMAGEN) -> str:
     with Image.open(ruta_imagen) as img:
-        img.thumbnail((TAMANO_MAXIMO_IMAGEN, TAMANO_MAXIMO_IMAGEN))
+        img.thumbnail((tamano_maximo, tamano_maximo))
         buffer = io.BytesIO()
         img.convert("RGB").save(buffer, format="JPEG", quality=CALIDAD_JPEG)
         return base64.b64encode(buffer.getvalue()).decode("utf-8")
@@ -149,13 +151,15 @@ def _liberar_modelos_texto():
     except Exception:
         pass
 
-def analizar_imagen(ruta_imagen: str) -> str:
+def analizar_imagen(ruta_imagen: str,
+                    prompt: str = PROMPT_DESCRIPCION,
+                    tamano_maximo: int = TAMANO_MAXIMO_IMAGEN) -> str:
     _liberar_modelos_texto()
-    imagen_b64 = _codificar_imagen_base64(ruta_imagen)
+    imagen_b64 = _codificar_imagen_base64(ruta_imagen, tamano_maximo)
 
     payload = {
         "model": MODELO_VISION,
-        "prompt": PROMPT_DESCRIPCION,
+        "prompt": prompt,
         "images": [imagen_b64],
         "stream": False,
         "keep_alive": KEEP_ALIVE_VISION,
@@ -186,28 +190,137 @@ def analizar_imagen(ruta_imagen: str) -> str:
     return texto
 
 
-def generar_descripcion_visual(ruta_imagen: str, callback_progreso=None) -> str:
+def _api_vision_activa() -> bool:
+    """True si ALGÚN modo API (chat o código) está activo con key: se prefiere
+    enviar la imagen REAL a la API (visión OpenAI-compatible) antes que el
+    modelo local de visión."""
+    try:
+        from model.config_manager import cargar_configuracion
+        from model.constantes import obtener_config_api, api_key_configurada
+        config = cargar_configuracion()
+        if not (config.get("modo_api_chat", False)
+                or config.get("modo_api_codigo", False)):
+            return False
+        api = obtener_config_api()
+        return bool(api_key_configurada(api.get("api_key", "")))
+    except Exception:
+        return False
+
+
+def _descripcion_via_api(ruta_imagen: str,
+                         prompt: str = PROMPT_DESCRIPCION,
+                         tamano_maximo: int = TAMANO_MAXIMO_IMAGEN,
+                         max_tokens: int = 400) -> str:
+    """Envía la imagen real (base64) a la API configurada con formato de
+    visión OpenAI-compatible. Devuelve "" si la API no acepta imágenes
+    (p. ej. DeepSeek es solo texto) o falla → el llamador usa el modelo local.
+    """
+    try:
+        from model.config_manager import cargar_configuracion
+        from model.constantes import obtener_config_api
+        config = cargar_configuracion()
+        api = obtener_config_api()
+        base = (api.get("base_url") or "").rstrip("/")
+        clave = api.get("api_key") or ""
+        modelo = (api.get("modelo_chat") if config.get("modo_api_chat")
+                  else api.get("modelo_codigo")) or api.get("modelo_chat") or ""
+        if not base or not clave or not modelo:
+            return ""
+        imagen_b64 = _codificar_imagen_base64(ruta_imagen, tamano_maximo)
+        ext = os.path.splitext(ruta_imagen)[1].lower().lstrip(".")
+        mime = {"jpg": "jpeg", "jpeg": "jpeg", "png": "png", "gif": "gif",
+                "webp": "webp", "bmp": "bmp"}.get(ext, "png")
+        payload = {
+            "model": modelo,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {
+                        "url": f"data:image/{mime};base64,{imagen_b64}"}},
+                ],
+            }],
+            "max_tokens": max_tokens,
+            "stream": False,
+        }
+        resp = requests.post(
+            base + "/chat/completions",
+            headers={"Authorization": f"Bearer {clave}",
+                     "Content-Type": "application/json"},
+            json=payload, timeout=90)
+        if resp.status_code >= 400:
+            print(f"[VISION-API] Rechazada ({resp.status_code}): "
+                  f"{resp.text[:200]} → se usará el modelo de visión local")
+            return ""
+        datos = resp.json()
+        texto = str(((datos.get("choices") or [{}])[0]
+                     .get("message", {}).get("content") or "")).strip()
+        if texto:
+            print(f"[VISION-API] Descripción obtenida vía API "
+                  f"({len(texto)} chars)")
+        return texto
+    except Exception as e:
+        print(f"[VISION-API] Falló ({e}); se usará el modelo local")
+        return ""
+
+
+def analizar_con_pregunta(ruta_imagen: str, pregunta: str,
+                          callback_progreso=None,
+                          tamano_maximo: int = TAMANO_MAXIMO_IMAGEN) -> str:
+    """Analiza una imagen respondiendo una PREGUNTA concreta (capturas de
+    verificación). API primero si algún modo API está activo (visión real);
+    modelo local de visión como respaldo. Devuelve "" si no hay visión."""
+    pregunta = (pregunta or "").strip() or PROMPT_DESCRIPCION
+    if _api_vision_activa():
+        if callback_progreso:
+            callback_progreso(None, "Analizando captura con la API...")
+        texto = _descripcion_via_api(ruta_imagen, prompt=pregunta,
+                                     tamano_maximo=tamano_maximo,
+                                     max_tokens=800)
+        if texto:
+            return texto
     try:
         _asegurar_modelo_vision_descargado(callback_progreso)
+        return analizar_imagen(ruta_imagen, prompt=pregunta,
+                               tamano_maximo=tamano_maximo)
     except Exception as e:
-        return (
-            f"**[No se pudo analizar la imagen: el modelo de vision '{MODELO_VISION}' no "
-            f"estaba descargado y la descarga automatica fallo (revisa tu conexion a "
-            f"internet). Tambien puedes correr 'ollama pull {MODELO_VISION}' manualmente. "
-            f"(Detalle: {e})]**"
-        )
+        print(f"[VISION] análisis local no disponible: {e}")
+        return ""
 
-    try:
-        descripcion = analizar_imagen(ruta_imagen)
-    except requests.exceptions.ConnectionError:
-        return (
-            "**[No se pudo analizar la imagen: Ollama no esta corriendo o no "
-            "responde en localhost:11434.]**"
-        )
-    except Exception as e:
-        return f"**[No se pudo analizar la imagen: {e}]**"
-    finally:
-        _forzar_descarga_modelo_vision()
+
+def generar_descripcion_visual(ruta_imagen: str, callback_progreso=None) -> str:
+    descripcion = ""
+
+    # 1) Modo API activo: la imagen REAL viaja a la API (si soporta visión).
+    if _api_vision_activa():
+        if callback_progreso:
+            callback_progreso(None, "Analizando imagen con la API...")
+        descripcion = _descripcion_via_api(ruta_imagen)
+
+    # 2) Fallback local (Ollama joycaption) — también cuando la API es solo
+    #    texto (DeepSeek) o rechaza la imagen.
+    if not descripcion:
+        try:
+            _asegurar_modelo_vision_descargado(callback_progreso)
+        except Exception as e:
+            return (
+                f"**[No se pudo analizar la imagen: el modelo de vision '{MODELO_VISION}' no "
+                f"estaba descargado y la descarga automatica fallo (revisa tu conexion a "
+                f"internet). Tambien puedes correr 'ollama pull {MODELO_VISION}' manualmente. "
+                f"(Detalle: {e})]**"
+            )
+
+        try:
+            descripcion = analizar_imagen(ruta_imagen)
+        except requests.exceptions.ConnectionError:
+            return (
+                "**[No se pudo analizar la imagen: Ollama no esta corriendo o no "
+                "responde en localhost:11434.]**"
+            )
+        except Exception as e:
+            return f"**[No se pudo analizar la imagen: {e}]**"
+        finally:
+            _forzar_descarga_modelo_vision()
 
     return (
         "**[LECTURA VISUAL REAL - el usuario compartio una imagen. Esta es la "

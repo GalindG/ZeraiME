@@ -302,6 +302,15 @@ class AIAgentPureTests(TestCase):
 
                 return R()
 
+            def stream(self, mensajes):
+                capturado["texto"] = "\n".join(
+                    getattr(m, "content", "") for m in mensajes)
+
+                class R:
+                    content = "ok"
+
+                yield R()
+
         with patch.object(self.mod, "_rol_api_para_modelo", return_value=rol_api), \
              patch.object(self.mod, "_hay_internet", return_value=internet), \
              patch.object(self.mod, "obtener_contexto_factual",

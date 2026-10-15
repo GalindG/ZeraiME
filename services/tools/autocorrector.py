@@ -136,9 +136,16 @@ def coaccionar(valor: str, tipo: str):
         except (TypeError, ValueError):
             return valor
     if tipo == "range":
-        m = re.match(r"^\s*(\d+)\s*[-:a]+\s*(\d+)\s*$", v)
+        limpio = v.strip("()[]{} ")
+        m = re.match(r"^(\d+)\s*(?:-|,|:|a|al|to|\s)\s*(\d+)$", limpio,
+                     re.IGNORECASE)
         if m:
             return (int(m.group(1)), int(m.group(2)))
+        if re.match(r"^\d+$", limpio):
+            return (int(limpio), int(limpio))
+        m2 = re.search(r"(\d+)\D+(\d+)", limpio)
+        if m2:
+            return (int(m2.group(1)), int(m2.group(2)))
         return valor
     return valor
 

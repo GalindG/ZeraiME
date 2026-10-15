@@ -161,6 +161,8 @@ class CajonDeslizante:
 
         self.expandido = False
         self.visible_globalmente = True
+        self.maximizado = False
+        self._geo_antes = None
         self._pos_actual = 0.0
         self._pos_objetivo = 0.0
         self._animando = False
@@ -191,6 +193,19 @@ class CajonDeslizante:
             cabecera, text=self.titulo,
             font=ctk.CTkFont(size=self._e(14), weight="bold"), text_color=COLOR_TEXTO,
         ).pack(side="left", padx=(self._e(4), 0))
+
+        self.btn_maximizar = ctk.CTkButton(
+            cabecera, text="⧉", width=self._e(26), height=self._e(26),
+            corner_radius=self._e(13), fg_color="transparent",
+            hover_color=COLOR_BORDE,
+            border_width=0, font=ctk.CTkFont(size=self._e(13), weight="bold"),
+            text_color=COLOR_TEXTO_TENUE, cursor="hand2",
+            command=self.alternar_maximizado,
+        )
+        self.btn_maximizar.pack(side="right", padx=(0, self._e(6)))
+        aplicar_tooltip(self.btn_maximizar,
+                        "Desacoplar como ventana grande (maximizar). "
+                        "Con 🗗 vuelve a la pestaña.")
 
         self.btn_cerrar_cajon = ctk.CTkButton(
             cabecera, text="✕", width=self._e(26), height=self._e(26),
@@ -287,7 +302,7 @@ class CajonDeslizante:
         self._dibujar_pestana(resaltado=self.expandido)
 
     def actualizar_hover_por_posicion(self, x: int, y: int):
-        if not self.visible_globalmente:
+        if not self.visible_globalmente or self.maximizado:
             return
         dentro = self._punto_dentro(self.tab_canvas, x, y) or self._punto_dentro(self.frame_panel, x, y)
         if dentro and not self.expandido:
@@ -327,6 +342,20 @@ class CajonDeslizante:
         self.tab_canvas.tk.call('raise', self.tab_canvas._w)
 
     def _colocar_panel(self, fraccion: float):
+        # place() ACUMULA opciones: sin limpiar, un 'y' residual de la
+        # colocación anterior sumaba con rely y mandaba el panel fuera de la
+        # pantalla al maximizar (la ventana "desaparecía").
+        self.frame_panel.place_forget()
+        if self.maximizado:
+            # Modo ventana: panel grande centrado, sin animación de borde.
+            # relwidth/relheight: proporcional a la pantalla → inmune a
+            # escalados DPI de CustomTkinter.
+            relw, relh = getattr(self, "_rel_max", (0.97, 0.94))
+            self.frame_panel.place(relx=0.5, rely=0.5, x=0, y=0,
+                                   relwidth=relw, relheight=relh,
+                                   anchor="center")
+            self.frame_panel.lift()
+            return
         ancho_pantalla = self.root._ancho_pantalla
         alto_pantalla = self.root._alto_pantalla
 
@@ -372,13 +401,71 @@ class CajonDeslizante:
         if visible:
             self._colocar_pestana()
         else:
+            if self.maximizado:
+                self._restaurar_de_ventana()
             self.tab_canvas.place_forget()
             self.expandido = False
             self._pos_actual = 0.0
             self._pos_objetivo = 0.0
             self.frame_panel.place_forget()
 
+    # ------------------------------------------------- modo ventana (maximizar)
+
+    def alternar_maximizado(self):
+        """Desacopla el panel como ventana grande centrada (⧉) o lo devuelve
+        a su pestaña de borde (🗗). Sin reparentar widgets: se redimensiona y
+        recoloca el mismo panel, así nada de estado se pierde."""
+        if self.maximizado:
+            self._restaurar_de_ventana()
+        else:
+            self._abrir_como_ventana()
+
+    def _abrir_como_ventana(self):
+        self._geo_antes = {"ancho": self.ancho, "alto": self.alto}
+        self.maximizado = True
+        self.expandido = True
+        self._pos_actual = 1.0
+        self._pos_objetivo = 1.0
+        margen = self._e(28)
+        ancho_p = max(1, self.root._ancho_pantalla)
+        alto_p = max(1, self.root._alto_pantalla)
+        self.ancho = max(self.ancho, ancho_p - margen * 2)
+        self.alto = max(self.alto, alto_p - margen * 2)
+        self._rel_max = (min(1.0, (ancho_p - margen * 2) / ancho_p),
+                         min(1.0, (alto_p - margen * 2) / alto_p))
+        try:
+            self.frame_panel.configure(width=self.ancho, height=self.alto)
+        except Exception:
+            pass
+        self.tab_canvas.place_forget()   # "separado" de la pestaña
+        try:
+            self.btn_maximizar.configure(text="🗗")
+        except Exception:
+            pass
+        self._colocar_panel(1.0)
+
+    def _restaurar_de_ventana(self):
+        self.maximizado = False
+        geo = self._geo_antes or {}
+        self.ancho = int(geo.get("ancho", self.ancho))
+        self.alto = int(geo.get("alto", self.alto))
+        try:
+            self.frame_panel.configure(width=self.ancho, height=self.alto)
+            self.btn_maximizar.configure(text="⧉")
+        except Exception:
+            pass
+        self.expandido = False
+        self._pos_actual = 0.0
+        self._pos_objetivo = 0.0
+        self._dibujar_pestana(resaltado=False)
+        self._colocar_pestana()
+        self.frame_panel.place_forget()
+
     def colapsar(self):
+        if self.maximizado:
+            # ✕ en modo ventana = devolver a la pestaña (cerrada).
+            self._restaurar_de_ventana()
+            return
         if not self.expandido:
             return
         self.expandido = False

@@ -135,6 +135,55 @@ def eliminar_nota(clave: str) -> bool:
     return _escribir_json(ARCHIVO_NOTAS, notas)
 
 
+# ------------------------------------------------- rendimiento (presupuesto)
+
+ARCHIVO_RENDIMIENTO = "rendimiento.json"
+
+
+def cargar_rendimiento() -> dict:
+    """{"equipo_lento": bool, "generaciones_lentas": int, "ultima_s": float}.
+
+    Estado del equipo medido por el bucle: permite ajustar presupuestos de
+    asistencia (candidatos, ticks del arnés) sin volver a medir.
+    """
+    datos = _leer_json(ARCHIVO_RENDIMIENTO)
+    return datos if isinstance(datos, dict) else {}
+
+
+def registrar_rendimiento(segundos: float, umbral_lento: float) -> dict:
+    """Registra la duración de UNA generación.
+
+    ``equipo_lento`` se marca solo tras 2 generaciones lentas seguidas (una
+    generación rápida reinicia el contador: la lentitud puntual por prompt
+    grande no condena al equipo). El marcado persiste hasta reset.
+    """
+    try:
+        datos = cargar_rendimiento()
+        lentas = int(datos.get("generaciones_lentas", 0))
+        if float(segundos) > float(umbral_lento):
+            lentas += 1
+        else:
+            lentas = 0
+        nuevo = {
+            "equipo_lento": bool(datos.get("equipo_lento")) or lentas >= 2,
+            "generaciones_lentas": lentas,
+            "ultima_s": round(float(segundos), 2),
+            "ts": time.time(),
+        }
+        _escribir_json(ARCHIVO_RENDIMIENTO, nuevo)
+        return nuevo
+    except Exception:
+        return {}
+
+
+def resetear_rendimiento() -> bool:
+    """Borra el marcado de equipo lento (reset manual tras mejorar hardware,
+    cerrar programas pesados, etc.)."""
+    return _escribir_json(ARCHIVO_RENDIMIENTO, {"equipo_lento": False,
+                                                 "generaciones_lentas": 0,
+                                                 "ts": time.time()})
+
+
 # ------------------------------------------------------------------ sesión
 
 def guardar_sesion(resumen: dict) -> bool:

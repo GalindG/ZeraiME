@@ -29,15 +29,22 @@ def necesita_recordatorio(num_turnos: int, chars_scratchpad: int,
 
 
 def construir_recordatorio(objetivo: str, plan_texto: str = "",
-                            archivos_tocados=None, ultimo_resultado: str = "") -> str:
+                           archivos_tocados=None, ultimo_resultado: str = "",
+                           archivos_rotos=None) -> str:
     partes = [f"RECORDATORIO DE ESTADO - Objetivo: {objetivo or '(sin especificar)'}."]
     if plan_texto:
         partes.append(f"Plan:\n{plan_texto}")
+    if archivos_rotos:
+        partes.append("OJO: estos archivos quedaron INCOMPLETOS o CON ERRORES: "
+                      + ", ".join(list(archivos_rotos)[:6])
+                      + ". A esos SÍ debes reescribirlos COMPLETOS con la tool "
+                        "crear (sobrescribe el archivo).")
     if archivos_tocados:
         partes.append("Archivos tocados: " + ", ".join(archivos_tocados[:10]))
-        partes.append("El código de esos archivos YA está guardado: NO lo "
-                      "vuelvas a escribir completo. Para cambiarlos usa la "
-                      "tool editar con el fragmento exacto.")
+        if not archivos_rotos:
+            partes.append("El código de esos archivos YA está guardado: NO lo "
+                          "vuelvas a escribir completo. Para cambiarlos usa la "
+                          "tool editar con el fragmento exacto.")
     if ultimo_resultado:
         partes.append("Último resultado: " + ultimo_resultado[:300])
     partes.append("Continúa con el siguiente paso pendiente.")
@@ -71,6 +78,44 @@ def verificar_estatico(lenguaje: str, codigo: str):
             return False, f"SyntaxError: {e.msg} (línea {e.lineno})"
         except Exception as e:
             return False, f"Error de sintaxis: {e}"
+    if lenguaje == "json":
+        import json as _json
+        try:
+            _json.loads(codigo)
+            return True, "JSON válido."
+        except Exception as e:
+            return False, f"JSON inválido: {e}"
+    if lenguaje == "xml":
+        import xml.etree.ElementTree as _et
+        try:
+            _et.fromstring(codigo.strip())
+            return True, "XML bien formado."
+        except Exception as e:
+            return False, f"XML mal formado: {e}"
+    if lenguaje == "toml":
+        try:
+            import tomllib  # Python 3.11+
+            tomllib.loads(codigo)
+            return True, "TOML válido."
+        except ImportError:
+            return True, "TOML no verificado (sin tomllib)."
+        except Exception as e:
+            return False, f"TOML inválido: {e}"
+    if lenguaje in ("yaml", "yml"):
+        try:
+            import yaml as _yaml
+            _yaml.safe_load(codigo)
+            return True, "YAML válido."
+        except ImportError:
+            return True, "YAML no verificado (sin pyyaml)."
+        except Exception as e:
+            return False, f"YAML inválido: {e}"
+    if lenguaje == "sql":
+        # Sin Piston no se ejecuta; validación mínima de estructura.
+        if re.search(r"\b(select|insert|update|delete|create|alter|drop|"
+                     r"with)\b", codigo, re.IGNORECASE):
+            return True, "SQL con estructura reconocible (sin ejecutar)."
+        return False, "El SQL no contiene ninguna sentencia reconocible."
     # Java/C/C++/C#/JS y similares: balance de llaves.
     if not _llaves_balanceadas(codigo):
         detalle = "Llaves desbalanceadas."
@@ -86,13 +131,29 @@ def verificar_estatico(lenguaje: str, codigo: str):
 
 
 def verificar(lenguaje: str, codigo: str):
-    """Piston si está listo (sandbox real); si no, verificación estática."""
+    """Node (JS) / Piston (sandbox real) / verificación estática."""
+    if (lenguaje or "").lower() in ("javascript", "js"):
+        # Verificación REAL con Node: sintaxis + ejecución simulada con DOM
+        # (arnés). Es lo que caza el clásico rectángulo negro (getContext
+        # sobre un <div>, funciones undefined, crashes del primer tick).
+        try:
+            from services.tools import verificador_js
+            resultado = verificador_js.verificar_js(
+                codigo, verificador_js.buscar_html_referencia())
+            if resultado is not None:
+                return resultado
+        except Exception:
+            pass
     try:
         from services.piston_launcher import piston_ya_listo
         if piston_ya_listo():
             from model.code_verifier import verificar_codigo
             salida = verificar_codigo(f"```{lenguaje}\n{codigo}\n```") or ""
             bajo = salida.lower()
+            if "aviso del verificador" in bajo:
+                # Lenguaje sin runtime en Piston (o fallo de Piston): NO es
+                # un error del código → verificación estática.
+                return verificar_estatico(lenguaje, codigo)
             ok = ("código de salida: 0" in bajo and "error" not in bajo
                   and "traceback" not in bajo and "stderr" not in bajo)
             return ok, salida[:1500]

@@ -24,4 +24,4 @@ trafilatura
 httpx
 rank_bm25
 fastembed
-playwright
+playwrightwindnd

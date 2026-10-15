@@ -445,8 +445,14 @@ class PanelAgente(ctk.CTkFrame):
         elif tipo == "verificacion":
             marca = "✅" if ev.get("ok") else "❌"
             color = VERDE if ev.get("ok") else ROJO
-            detalle = " ".join((ev.get("detalle") or "").split())[:120]
-            self._fila_actividad(f"🩺 {marca} {detalle}", color)
+            detalle = " ".join((ev.get("detalle") or "").split())[:160]
+            icono = "🩺"
+            bajo = detalle.lower()
+            if "node" in bajo or "ejecución simulada" in bajo:
+                icono = "🧪"   # verificación REAL (ejecución con Node)
+            elif "python corrigió" in bajo or "python unió" in bajo:
+                icono = "🛡️"  # asistencia automática de Python
+            self._fila_actividad(f"{icono} {marca} {detalle}", color)
         elif tipo == "iteracion":
             n = ev.get("numero")
             if n:
@@ -457,7 +463,13 @@ class PanelAgente(ctk.CTkFrame):
         elif tipo == "contexto":
             self._fila_actividad("🧭 contexto reinyectado", MORADO)
         elif tipo == "aviso":
-            self._fila_actividad(f"🔁 {ev.get('texto', '')}", AMBAR)
+            texto_aviso = str(ev.get("texto", ""))
+            if texto_aviso.startswith("Python"):
+                # Asistencia automática de Python (autocorrecciones, ensamblado
+                # de archivos, canvas): sección visual propia, en morado.
+                self._fila_actividad(f"🛡️ {texto_aviso}", MORADO)
+            else:
+                self._fila_actividad(f"🔁 {texto_aviso}", AMBAR)
         elif tipo == "fase":
             txt = (ev.get("texto") or "").strip()
             if txt:

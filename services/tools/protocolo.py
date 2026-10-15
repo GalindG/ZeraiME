@@ -23,11 +23,22 @@ Tolerante a ':' o '=', comillas y mayúsculas. Nunca lanza excepciones.
 import re
 
 _PATRON_BLOQUE = re.compile(
-    r"\[\s*TOOL\s*\]\s*(?P<cuerpo>.*?)\s*\[\s*/\s*TOOL\s*\]",
+    # el '>' del cierre es opcional: el modelo pequeño a veces escribe "[/TOOL"
+    # a secas; si no se acepta, el cuerpo se traga el bloque siguiente.
+    r"\[\s*TOOL\s*\]\s*(?P<cuerpo>.*?)\s*\[\s*/\s*TOOL\s*\]?",
     re.IGNORECASE | re.DOTALL,
 )
 _PATRON_UNA_LINEA = re.compile(
     r"\[\s*TOOL\s*[:=]\s*(?P<cuerpo>[^\]]+?)\]",
+    re.IGNORECASE | re.DOTALL,
+)
+# Formato HÍBRIDO (muy común en el modelo pequeño): apertura de una línea
+# "[TOOL: crear | archivo: x | contenido:" seguida del código en crudo y
+# cierre "[/TOOL]". La cabecera NO lleva "]" propio (si lo lleva, es una
+# llamada de una línea normal y este patrón la ignora).
+_PATRON_HIBRIDO = re.compile(
+    r"\[\s*TOOL\s*[:=]\s*(?P<cabecera>[^\n\]]+)\n(?P<contenido>.*?)"
+    r"\[\s*/\s*TOOL\s*\]?",
     re.IGNORECASE | re.DOTALL,
 )
 # Bloque/corte sin cerrar al final del texto (streaming): también se limpia.
@@ -41,6 +52,14 @@ _PATRON_LINEA_ABIERTA = re.compile(
 )
 
 _CLAVES_NOMBRE = ("nombre", "name", "tool", "herramienta")
+
+# Únicas claves que pueden CORTAR una captura de contenido en curso: los
+# pares de edición (anterior→nuevo). Todo lo demás dentro del contenido
+# (content:, texto:, value:, nombre:...) es código, no un parámetro nuevo.
+_FAMILIA_EDICION = frozenset((
+    "nuevo", "new", "reemplazo", "reemplazo_texto",
+    "anterior", "old", "original",
+))
 
 # Claves cuyo valor puede ser contenido largo (se captura en crudo, sin
 # pelar comillas ni recortar puntos).
@@ -139,6 +158,8 @@ def _parsear_bloque(cuerpo: str):
                     valor = valor[:-1]
             else:
                 valor = _limpiar_valor_corto("\n".join(buffer))
+            # restos de cierre malformado pegados al valor ("...</html>\n[/TOOL")
+            valor = re.sub(r"\n?\[\s*/\s*TOOL\s*\]?\s*$", "", valor)
             if clave_actual:
                 params[clave_actual] = valor
         clave_actual = None
@@ -147,6 +168,17 @@ def _parsear_bloque(cuerpo: str):
 
     for linea in (cuerpo or "").splitlines():
         m = _PATRON_CLAVE.match(linea)
+        # Contenido en CRUDO: líneas de código como `content: "?";` (CSS) o
+        # `texto: ...` / `nombre: ...` (JS) parecen parámetros pero NO lo son.
+        # Solo una clave DISTINTA de la familia de edición (p. ej. `nuevo:`
+        # tras `anterior:`) cambia de parámetro de verdad; cualquier otra
+        # clave (igual, alias de contenido o de nombre) sigue siendo código.
+        if es_contenido and m:
+            clave_norm = _normalizar_clave(m.group(1))
+            if not (clave_norm != clave_actual
+                    and clave_norm in _FAMILIA_EDICION):
+                buffer.append(linea)
+                continue
         inicia_param = False
         if m:
             clave_norm = _normalizar_clave(m.group(1))
@@ -154,6 +186,22 @@ def _parsear_bloque(cuerpo: str):
                 _flush()
                 nombre = m.group(2).strip().strip("\"'`")
                 continue
+            if not nombre:
+                # Manía del modelo: usa el NOMBRE DE LA TOOL como clave
+                # («crear: index.html» en vez de «nombre: crear»). Si la clave
+                # resuelve a una tool conocida, ese es el nombre y el valor es
+                # su primer parámetro (archivo).
+                try:
+                    from services.tools import autocorrector as _ac
+                    canon, ratio, motivo = _ac.resolver_tool(clave_norm)
+                except Exception:
+                    canon, ratio, motivo = "", 0.0, ""
+                if canon and (motivo in ("exacto", "alias") or ratio >= 0.9):
+                    nombre = canon
+                    valor_tool = m.group(2).strip().strip("\"'`")
+                    if valor_tool:
+                        params["nombre"] = valor_tool
+                    continue
             if clave_norm in _claves_permitidas(nombre):
                 inicia_param = True
 
@@ -199,6 +247,31 @@ def _parsear_una_linea(cuerpo: str):
             nombre = valor
         else:
             params[clave] = valor
+    # Formatos híbridos dejan restos del cierre pegados al último valor.
+    for k, v in list(params.items()):
+        if isinstance(v, str):
+            params[k] = re.sub(r"\n?\[\s*/\s*TOOL\s*\]?\s*$", "", v)
+    if isinstance(nombre, str):
+        nombre = re.sub(r"\n?\[\s*/\s*TOOL\s*\]?\s*$", "", nombre)
+    return nombre, params
+
+
+def _parsear_hibrido(m):
+    """Parsea '[TOOL: crear | archivo: x | contenido:\\n<código>\\n[/TOOL]'."""
+    cabecera = m.group("cabecera") or ""
+    contenido = (m.group("contenido") or "").strip("\n")
+    partes = [p.strip() for p in cabecera.split("|") if p.strip()]
+    clave_contenido = None
+    if partes:
+        mm = re.match(r"^([^:=]+)[:=]\s*$", partes[-1])
+        if mm:
+            clave_norm = _normalizar_clave(mm.group(1))
+            if clave_norm in _CLAVES_CONTENIDO:
+                clave_contenido = clave_norm
+                partes = partes[:-1]
+    nombre, params = _parsear_una_linea(" | ".join(partes))
+    if contenido:
+        params[clave_contenido or "contenido"] = contenido
     return nombre, params
 
 
@@ -218,23 +291,70 @@ def _normalizar_nombre_fusionado(nombre: str, params: dict):
 
 
 def extraer_llamadas(texto: str) -> list:
-    """Devuelve [{"nombre", "params", "crudo"}] de todas las llamadas."""
+    """Devuelve [{"nombre", "params", "crudo"}] de todas las llamadas.
+
+    Tres formatos, con prioridad por span (nunca se solapan):
+      1. bloque   [TOOL]\\nnombre: ...\\n[/TOOL]
+      2. híbrido  [TOOL: crear | archivo: x | contenido:\\n<código>\\n[/TOOL]
+      3. línea    [TOOL: crear | archivo: x | contenido: hola]
+    """
     if not texto:
         return []
+    candidatos = []
+    for m in _PATRON_BLOQUE.finditer(texto):
+        nombre, params = _parsear_bloque(m.group("cuerpo"))
+        if nombre:
+            nombre, params = _normalizar_nombre_fusionado(nombre, params)
+            candidatos.append((m.start(), m.end(), 0, nombre, params,
+                               m.group(0)))
+    for m in _PATRON_HIBRIDO.finditer(texto):
+        nombre, params = _parsear_hibrido(m)
+        if nombre:
+            nombre, params = _normalizar_nombre_fusionado(nombre, params)
+            candidatos.append((m.start(), m.end(), 1, nombre, params,
+                               m.group(0)))
+    for m in _PATRON_UNA_LINEA.finditer(texto):
+        nombre, params = _parsear_una_linea(m.group("cuerpo"))
+        if nombre:
+            nombre, params = _normalizar_nombre_fusionado(nombre, params)
+            candidatos.append((m.start(), m.end(), 2, nombre, params,
+                               m.group(0)))
+    # Prioridad: posición de inicio; a igual inicio gana el formato más
+    # específico (menor prioridad numérica). Se descartan solapamientos.
+    candidatos.sort(key=lambda c: (c[0], c[2]))
     llamadas = []
-    vistos = set()
-    for patron, parser in ((_PATRON_BLOQUE, _parsear_bloque),
-                           (_PATRON_UNA_LINEA, _parsear_una_linea)):
-        for m in patron.finditer(texto):
-            crudo = m.group(0)
-            if crudo in vistos:
-                continue
-            nombre, params = parser(m.group("cuerpo"))
-            if nombre:
-                nombre, params = _normalizar_nombre_fusionado(nombre, params)
-                vistos.add(crudo)
-                llamadas.append({"nombre": nombre, "params": params, "crudo": crudo})
+    ocupados = []
+    for ini, fin, _prio, nombre, params, crudo in candidatos:
+        if any(ini < o_fin and o_ini < fin for o_ini, o_fin in ocupados):
+            continue
+        ocupados.append((ini, fin))
+        llamadas.append({"nombre": nombre, "params": params, "crudo": crudo})
     return llamadas
+
+
+_PATRON_LINEA_NUMERADA = re.compile(r"^\s{0,6}\d{1,5}\|\s?")
+
+
+def quitar_numeros_de_linea(texto: str) -> str:
+    """Quita los prefijos 'NNN| ' cuando el modelo COPIA código numerado.
+
+    La inyección de archivos del proyecto y el feedback quirúrgico muestran
+    el código con números de línea (necesarios para editar por líneas); el
+    modelo pequeño los copia tal cual al contenido. Si la mayoría de las
+    líneas no vacías llevan el prefijo, se pelan todas.
+    """
+    if not texto or "|" not in texto:
+        return texto
+    lineas = texto.splitlines()
+    no_vacias = [l for l in lineas if l.strip()]
+    if not no_vacias:
+        return texto
+    coinciden = sum(1 for l in no_vacias if _PATRON_LINEA_NUMERADA.match(l))
+    if coinciden / len(no_vacias) >= 0.6:
+        peladas = "\n".join(_PATRON_LINEA_NUMERADA.sub("", l, count=1)
+                            for l in lineas)
+        return peladas
+    return texto
 
 
 def limpiar_bloques(texto: str) -> str:
@@ -247,8 +367,9 @@ def limpiar_bloques(texto: str) -> str:
     if not texto:
         return texto
     texto = _PATRON_BLOQUE.sub("", texto)
+    texto = _PATRON_HIBRIDO.sub("", texto)
     texto = _PATRON_UNA_LINEA.sub("", texto)
     texto = _PATRON_BLOQUE_ABIERTO.sub("", texto)
     texto = _PATRON_LINEA_ABIERTA.sub("", texto)
-    texto = re.sub(r"\[\s*/?\s*TOOL\s*\]", "", texto, flags=re.IGNORECASE)
+    texto = re.sub(r"\[\s*/?\s*TOOL\s*\]?", "", texto, flags=re.IGNORECASE)
     return texto

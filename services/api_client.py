@@ -146,8 +146,10 @@ class ClienteAPIOnline:
                 raise self._error_http(respuesta)
 
             acumulado = []
+            finish_reason = None
             for linea in respuesta.iter_lines(decode_unicode=True):
                 if _parar():
+                    print("[API-STREAM] Cortado por debe_detenerse/watchdog.")
                     break
                 if not linea:
                     continue
@@ -164,8 +166,10 @@ class ClienteAPIOnline:
                     break
                 try:
                     trozo = _json.loads(datos)
-                    delta = (((trozo.get("choices") or [{}])[0].get("delta")
-                              or {}).get("content")) or ""
+                    choice = ((trozo.get("choices") or [{}])[0])
+                    if choice.get("finish_reason"):
+                        finish_reason = choice["finish_reason"]
+                    delta = ((choice.get("delta") or {}).get("content")) or ""
                 except Exception:
                     continue
                 if delta:
@@ -174,6 +178,9 @@ class ClienteAPIOnline:
                         on_token(delta)
                     except Exception:
                         pass
+            total = sum(len(x) for x in acumulado)
+            print(f"[API-STREAM] finish_reason={finish_reason} "
+                  f"chars={total}")
             return "".join(acumulado)
         finally:
             try:

@@ -86,6 +86,8 @@ class ChatTab(ctk.CTkFrame):
         super().__init__(master, fg_color="transparent")
         self.config = config
         self.archivo_adjunto = None
+        self.archivos_adjuntos: list = []   # [{"ruta": str, "tipo": "doc"|"img"}]
+        self._dnd_activo = False
         self.generacion_abortada = False
         self._bubble_labels: list = []
         self._resize_after_id = None
@@ -357,82 +359,78 @@ class ChatTab(ctk.CTkFrame):
 
         frame_inferior = ctk.CTkFrame(self, fg_color="transparent")
         frame_inferior.pack(fill="x", padx=14, pady=(4, 14))
-        frame_inferior.grid_columnconfigure(1, weight=1)
+        frame_inferior.grid_columnconfigure(0, weight=1)
 
-        self.frame_chip = ctk.CTkFrame(frame_inferior, fg_color="#2A2138", corner_radius=8)
-        self.lbl_archivo = ctk.CTkLabel(self.frame_chip, text="", font=ctk.CTkFont(size=12))
-        self.lbl_archivo.pack(side="left", padx=(10, 4), pady=6)
-        ctk.CTkButton(
-            self.frame_chip, text="✕", width=24, height=24, corner_radius=6,
-            fg_color="transparent", text_color="#E88", hover_color="#3A2222",
-            command=self._quitar_archivo
-        ).pack(side="left", padx=(0, 8), pady=6)
+        # ── Fila 0: chips de adjuntos + modo código (solo si hay algo) ──
+        self.fila_chips = ctk.CTkFrame(frame_inferior, fg_color="transparent")
+        # se grida en _render_chips_adjuntos() cuando hay chips
 
-        self.lbl_chip_codigo = ctk.CTkLabel(
-            frame_inferior, text="💻 código", font=ctk.CTkFont(size=11, weight="bold"),
-            text_color=COLOR_ROSA_SUAVE, fg_color=COLOR_PILL_FONDO, corner_radius=8,
-        )
-
-        fila_controles = ctk.CTkFrame(frame_inferior, fg_color="transparent")
-        fila_controles.grid(row=1, column=0, columnspan=5, sticky="ew")
-        fila_controles.grid_columnconfigure(1, weight=1)
+        # ── Fila 1: barra de entrada compacta  📎 | entrada | 🎙 | ⋯ | ➤ ──
+        barra_entrada = ctk.CTkFrame(frame_inferior, fg_color=COLOR_PILL_FONDO,
+                                     corner_radius=14, border_width=1,
+                                     border_color=COLOR_PILL_BORDE)
+        barra_entrada.grid(row=1, column=0, sticky="ew")
+        barra_entrada.grid_columnconfigure(1, weight=1)
+        self.barra_entrada = barra_entrada
 
         self.btn_adjuntar = ctk.CTkButton(
-            fila_controles, text="📎", width=40, height=38, corner_radius=10,
-            fg_color=COLOR_BTN_ADJUNTAR, hover_color=COLOR_BTN_ADJUNTAR_HOVER,
+            barra_entrada, text="📎", width=38, height=34, corner_radius=10,
+            fg_color="transparent", hover_color=COLOR_ICONO_HOVER,
+            text_color=COLOR_ICONO_TEXTO, font=ctk.CTkFont(size=16),
             cursor="hand2",
             command=self._adjuntar_archivo
         )
-        self.btn_adjuntar.grid(row=0, column=0, padx=(0, 8))
-        aplicar_tooltip(self.btn_adjuntar, "Adjuntar documento (PDF, DOCX, TXT)")
+        self.btn_adjuntar.grid(row=0, column=0, padx=(8, 2), pady=4)
+        aplicar_tooltip(self.btn_adjuntar,
+                        "Adjuntar documentos o imágenes (varios a la vez). "
+                        "También puedes ARRASTRARLOS sobre el chat.")
 
         self.entry_mensaje = ctk.CTkEntry(
-            fila_controles, corner_radius=10, height=38,
-            placeholder_text="Escríbeme… o di \"Zerai\" + tu mensaje 🎙"
+            barra_entrada, corner_radius=10, height=36, border_width=0,
+            fg_color=COLOR_BG_CHAT, text_color=COLOR_TEXTO,
+            placeholder_text="Escríbeme… · arrastra imágenes o archivos aquí 📎"
         )
-        self.entry_mensaje.grid(row=0, column=1, sticky="ew", padx=(0, 8))
+        self.entry_mensaje.grid(row=0, column=1, sticky="ew", padx=(4, 4), pady=4)
         self.entry_mensaje.bind("<Return>", lambda _evento: self._enviar_mensaje())
 
         self.btn_mic_manual = ctk.CTkButton(
-            fila_controles, text="🎙", width=40, height=38, corner_radius=10,
-            fg_color=COLOR_ICONO_FONDO, hover_color=COLOR_ICONO_HOVER,
-            border_width=1, border_color=COLOR_PILL_BORDE,
-            font=ctk.CTkFont(size=16), text_color=COLOR_ICONO_TEXTO,
+            barra_entrada, text="🎙", width=38, height=34, corner_radius=10,
+            fg_color="transparent", hover_color=COLOR_ICONO_HOVER,
+            text_color=COLOR_ICONO_TEXTO, font=ctk.CTkFont(size=15),
             cursor="hand2",
             command=self._hablar_ahora_manual
         )
-        self.btn_mic_manual.grid(row=0, column=2, padx=(0, 8))
+        self.btn_mic_manual.grid(row=0, column=2, padx=(2, 2), pady=4)
         aplicar_tooltip(self.btn_mic_manual, "Hablar ahora (grabar y soltar para transcribir)")
 
+        self.btn_extra = ctk.CTkButton(
+            barra_entrada, text="⋯", width=38, height=34, corner_radius=10,
+            fg_color="transparent", hover_color=COLOR_ICONO_HOVER,
+            text_color=COLOR_ICONO_TEXTO, font=ctk.CTkFont(size=16, weight="bold"),
+            cursor="hand2",
+            command=self._abrir_menu_extra
+        )
+        self.btn_extra.grid(row=0, column=3, padx=(2, 2), pady=4)
+        aplicar_tooltip(self.btn_extra,
+                        "Más: modo código, buscar en internet, enviar imagen, "
+                        "buscador de archivos, depurador")
+
         self.btn_enviar = ctk.CTkButton(
-            fila_controles, text="➤ Enviar", width=96, height=38, corner_radius=10,
+            barra_entrada, text="➤", width=46, height=34, corner_radius=10,
+            fg_color=COLOR_BTN_DESPERTAR, hover_color=COLOR_BTN_DESPERTAR_HOVER,
+            font=ctk.CTkFont(size=15, weight="bold"), text_color="white",
             cursor="hand2",
             command=self._enviar_mensaje
         )
-        self.btn_enviar.grid(row=0, column=3, padx=(0, 8))
+        self.btn_enviar.grid(row=0, column=4, padx=(2, 8), pady=4)
+        aplicar_tooltip(self.btn_enviar, "Enviar mensaje")
 
-        self.btn_tools = ctk.CTkButton(
-            fila_controles, text="＋", width=40, height=38, corner_radius=10,
-            fg_color=COLOR_ICONO_FONDO, hover_color=COLOR_ICONO_HOVER,
-            border_width=1, border_color=COLOR_PILL_BORDE,
-            font=ctk.CTkFont(size=18, weight="bold"), text_color=COLOR_ICONO_TEXTO,
-            cursor="hand2",
-            command=self._abrir_menu_herramientas
-        )
-        self.btn_tools.grid(row=0, column=4)
-        aplicar_tooltip(self.btn_tools, "Herramientas: código, imagen, buscador, investigación")
-
-        self.btn_buscar = ctk.CTkButton(
-            fila_controles, text="🔎 Buscar", width=104, height=38, corner_radius=10,
-            fg_color=COLOR_BTN_ADJUNTAR, hover_color=COLOR_BTN_ADJUNTAR_HOVER,
-            font=ctk.CTkFont(size=12, weight="bold"), text_color="white",
-            cursor="hand2",
-            command=self._enviar_investigacion
-        )
-        self.btn_buscar.grid(row=0, column=5, padx=(8, 0))
-        aplicar_tooltip(
-            self.btn_buscar,
-            "Buscar en internet (investigación del texto escrito)")
+        # Zona de resaltado para drag & drop sobre toda el área de entrada.
+        self._dnd_activo = False
+        try:
+            self.after(400, self._registrar_drag_and_drop)
+        except Exception:
+            pass
 
         self._sincronizar_chip_codigo()
 
@@ -486,32 +484,8 @@ class ChatTab(ctk.CTkFrame):
         except Exception:
             pass
 
-    def _abrir_menu_herramientas(self):
-        menu = self._crear_menu_oscuro()
-        menu.add_checkbutton(
-            label="💻  Modo código", variable=self._var_modo_codigo,
-            command=self._sincronizar_chip_codigo,
-        )
-        menu.add_separator()
-        menu.add_command(label="🛠  Depurador de código…", command=self._abrir_menu_codigo)
-        menu.add_command(label="🖼  Enviar imagen…", command=self._abrir_menu_imagen)
-        menu.add_command(label="🔍  Buscador de archivos…", command=self._abrir_menu_buscador_archivos)
-        menu.add_command(label="🧠  Investigación profunda", command=self._enviar_investigacion)
-        try:
-            x = self.btn_tools.winfo_rootx()
-            y = self.btn_tools.winfo_rooty() - 190
-            menu.tk_popup(x, y)
-        except Exception:
-            pass
-
     def _sincronizar_chip_codigo(self):
-        try:
-            if self._var_modo_codigo.get():
-                self.lbl_chip_codigo.grid(row=0, column=6, sticky="w", padx=(8, 0), pady=(0, 6))
-            else:
-                self.lbl_chip_codigo.grid_forget()
-        except Exception:
-            pass
+        self._render_chips_adjuntos()
 
     def _hablar_ahora_manual(self):
         if self._on_hablar_ahora is not None:
@@ -2696,8 +2670,7 @@ class ChatTab(ctk.CTkFrame):
         self.btn_enviar.configure(state="disabled")
         self.btn_adjuntar.configure(state="disabled")
         self.btn_mic_manual.configure(state="disabled")
-        self.btn_tools.configure(state="disabled")
-        self.btn_buscar.configure(state="disabled")
+        self.btn_extra.configure(state="disabled")
         self.btn_overflow.configure(state="disabled")
         self.btn_liberar_ram.configure(state="disabled")
 
@@ -2717,8 +2690,7 @@ class ChatTab(ctk.CTkFrame):
         self.btn_enviar.configure(state="normal")
         self.btn_adjuntar.configure(state="normal")
         self.btn_mic_manual.configure(state="normal")
-        self.btn_tools.configure(state="normal")
-        self.btn_buscar.configure(state="normal")
+        self.btn_extra.configure(state="normal")
         self.btn_overflow.configure(state="normal")
         self.btn_apagar.configure(state="normal")
         self.btn_despertar.configure(state="disabled")
@@ -2732,22 +2704,170 @@ class ChatTab(ctk.CTkFrame):
             pendiente = self._cola_voz_pendiente.pop(0)
             self.after(400, lambda: self.recibir_texto_de_voz(pendiente))
 
-    def _adjuntar_archivo(self):
-        ruta = filedialog.askopenfilename(
-            title="Selecciona un archivo para el RAG",
-            filetypes=[("Documentos soportados", "*.pdf *.docx *.txt")]
-        )
+    # Extensiones reconocidas para adjuntos (documentos + imágenes + código).
+    _EXT_IMAGENES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
+    _EXT_DOCS = (".pdf", ".docx", ".txt", ".md", ".csv", ".json", ".py", ".js",
+                 ".ts", ".html", ".htm", ".css", ".sql", ".xml", ".yaml",
+                 ".yml", ".log", ".xlsx", ".java", ".c", ".cpp", ".cs", ".ini",
+                 ".toml", ".sh", ".bat", ".ps1")
+    _MAX_ADJUNTOS = 8
 
-        if ruta:
-            self.archivo_adjunto = ruta
-            nombre = os.path.basename(ruta)
-            self.lbl_archivo.configure(text=f"📄 {nombre}")
-            self.frame_chip.grid(row=0, column=0, columnspan=6, sticky="w", pady=(0, 6))
+    def _adjuntar_archivo(self):
+        rutas = filedialog.askopenfilenames(
+            title="Selecciona archivos o imágenes (puedes elegir varios)",
+            filetypes=[
+                ("Todo lo soportado",
+                 "*.pdf *.docx *.txt *.md *.csv *.json *.xlsx *.py *.js *.html "
+                 "*.css *.sql *.xml *.yaml *.png *.jpg *.jpeg *.gif *.webp *.bmp"),
+                ("Documentos", "*.pdf *.docx *.txt *.md *.csv *.json *.xlsx"),
+                ("Imágenes", "*.png *.jpg *.jpeg *.gif *.webp *.bmp"),
+                ("Código", "*.py *.js *.html *.css *.sql *.json *.xml *.yaml"),
+            ]
+        )
+        if rutas:
+            self._agregar_adjuntos(list(rutas))
+
+    def _agregar_adjuntos(self, rutas):
+        agregados = 0
+        for ruta in rutas:
+            ruta = str(ruta)
+            if not ruta or any(a["ruta"] == ruta for a in self.archivos_adjuntos):
+                continue
+            if len(self.archivos_adjuntos) >= self._MAX_ADJUNTOS:
+                self._mostrar_toast(f"Máximo {self._MAX_ADJUNTOS} adjuntos a la vez")
+                break
+            ext = os.path.splitext(ruta)[1].lower()
+            tipo = "img" if ext in self._EXT_IMAGENES else "doc"
+            self.archivos_adjuntos.append({"ruta": ruta, "tipo": tipo})
+            agregados += 1
+        self.archivo_adjunto = (self.archivos_adjuntos[0]["ruta"]
+                                if self.archivos_adjuntos else None)
+        self._render_chips_adjuntos()
+        if agregados:
+            self._mostrar_toast(f"📎 {agregados} archivo(s) adjuntado(s)")
+
+    def _quitar_adjunto(self, ruta):
+        self.archivos_adjuntos = [a for a in self.archivos_adjuntos
+                                  if a["ruta"] != ruta]
+        self.archivo_adjunto = (self.archivos_adjuntos[0]["ruta"]
+                                if self.archivos_adjuntos else None)
+        self._render_chips_adjuntos()
 
     def _quitar_archivo(self):
+        """Limpia TODOS los adjuntos (API existente)."""
+        self.archivos_adjuntos = []
         self.archivo_adjunto = None
-        self.lbl_archivo.configure(text="")
-        self.frame_chip.grid_forget()
+        self._render_chips_adjuntos()
+
+    def _render_chips_adjuntos(self):
+        """Fila de chips: adjuntos (📄/🖼 con ✕) + chip de modo código."""
+        try:
+            for w in self.fila_chips.winfo_children():
+                w.destroy()
+            modo_codigo = bool(self._var_modo_codigo.get())
+            if not self.archivos_adjuntos and not modo_codigo:
+                self.fila_chips.grid_forget()
+                return
+            self.fila_chips.grid(row=0, column=0, sticky="w", pady=(0, 6))
+            for adj in self.archivos_adjuntos:
+                chip = ctk.CTkFrame(self.fila_chips, fg_color="#2A2138",
+                                    corner_radius=9)
+                chip.pack(side="left", padx=(0, 6))
+                icono = "🖼" if adj.get("tipo") == "img" else "📄"
+                nombre = os.path.basename(adj["ruta"])
+                if len(nombre) > 24:
+                    nombre = nombre[:12] + "…" + nombre[-8:]
+                ctk.CTkLabel(chip, text=f"{icono} {nombre}",
+                             font=ctk.CTkFont(size=11),
+                             text_color=COLOR_TEXTO).pack(side="left",
+                                                          padx=(8, 2), pady=4)
+                ctk.CTkButton(
+                    chip, text="✕", width=18, height=18, corner_radius=5,
+                    fg_color="transparent", text_color="#E89A9A",
+                    hover_color="#3A2222", font=ctk.CTkFont(size=10),
+                    cursor="hand2",
+                    command=lambda r=adj["ruta"]: self._quitar_adjunto(r),
+                ).pack(side="left", padx=(0, 6))
+            # Chip conmutable de modo código
+            chip_codigo = ctk.CTkFrame(
+                self.fila_chips, corner_radius=9, cursor="hand2",
+                fg_color=(COLOR_ROSA_SUAVE if modo_codigo else "#2A2138"))
+            chip_codigo.pack(side="left", padx=(0, 6))
+            lbl_codigo = ctk.CTkLabel(
+                chip_codigo, text="💻 código",
+                font=ctk.CTkFont(size=11, weight="bold"),
+                text_color=("#1C1626" if modo_codigo else COLOR_ROSA_SUAVE))
+            lbl_codigo.pack(padx=8, pady=4)
+
+            def _toggle_codigo(_evento=None):
+                self._var_modo_codigo.set(not self._var_modo_codigo.get())
+                self._sincronizar_chip_codigo()
+            chip_codigo.bind("<Button-1>", _toggle_codigo)
+            lbl_codigo.bind("<Button-1>", _toggle_codigo)
+            aplicar_tooltip(chip_codigo,
+                            "Modo código: usa el modelo de código con "
+                            "herramientas (crear/editar archivos)")
+        except Exception:
+            pass
+
+    # ------------------------------------------------------- drag & drop
+
+    def _registrar_drag_and_drop(self):
+        """Engancha el arrastrar-y-soltar de Windows sobre la ventana."""
+        try:
+            import windnd
+        except Exception as e:
+            print(f"[DND] windnd no disponible ({e}): arrastrar desactivado")
+            return
+        try:
+            windnd.hook_dropfiles(self.winfo_toplevel(),
+                                  func=self._on_drop_archivos)
+            self._dnd_activo = True
+            print("[DND] Drag & drop activo sobre la ventana")
+        except Exception as e:
+            print(f"[DND] no se pudo registrar: {e}")
+
+    def _on_drop_archivos(self, rutas_crudas):
+        try:
+            rutas = []
+            for r in rutas_crudas or []:
+                if isinstance(r, bytes):
+                    try:
+                        r = r.decode("utf-8")
+                    except UnicodeDecodeError:
+                        r = r.decode("mbcs", "ignore")
+                r = str(r).strip().strip('"')
+                if r and os.path.isfile(r):
+                    rutas.append(r)
+            if rutas:
+                self.after(0, lambda: self._agregar_adjuntos(rutas))
+        except Exception as e:
+            print(f"[DND] error procesando drop: {e}")
+
+    def _abrir_menu_extra(self):
+        menu = self._crear_menu_oscuro()
+        menu.add_checkbutton(
+            label="💻  Modo código", variable=self._var_modo_codigo,
+            command=self._sincronizar_chip_codigo,
+        )
+        menu.add_separator()
+        menu.add_command(label="🔎  Buscar en internet (investigación)",
+                         command=self._enviar_investigacion)
+        menu.add_command(label="🖼  Enviar imagen…", command=self._abrir_menu_imagen)
+        menu.add_command(label="🔍  Buscador de archivos…",
+                         command=self._abrir_menu_buscador_archivos)
+        menu.add_command(label="🛠  Depurador de código…",
+                         command=self._abrir_menu_codigo)
+        try:
+            x = self.btn_extra.winfo_rootx()
+            y = self.btn_extra.winfo_rooty() - 170
+            menu.tk_popup(x, y)
+        except Exception:
+            pass
+
+    def _abrir_menu_herramientas(self):
+        # Compatibilidad: ahora todo vive en el menú ⋯ de la barra de entrada.
+        self._abrir_menu_extra()
 
     def _nuevo_chat(self):
         reiniciar_memoria()
@@ -2891,15 +3011,15 @@ class ChatTab(ctk.CTkFrame):
         self._voz_dudosa = False
 
         mensaje_crudo = self.entry_mensaje.get().strip()
-        ruta_adjunto = self.archivo_adjunto
+        adjuntos = list(self.archivos_adjuntos)
 
-        if not mensaje_crudo and not ruta_adjunto:
+        if not mensaje_crudo and not adjuntos:
             return
 
         # En modo código, "genera y guarda el archivo" NO debe secuestrarse:
         # fluye a generación y al terminar se ofrece el diálogo de guardado.
         self._guardado_pendiente = None
-        if mensaje_crudo and not ruta_adjunto and self._var_modo_codigo.get():
+        if mensaje_crudo and not adjuntos and self._var_modo_codigo.get():
             try:
                 build = detectar_peticion_build_save(mensaje_crudo)
             except Exception:
@@ -2911,7 +3031,7 @@ class ChatTab(ctk.CTkFrame):
         # fluye al agente, que planea y usa tools reales (crear/editar/mover)
         # con confirmación integrada y tarjetas de archivo entregable.
 
-        if (mensaje_crudo and not ruta_adjunto
+        if (mensaje_crudo and not adjuntos
                 and not self._var_modo_codigo.get()
                 and es_peticion_investigacion_texto(mensaje_crudo)):
             self.entry_mensaje.delete(0, "end")
@@ -2923,8 +3043,11 @@ class ChatTab(ctk.CTkFrame):
         mensaje = inyectar_identidad_oculta(mensaje_crudo)
 
         texto_burbuja = mensaje
-        if ruta_adjunto:
-            texto_burbuja += f"\n📄 Adjunto: {os.path.basename(ruta_adjunto)}"
+        if adjuntos:
+            nombres = ", ".join(os.path.basename(a["ruta"]) for a in adjuntos[:5])
+            if len(adjuntos) > 5:
+                nombres += f" … (+{len(adjuntos) - 5})"
+            texto_burbuja += f"\n📎 Adjuntos: {nombres}"
 
         self._agregar_burbuja("Tú", texto_burbuja.strip(), tipo="usuario")
 
@@ -2935,20 +3058,50 @@ class ChatTab(ctk.CTkFrame):
 
         threading.Thread(
             target=self._hilo_extraccion_e_inferencia,
-            args=(mensaje, ruta_adjunto, modo_codigo, de_voz, dictado_dudoso),
+            args=(mensaje, adjuntos, modo_codigo, de_voz, dictado_dudoso),
             daemon=True,
         ).start()
 
-    def _hilo_extraccion_e_inferencia(self, mensaje: str, ruta_archivo: str, modo_codigo: bool,
+    def _hilo_extraccion_e_inferencia(self, mensaje: str, adjuntos, modo_codigo: bool,
                                       de_voz: bool = False, dictado_dudoso: bool = False):
-        texto_extraido = ""
+        """Extrae texto de TODOS los documentos adjuntos y analiza TODAS las
+        imágenes adjuntas (descripción visual real); lo entrega junto al
+        mensaje al agente."""
+        adjuntos = adjuntos or []
+        partes = []
+        docs = [a for a in adjuntos if a.get("tipo") != "img"]
+        imagenes = [a for a in adjuntos if a.get("tipo") == "img"]
 
-        if ruta_archivo:
+        for a in docs:
             try:
-                texto_extraido = extraer_texto_archivo(ruta_archivo)
+                texto = extraer_texto_archivo(a["ruta"])
+                if texto and texto.strip():
+                    partes.append(
+                        f"=== ARCHIVO ADJUNTO: {os.path.basename(a['ruta'])} ===\n"
+                        f"{texto}")
             except Exception as e:
-                self.after(0, self._finalizar_respuesta, "⚠️ Error I/O", f"Fallo al procesar documento: {str(e)}")
+                self.after(0, self._finalizar_respuesta, "⚠️ Error I/O",
+                           f"Fallo al procesar {os.path.basename(a['ruta'])}: {e}")
                 return
+
+        for i, a in enumerate(imagenes):
+            nombre = os.path.basename(a["ruta"])
+            try:
+                if len(imagenes) > 1:
+                    self.after(0, self._mostrar_toast,
+                               f"🖼 Analizando imagen {i + 1}/{len(imagenes)}…")
+                descripcion = generar_descripcion_visual(a["ruta"])
+                if descripcion and descripcion.strip():
+                    partes.append(
+                        f"=== IMAGEN ADJUNTA: {nombre} (descripción visual "
+                        f"real generada por el modelo de visión) ===\n"
+                        f"{descripcion}")
+            except Exception as e:
+                partes.append(
+                    f"=== IMAGEN ADJUNTA: {nombre} ===\n"
+                    f"(No se pudo analizar la imagen: {e})")
+
+        texto_extraido = "\n\n".join(partes)
 
         self.ultimo_mensaje_usuario = mensaje
         self.ultimo_texto_adjunto = texto_extraido

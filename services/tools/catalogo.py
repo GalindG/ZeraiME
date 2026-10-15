@@ -111,6 +111,75 @@ def _similitud_contenido(nuevo: str, viejo: str) -> float:
     return len(tok_n & tok_v) / min(len(tok_n), len(tok_v))
 
 
+# Palabras que NO aportan identidad al nombre de un archivo ("codigo",
+# "juego", "javascript"...): al filtrarlas, "hazme un tetris" produce
+# tetris.js en vez de codigo_javascript_jugar.js.
+_GENERICAS_NOMBRE = frozenset((
+    "codigo", "código", "javascript", "python", "java", "html", "css",
+    "programa", "script", "juego", "jugar", "pagina", "página", "web",
+    "hazme", "hacer", "haz", "crear", "crea", "dame", "quiero", "necesito",
+    "archivo", "archivos", "completo", "completa", "favor", "puedes",
+    "nuevo", "nueva", "simple", "sencillo", "basico", "básico", "funcional",
+    "pequeno", "pequeño", "grande", "bueno", "bonito", "ahora", "aqui",
+    "aquí", "puedo", "quieres", "vamos", "vuelve", "pide", "usando",
+    "sobre", "hacerlo", "hazmelo", "construir", "desarrollar", "implementar",
+    "generar", "escribir", "poner", "ponle", "agregar", "agrega", "editar",
+    "modifica", "cambia", "boton", "botón", "tecla", "sistema", "haga",
+    "guarda", "guardar", "mis", "tus", "mismo", "llamado", "llamada",
+    "cosa", "cosas", "pueda", "hagas", "tenga", "tener", "este", "esta",
+))
+
+
+def _archivo_existente_incompleto(texto: str) -> bool:
+    try:
+        from services.tools import asistente_local
+        return not asistente_local._llaves_balanceadas(texto or "")
+    except Exception:
+        return False
+
+
+def nombre_desde_objetivo(objetivo: str, ext: str = "",
+                          contenido_nuevo: str = "") -> str:
+    """Nombre de archivo a partir de las palabras ESPECÍFICAS del objetivo.
+
+    Si el nombre ya existe, decide entre SOBRESCRIBIR (es un reintento del
+    mismo archivo: contenido parecido o archivo existente incompleto) o crear
+    uno nuevo único (es otro proyecto: no se pisa nada).
+    """
+    import re as _re
+    base = ""
+    try:
+        from utils.workspace import sugerir_nombre_archivo
+        palabras = [w for w in _re.findall(
+            r"[A-Za-zÁÉÍÓÚÑáéíóúñ0-9]{3,}", objetivo or "")
+            if w.lower() not in _GENERICAS_NOMBRE]
+        if palabras:
+            base = sugerir_nombre_archivo(" ".join(palabras[:4]))
+    except Exception:
+        base = ""
+    if not base:
+        base = "codigo"
+    if ext and not base.lower().endswith(ext):
+        base = os.path.splitext(base)[0] + ext
+    try:
+        from utils.workspace import leer_archivo_ws, resolver_seguro
+        ruta, _b = resolver_seguro(base)
+        if ruta and os.path.exists(ruta):
+            viejo = leer_archivo_ws(base)
+            if viejo.get("ok"):
+                texto_viejo = viejo.get("texto", "")
+                similitud = _similitud_contenido(contenido_nuevo or "",
+                                                 texto_viejo)
+                if (similitud >= 0.25
+                        or _archivo_existente_incompleto(texto_viejo)):
+                    # Reintento del mismo archivo (o el guardado está roto):
+                    # se sobrescribe en vez de multiplicar huérfanos _2/_3.
+                    return base
+        return nombre_unico(base)
+    except Exception:
+        return base
+
+
 def _reparar_nombre_archivo(nombre: str, contenido: str,
                             objetivo: str = "") -> str:
     """El modelo pequeño a veces manda el contenido como 'nombre'.
@@ -176,23 +245,10 @@ def _reparar_nombre_archivo(nombre: str, contenido: str,
             except Exception:
                 continue
 
-    # 3) nombre nuevo: palabras del objetivo ACTUAL (no del de la sesión
-    #    vieja, que causaba colisiones) + extensión inferida, y único.
-    base = ""
-    try:
-        from utils.workspace import sugerir_nombre_archivo
-        if objetivo:
-            base = sugerir_nombre_archivo(f"{objetivo} {ext}")
-    except Exception:
-        base = ""
-    if not base:
-        base = "codigo" + (ext or ".txt")
-    if ext and not base.lower().endswith(ext):
-        base = os.path.splitext(base)[0] + ext
-    try:
-        return nombre_unico(base)
-    except Exception:
-        return base
+    # 3) nombre nuevo: palabras ESPECÍFICAS del objetivo ACTUAL (no del de la
+    #    sesión vieja, que causaba colisiones) + extensión inferida; sobrescribe
+    #    si es un reintento del mismo archivo, único si es otro proyecto.
+    return nombre_desde_objetivo(objetivo, ext, contenido_nuevo=texto_nuevo)
 
 
 def _h_crear(p):
@@ -210,6 +266,10 @@ def _h_crear(p):
                 break
         contenido = contenido.lstrip("\n")
         nombre = ""
+    # El modelo copia a veces el código NUMERADO de la inyección de proyecto
+    # ("1| const canvas..."): se pelan los prefijos antes de guardar.
+    from services.tools import protocolo as _proto
+    contenido = _proto.quitar_numeros_de_linea(contenido)
     nombre_original = nombre.strip()
     nombre = _reparar_nombre_archivo(nombre, contenido, objetivo)
     reparado = nombre != nombre_original.split("\n")[0].strip()
@@ -314,15 +374,34 @@ def _editar_por_lineas(nombre: str, rango, nuevo: str):
     res = crear_archivo_ws(nombre, texto, sobrescribir=True)
     if not res.get("ok"):
         return _ok(res)
-    return f"OK {res.get('rel')} (reemplazadas líneas {ini}-{fin})"
+    # Nota en línea aparte: la primera línea "OK <rel>" queda limpia para el
+    # parseo del bucle.
+    return f"OK {res.get('rel')}\n(reemplazadas líneas {ini}-{fin})"
+
+
+def _es_placeholder(texto: str) -> bool:
+    """True si el valor es un marcador de posición copiado del ejemplo
+    ("<la línea corregida>", "<texto exacto>"...): el modelo pequeño copia
+    las plantillas literalmente y hay que rechazárselas con claridad."""
+    import re as _re
+    t = (texto or "").strip()
+    return bool(_re.fullmatch(r"<[^>]{0,80}>", t))
 
 
 def _h_editar(p):
     from utils.workspace import editar_archivo_ws
+    from services.tools import protocolo as _proto
     nombre = p.get("nombre", "")
     anterior = p.get("anterior", "")
     nuevo = p.get("nuevo", "")
     lineas = p.get("lineas")
+    # El modelo copia a veces los números de línea de la inyección/feedback.
+    anterior = _proto.quitar_numeros_de_linea(anterior)
+    nuevo = _proto.quitar_numeros_de_linea(nuevo)
+    if _es_placeholder(nuevo) or _es_placeholder(anterior):
+        return ("ERROR: enviaste un marcador de posición (<...>) copiado del "
+                "ejemplo en vez de código real. Escribe el código REAL que "
+                "sustituye a esas líneas (sin <> ni explicaciones).")
     # Modo 1: por rango de líneas (el más fácil para el modelo pequeño;
     # la inyección de archivos del proyecto muestra los números de línea).
     if lineas:
@@ -560,6 +639,244 @@ def _h_notas_leer(p):
     return "\n".join(lineas)
 
 
+def _h_sql_ejecutar(p):
+    """SQL REAL (SQLite) dentro de la carpeta de trabajo.
+
+    Todoterreno para proyectos con datos: crea el .db (y su subcarpeta),
+    ejecuta DDL/DML por lotes y devuelve filas para SELECT. Enjaulado por
+    resolver_seguro: nunca toca nada fuera del workspace.
+    """
+    import re as _re
+    import sqlite3
+    from utils.workspace import resolver_seguro
+    base = str(p.get("base") or p.get("nombre") or p.get("archivo")
+               or "datos.db").strip()
+    sql = str(p.get("sql") or p.get("sentencia") or p.get("consulta") or "")
+    if not sql.strip():
+        return "ERROR: falta el parámetro 'sql' con las sentencias."
+    if not base.lower().endswith((".db", ".sqlite", ".sqlite3")):
+        base += ".db"
+    ruta, _base_ws = resolver_seguro(base)
+    if not ruta:
+        return f"ERROR: '{base}' queda fuera de la carpeta de trabajo."
+    try:
+        carpeta = os.path.dirname(ruta)
+        if carpeta:
+            os.makedirs(carpeta, exist_ok=True)
+        con = sqlite3.connect(ruta, timeout=10)
+        try:
+            cur = con.cursor()
+            if _re.match(r"^\s*(select|with|pragma)\b", sql, _re.IGNORECASE):
+                cur.execute(sql)
+                filas = cur.fetchmany(50)
+                cols = [d[0] for d in (cur.description or [])]
+                lineas = [" | ".join(str(c) for c in cols)] if cols else []
+                lineas += [" | ".join("" if v is None else str(v)
+                                      for v in fila) for fila in filas]
+                salida = "\n".join(lineas) if lineas else "(consulta sin filas)"
+                return (f"OK consulta en {base} ({len(filas)} filas):\n"
+                        + salida[:2500])
+            cur.executescript(sql)
+            con.commit()
+            afectadas = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+            return (f"OK SQL ejecutado en {base}"
+                    + (f" ({afectadas} filas afectadas)" if afectadas else ""))
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        return f"ERROR SQL en {base}: {e}"
+    except OSError as e:
+        return f"ERROR: no pude abrir {base}: {e}"
+
+
+def _h_procesos(p):
+    """Lista los procesos abiertos (solo lectura): PID, RAM, CPU."""
+    import psutil
+    filtro = str(p.get("filtro") or p.get("nombre") or "").strip().lower()
+    try:
+        limite = max(1, min(int(p.get("limite") or 25), 100))
+    except (TypeError, ValueError):
+        limite = 25
+    filas = []
+    for proc in psutil.process_iter(["pid", "name", "memory_info",
+                                     "cpu_percent"]):
+        try:
+            info = proc.info
+            nombre = str(info.get("name") or "")
+            if filtro and filtro not in nombre.lower():
+                continue
+            mem_info = info.get("memory_info")
+            mem_mb = (mem_info.rss // (1024 * 1024)) if mem_info else 0
+            filas.append((mem_mb, info.get("pid"), nombre,
+                          float(info.get("cpu_percent") or 0.0)))
+        except (psutil.NoSuchProcess, psutil.AccessDenied,
+                psutil.ZombieProcess):
+            continue
+    if not filas:
+        return ("No encontré procesos abiertos"
+                + (f" que coincidan con '{filtro}'." if filtro else "."))
+    filas.sort(reverse=True)
+    lineas = [f"{pid:>7} | {mem:>6} MB | {cpu:>5.1f}% | {nom}"
+              for mem, pid, nom, cpu in filas[:limite]]
+    encabezado = (f"Procesos abiertos ({len(filas)} en total"
+                  + (f" con '{filtro}'" if filtro else "")
+                  + f", top {min(limite, len(filas))} por RAM):")
+    return encabezado + "\n" + "\n".join(lineas)
+
+
+def _h_info_sistema(p):
+    """Estado del equipo: SO, CPU, RAM, disco, batería (solo lectura)."""
+    import platform
+    import psutil
+    try:
+        cpu_pct = psutil.cpu_percent(interval=0.3)
+    except Exception:
+        cpu_pct = 0.0
+    vm = psutil.virtual_memory()
+    try:
+        raiz = os.path.abspath(os.sep)
+        du = psutil.disk_usage(raiz)
+        disco = (f"\nDisco ({raiz}): {du.used // 2**30} GB usados de "
+                 f"{du.total // 2**30} GB ({du.percent}%)")
+    except Exception:
+        disco = ""
+    bateria = ""
+    try:
+        b = psutil.sensors_battery()
+        if b is not None:
+            estado = "cargando" if b.power_plugged else "en uso"
+            bateria = f"\nBatería: {b.percent:.0f}% ({estado})"
+    except Exception:
+        pass
+    return (f"SO: {platform.system()} {platform.release()} "
+            f"({platform.machine()})\n"
+            f"CPU: {cpu_pct}% en uso ({psutil.cpu_count(logical=True)} hilos)\n"
+            f"RAM: {vm.used // 2**20} MB de {vm.total // 2**20} MB "
+            f"({vm.percent}%)" + disco + bateria)
+
+
+def _h_finalizar_proceso(p):
+    """Cierra un proceso por PID o nombre (destructivo → confirma la UI)."""
+    import psutil
+    pid = p.get("pid")
+    nombre = str(p.get("nombre") or "").strip()
+    objetivos = []
+    try:
+        if pid:
+            objetivos.append(psutil.Process(int(pid)))
+        elif nombre:
+            bajo = nombre.lower()
+            if not bajo.endswith(".exe"):
+                bajo_con = bajo + ".exe"
+            else:
+                bajo_con = bajo
+            for proc in psutil.process_iter(["pid", "name"]):
+                n = str((proc.info or {}).get("name") or "").lower()
+                if n == bajo or n == bajo_con:
+                    objetivos.append(proc)
+                if len(objetivos) >= 10:
+                    break
+    except (ValueError, TypeError):
+        return "ERROR: 'pid' debe ser un número."
+    except psutil.NoSuchProcess:
+        return f"ERROR: no existe el proceso {pid}."
+    if not objetivos:
+        return ("ERROR: indícame el 'pid' o el 'nombre' exacto del proceso "
+                "(usa primero la tool procesos para verlo).")
+    cerrados = []
+    for proc in objetivos:
+        try:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except psutil.TimeoutExpired:
+                proc.kill()
+            cerrados.append(str(proc.pid))
+        except (psutil.NoSuchProcess, psutil.AccessDenied) as e:
+            return f"ERROR: no pude cerrar el proceso {proc.pid}: {e}"
+    return f"OK proceso(s) finalizado(s): {', '.join(cerrados)}"
+
+
+def _h_capturar_pagina(p):
+    """Captura REAL de un HTML del workspace (navegador headless) + visión.
+
+    El modelo puede verse a sí mismo: reproducir un flujo con acciones
+    genéricas del DOM (click/fill/wait) y recibir qué se ve en la captura.
+    """
+    import json as _json
+    from services.tools import verificador_visual as vv
+    archivo = str(p.get("archivo") or p.get("nombre") or "").strip()
+    if not archivo:
+        return "ERROR: falta 'archivo' (el HTML a capturar, ej: index.html)."
+    acciones = p.get("acciones")
+    if isinstance(acciones, str) and acciones.strip():
+        try:
+            acciones = _json.loads(acciones)
+        except ValueError:
+            return ("ERROR: 'acciones' debe ser una lista JSON, ej: "
+                    "[{\"click\": \"#pestana\"}, {\"fill\": {\"selector\": "
+                    "\"#campo\", \"valor\": \"2\"}}, {\"click\": \"#boton\"}]")
+    elif acciones is not None and not isinstance(acciones, list):
+        return "ERROR: 'acciones' debe ser una lista JSON."
+    pregunta = str(p.get("pregunta") or "").strip()
+    if not vv.navegador_disponible():
+        return "ERROR: no hay navegador (Chrome/Edge) para tomar capturas."
+    capturas = vv.capturar_pagina(archivo, acciones=acciones,
+                                  pregunta=pregunta)
+    if not capturas:
+        return ("ERROR: no pude tomar la captura (revisa que el archivo "
+                "exista y tenga HTML válido).")
+    lineas = []
+    for cap in capturas:
+        analisis = cap.get("analisis") or {}
+        etiqueta = cap.get("etiqueta") or f"estado {cap.get('estado')}"
+        if analisis:
+            lineas.append(
+                f"- {etiqueta}: canvas_vacio="
+                f"{analisis.get('canvas_vacio')} renderizado="
+                f"{analisis.get('renderizado')} | "
+                f"{str(analisis.get('descripcion', ''))[:180]}")
+            if analisis.get("zonas_vacias"):
+                lineas.append("  zonas vacías: "
+                              + "; ".join(analisis["zonas_vacias"][:3]))
+            if analisis.get("errores_visibles"):
+                lineas.append("  errores visibles: "
+                              + "; ".join(analisis["errores_visibles"][:3]))
+        else:
+            lineas.append(f"- {etiqueta}: captura guardada (sin visión "
+                          f"disponible para analizarla)")
+    return ("Capturas reales tomadas (guardadas en cache/capturas/):\n"
+            + "\n".join(lineas))
+
+
+def _h_capturar_pantalla(p):
+    """Captura de la PANTALLA completa (para apps fuera del navegador)."""
+    from services.tools import verificador_visual as vv
+    pregunta = str(p.get("pregunta") or p.get("consulta") or "").strip()
+    ruta = vv.capturar_pantalla_real()
+    if not ruta:
+        return "ERROR: no pude capturar la pantalla (pyautogui no disponible)."
+    if not pregunta:
+        pregunta = ("Describe qué se ve en esta captura de pantalla del "
+                    "equipo: ventanas y programas abiertos, contenido, y "
+                    "cualquier error o aviso visible.")
+    try:
+        from services.image_vision import analizar_con_pregunta
+        analisis = analizar_con_pregunta(ruta, pregunta)
+    except Exception as e:
+        analisis = f""
+        print(f"[VISUAL] análisis de pantalla falló: {e}")
+    ubicacion = ruta
+    try:
+        from utils.workspace import ruta_base
+        ubicacion = os.path.relpath(ruta, ruta_base()).replace("\\", "/")
+    except Exception:
+        pass
+    return (f"Captura de pantalla guardada en {ubicacion}\n"
+            f"Análisis: "
+            + (analisis[:700] if analisis else "sin visión disponible"))
+
+
 def registrar_catalogo():
     """Registra todas las tools (idempotente)."""
     from services.tools import registro
@@ -615,6 +932,52 @@ def registrar_catalogo():
                    riesgo="auto"))
     registrar(Tool("ejecutar_python", "Ejecuta un snippet de Python en Piston.",
                    _h_ejecutar_python, {"codigo": E}, ("run_python",),
+                   riesgo="auto"))
+    registrar(Tool("sql_ejecutar",
+                   "Ejecuta SQL REAL (SQLite) en la carpeta de trabajo: crea "
+                   "tablas, inserta y consulta. base: archivo .db (se crea "
+                   "solo, puede ir en subcarpeta); sql: sentencias.",
+                   _h_sql_ejecutar, {"base": O, "sql": E},
+                   ("sql", "ejecutar_sql", "db", "database"), riesgo="auto"))
+
+    registrar(Tool("procesos",
+                   "Lista los procesos/programas ABIERTOS del equipo (PID, "
+                   "RAM, CPU). filtro: texto para buscar por nombre; "
+                   "limite: cuántos mostrar (25 por defecto).",
+                   _h_procesos, {"filtro": O, "limite": O},
+                   ("tasks", "tasklist", "procesos_abiertos", "ps"),
+                   riesgo="auto"))
+    registrar(Tool("info_sistema",
+                   "Estado del equipo: sistema operativo, CPU, RAM, disco y "
+                   "batería.",
+                   _h_info_sistema, {}, ("sistema", "sysinfo", "recursos"),
+                   riesgo="auto"))
+    registrar(Tool("finalizar_proceso",
+                   "Cierra un programa/proceso por pid o por nombre exacto "
+                   "(pide confirmación al usuario).",
+                   _h_finalizar_proceso, {"pid": O, "nombre": O},
+                   ("matar_proceso", "kill", "cerrar_proceso"),
+                   riesgo="confirmar"))
+
+    registrar(Tool("capturar_pagina",
+                   "Toma una CAPTURA REAL de una página del workspace en un "
+                   "navegador (headless) y la analiza con visión: detecta "
+                   "canvas vacíos, páginas en blanco y errores visibles. "
+                   "archivo: HTML; acciones: lista JSON para reproducir un "
+                   "flujo, ej: [{\"click\": \"#pestana\"}, {\"fill\": "
+                   "{\"selector\": \"#campo\", \"valor\": \"2\"}}, "
+                   "{\"click\": \"#boton\"}, {\"wait\": 300}]; pregunta: qué "
+                   "quieres comprobar.",
+                   _h_capturar_pagina,
+                   {"archivo": E, "acciones": O, "pregunta": O},
+                   ("screenshot_web", "captura_web", "ver_pagina",
+                    "capturar_web"), riesgo="auto"))
+    registrar(Tool("capturar_pantalla",
+                   "Toma una captura de la PANTALLA completa del equipo y la "
+                   "analiza con visión (ver qué programas hay abiertos, "
+                   "errores visibles, etc.).",
+                   _h_capturar_pantalla, {"pregunta": O},
+                   ("screenshot", "captura_pantalla", "ver_pantalla"),
                    riesgo="auto"))
 
     registrar(Tool("memoria_leer", "Lee la memoria del usuario.",

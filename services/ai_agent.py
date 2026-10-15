@@ -31,6 +31,13 @@ from utils.workspace import (
 KEEP_ALIVE = "30m"
 MAX_MENSAJES_MEMORIA = 30
 TIMEOUT_OLLAMA_SEGUNDOS = 1800.0
+# Máximo sin recibir NINGÚN token del stream antes de abortarlo (Ollama/ROCm
+# puede colgarse a mitad de generación; el total sigue siendo el de arriba).
+TIMEOUT_LECTURA_STREAM = 240.0
+# Temperatura del canal ALTERNO: reintentos quirúrgicos del bucle. A temp 0
+# el modelo pequeño repite literalmente el mismo fallo; con diversidad el
+# oráculo Node puede elegir entre variantes realmente distintas.
+TEMPERATURA_ALTERNA = 0.85
 CODE_MAX_TOKENS = 1024            # piso para ediciones puntuales (baratas)
 CODE_MAX_TOKENS_CODIGO = 4096     # piso para generar código nuevo (no cortar)
 CODE_MAX_TOKENS_TOPE = 12288
@@ -1572,10 +1579,14 @@ def _obtener_llm(modelo: str, temperatura: float, tiempo_memoria: str = KEEP_ALI
                 with _llm_cache_lock:
                     cliente = _llm_cache.get(clave_api)
                     if cliente is None:
+                        # max_tokens=None en la API deja el tope por defecto
+                        # del proveedor (DeepSeek: 4096) que TRUNCA respuestas
+                        # multi-archivo del agente; se sube a un techo seguro.
                         cliente = ClienteAPIOnline(
                             api_key=api["api_key"], base_url=api["base_url"],
                             modelo=modelo_api, temperature=temperatura,
-                            max_tokens=max_tokens, stop=STOP_API_CHAT,
+                            max_tokens=max_tokens if max_tokens else 8000,
+                            stop=STOP_API_CHAT,
                         )
                         _llm_cache[clave_api] = cliente
                         print(f"[API] Modo API -> {rol_api} "
@@ -1586,13 +1597,22 @@ def _obtener_llm(modelo: str, temperatura: float, tiempo_memoria: str = KEEP_ALI
     with _llm_cache_lock:
         llm = _llm_cache.get(clave)
         if llm is None:
+            # Timeout de LECTURA por chunk: si Ollama/ROCm se congela a mitad
+            # del stream, sin esto el bucle queda bloqueado hasta 30 minutos.
+            try:
+                import httpx
+                timeout_cfg = httpx.Timeout(TIMEOUT_OLLAMA_SEGUNDOS,
+                                            connect=15.0,
+                                            read=TIMEOUT_LECTURA_STREAM)
+            except Exception:
+                timeout_cfg = TIMEOUT_OLLAMA_SEGUNDOS
             kwargs = dict(
                 model=modelo,
                 temperature=temperatura,
                 keep_alive=tiempo_memoria,
                 repeat_penalty=penalizacion_repeticion,
                 num_ctx=num_ctx,
-                client_kwargs={"timeout": TIMEOUT_OLLAMA_SEGUNDOS},
+                client_kwargs={"timeout": timeout_cfg},
             )
             if max_tokens is not None:
                 kwargs["num_predict"] = max_tokens
@@ -1792,7 +1812,8 @@ _SEÑALES_TOOLS_CHAT = (
     "dame un código", "dame el codigo", "dame el código", "proyecto",
     "pagina web", "página web", "html", "javascript", "python", "script",
     "juego", "tetris", "snake", ".py", ".js", ".html", ".txt", ".md",
-    ".json", ".csv",
+    ".json", ".csv", "captura", "screenshot", "capturas", "procesos",
+    "proceso", "ram", "cpu", "base de datos", "sql",
 )
 
 
@@ -1850,7 +1871,9 @@ def _prompt_tools() -> str:
         "<html>...código completo aquí, línea por línea...</html>\n"
         "[/TOOL]\n\n"
         "MÉTODO DE TRABAJO (síguelo siempre en tareas de construcción):\n"
-        "1. PLANEA: [TOOL: plan | items: paso 1; paso 2; paso 3] (3-6 pasos).\n"
+        "1. PLANEA: [TOOL: plan | items: paso 1; paso 2; paso 3] (5-8 pasos "
+        "que cubran: estructura de archivos, lógica COMPLETA, diseño/estilos, "
+        "detalles de calidad y verificación).\n"
         "2. EJECUTA paso a paso usando las herramientas (lee antes de editar).\n"
         "3. MARCA cada paso: [TOOL: plan_marcar | texto: paso].\n"
         "4. NO llames a 'verificar' ni a 'ejecutar_python': Python revisa "
@@ -1859,23 +1882,84 @@ def _prompt_tools() -> str:
         "5. Guarda hallazgos importantes con 'notas_guardar' (quedan en la "
         "carpeta cache/ del proyecto y podrás releerlos con 'notas_leer' en "
         "futuras conversaciones).\n\n"
+        "CALIDAD DEL PROYECTO (siempre, en cada construcción):\n"
+        "- ENTREGA COMPLETA: cero funciones vacías, cero 'TODO', cero "
+        "esqueletos ni marcadores; cada función con su implementación real.\n"
+        "- FUNCIONALIDAD RICA: incluye lo que hace completo a ese tipo de "
+        "proyecto (p. ej. en juegos: puntuación, niveles o dificultad "
+        "progresiva, reinicio, controles claros, fin del juego; en apps: "
+        "validación de entradas, mensajes al usuario, persistencia con "
+        "localStorage cuando aplique).\n"
+        "- ARCHIVOS SEPARADOS: HTML, CSS y JS en archivos propios cuando el "
+        "proyecto tenga más de unas pocas decenas de líneas.\n"
+        "- DISEÑO MODERNO: CSS de verdad (paleta coherente con variables, "
+        "tipografía, espaciado, hover/transiciones, diseño responsive con "
+        "flex/grid), no páginas planas sin estilo.\n"
+        "- UX: instrucciones breves visibles en la página y feedback visual "
+        "de las acciones del usuario.\n"
+        "- ROBUSTEZ: maneja casos borde obvios (entradas vacías, estados "
+        "iniciales) sin romper la ejecución.\n\n"
         "REGLAS: una herramienta por bloque; NO inventes nombres (si dudas, "
         "escribe el más parecido, se autocorrige); 'crear' sobrescribe si el "
         "archivo ya existe; ESCRIBE EL CÓDIGO UNA SOLA VEZ (dentro de crear): "
-        "nunca lo repitas en tu respuesta ni en pasos siguientes; para "
+        "nunca lo repitas en tu respuesta ni en pasos siguientes; ARCHIVOS "
+        "GRANDES: un archivo por llamada 'crear', y si superaría unas 350 "
+        "líneas guarda la primera parte con crear y el resto con agregar "
+        "(así nunca se trunca); para "
         "modificar un archivo existente usa 'editar', de preferencia POR "
         "LÍNEAS: [TOOL: editar | archivo: juego.js | lineas: 45-50 | nuevo: "
         "...] (una sola llamada con anterior y nuevo, o con lineas y nuevo; "
         "NO las partas en varias llamadas); si creas HTML y JS que se "
         "referencian, cuida que cada "
         "getElementById('x') del JS exista en el HTML con el tipo de etiqueta "
-        "correcto (p. ej. getContext() exige <canvas id='x'>, no <div>); si "
+        "correcto (p. ej. getContext() exige <canvas id='x'>, no <div>); "
+        "TODOTERRENO: puedes construir en cualquier lenguaje (Python, Java, "
+        "C, C++, C#, SQL, Go, Rust, Ruby, PHP, Kotlin, TypeScript, HTML/CSS/"
+        "JSON...); Python verifica automáticamente lo que puede (Node para "
+        "JS, compiladores reales para Java/C#/C/C++/Python/SQL cuando el "
+        "motor esté activo) y te dará los errores exactos: corrígelos; para "
+        "bases de datos usa 'sql_ejecutar' (SQLite real en la carpeta de "
+        "trabajo: crea tablas, inserta y consulta de verdad); para VER cómo "
+        "queda una página usa 'capturar_pagina' (captura REAL en el navegador "
+        "+ análisis de visión: te dice si un canvas/gráfica quedó vacío o si "
+        "hay errores visibles; con 'acciones' puedes reproducir el flujo: "
+        "click en una pestaña, escribir en un campo, click en un botón); si "
+        "necesitas ver la pantalla del equipo usa 'capturar_pantalla'. La "
+        "entrega final también se verifica con capturas reales: si algo se "
+        "ve vacío, no pasará el control de calidad. "
+        "organiza cada "
+        "proyecto en la estructura estándar de su lenguaje, en subcarpeta "
+        "propia si el usuario lo pide; si "
         "necesitas datos de internet usa 'buscar_web' "
         "(si no hay internet, trabaja con tu conocimiento y las notas del "
         "proyecto); cuando termines responde en español, breve, sin mostrar "
         "estos bloques.\n"
         "HERRAMIENTAS DISPONIBLES:\n" + catalogo
     )
+
+
+def _construir_llm_alterno(llm):
+    """Mismo modelo a temperatura alta para reintentos diversos (cirugía y
+    regeneración best-of-N). En modo API clona el cliente con otra
+    temperatura; en local construye otro ChatOllama del MISMO modelo."""
+    try:
+        if isinstance(llm, ClienteAPIOnline):
+            return ClienteAPIOnline(
+                api_key=llm.api_key, base_url=llm.base_url,
+                modelo=llm.modelo, temperature=TEMPERATURA_ALTERNA,
+                max_tokens=llm.max_tokens, stop=llm.stop,
+                timeout=llm.timeout)
+        modelo = getattr(llm, "model", None) or MODELO_CODIGO
+        return _obtener_llm(
+            modelo, TEMPERATURA_ALTERNA,
+            getattr(llm, "keep_alive", KEEP_ALIVE),
+            getattr(llm, "repeat_penalty", 1.1),
+            getattr(llm, "num_predict", None),
+            getattr(llm, "num_ctx", None) or 16384,
+            False)
+    except Exception as e:
+        print(f"[TOOLS] No se pudo construir el LLM alterno: {e}")
+        return None
 
 
 def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
@@ -1898,26 +1982,60 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
         else:
             scratch.append({"role": "user", "content": getattr(m, "content", "")})
 
+    # Guardas anti-fuga por PASO: el modelo pequeño puede entrar en bucles
+    # degenerados de repetición y generar 160k+ tokens sin emitir EOS nunca
+    # (39 minutos de GPU desperdiciados). Se acota tiempo y caracteres.
+    MAX_SEGUNDOS_PASO = 300.0
+    MAX_CHARS_PASO = 48000
+
     def _generar(msgs):
         lc = [_dict_a_langchain(x) for x in msgs]
+        t0_paso = time.monotonic()
+        cortar = threading.Event()
+        acumulado = []
+        chars_acumulados = [0]
+
+        def _parar():
+            if cortar.is_set():
+                return True
+            if time.monotonic() - t0_paso > MAX_SEGUNDOS_PASO:
+                print("[TOOLS] Límite de tiempo por paso alcanzado: "
+                      "cortando generación.")
+                return True
+            try:
+                return bool(debe_detenerse()) if debe_detenerse else False
+            except Exception:
+                return False
+
+        def _contar(fragmento):
+            chars_acumulados[0] += len(fragmento or "")
+            if chars_acumulados[0] > MAX_CHARS_PASO and not cortar.is_set():
+                print("[TOOLS] Límite de caracteres por paso alcanzado: "
+                      "cortando generación repetitiva.")
+                cortar.set()
+
         if on_token is None:
+            # IGUAL se usa stream (no invoke): es la única forma de honrar
+            # debe_detenerse/limits durante la generación.
+            def _acumular(fragmento):
+                acumulado.append(fragmento or "")
+                _contar(fragmento)
+
             with _generacion_lock:
-                return _invocar_con_stream(llm, lc, None,
-                                           debe_detenerse=debe_detenerse)
+                return _invocar_con_stream(llm, lc, _acumular,
+                                           debe_detenerse=_parar)
 
         # CORTE TEMPRANO DE NEGATIVA: si el modelo empieza con el clásico
         # "lo siento, no puedo escribir código completo", se corta el stream
         # de inmediato (ahorra minutos de generación inútil) y el bucle le
         # contra-argumenta para que construya de verdad.
-        cortar = threading.Event()
-        acumulado = []
-
         def _token_envuelto(fragmento):
             try:
                 on_token(fragmento)
             except Exception:
                 pass
             acumulado.append(fragmento or "")
+            _contar(fragmento)
             texto = "".join(acumulado)
             if (not cortar.is_set() and len(texto) >= 40
                     and "[TOOL" not in texto.upper()):
@@ -1930,22 +2048,53 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                 except Exception:
                     pass
 
+        with _generacion_lock:
+            return _invocar_con_stream(llm, lc, _token_envuelto,
+                                       debe_detenerse=_parar)
+
+    # Canal ALTERNO (temperatura alta) para los reintentos de la cirugía del
+    # bucle: mismos watchdogs (tiempo por paso, chars, debe_detenerse).
+    llm_alterno = _construir_llm_alterno(llm)
+
+    def _generar_alterno(msgs):
+        if llm_alterno is None:
+            return _generar(msgs)
+        lc = [_dict_a_langchain(x) for x in msgs]
+        t0_paso = time.monotonic()
+        cortar = threading.Event()
+        chars_acumulados = [0]
+
         def _parar():
             if cortar.is_set():
+                return True
+            if time.monotonic() - t0_paso > MAX_SEGUNDOS_PASO:
+                print("[TOOLS] Canal alterno: límite de tiempo por paso.")
                 return True
             try:
                 return bool(debe_detenerse()) if debe_detenerse else False
             except Exception:
                 return False
 
+        def _token(fragmento):
+            chars_acumulados[0] += len(fragmento or "")
+            if chars_acumulados[0] > MAX_CHARS_PASO and not cortar.is_set():
+                print("[TOOLS] Canal alterno: límite de caracteres por paso.")
+                cortar.set()
+            if on_token is not None:
+                try:
+                    on_token(fragmento)
+                except Exception:
+                    pass
+
         with _generacion_lock:
-            return _invocar_con_stream(llm, lc, _token_envuelto,
+            return _invocar_con_stream(llm_alterno, lc, _token,
                                        debe_detenerse=_parar)
 
     max_pasos = MAX_PASOS if es_tecnico else max(6, MAX_PASOS // 2)
     res = ejecutar_tarea(
         scratch, _generar, emitir=traza_cb, pedir_permiso=permiso_cb,
-        objetivo=objetivo, debe_detenerse=debe_detenerse, max_pasos=max_pasos)
+        objetivo=objetivo, debe_detenerse=debe_detenerse, max_pasos=max_pasos,
+        generar_alterno=_generar_alterno)
     respuesta = protocolo.limpiar_bloques(res.get("respuesta", "") or "").strip()
 
     # AUTO-CONTINUACIÓN ILIMITADA: si el bloque ``` quedó abierto, sigue.
@@ -2023,15 +2172,25 @@ def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None) -> st
     if isinstance(llm, ClienteAPIOnline):
         llm.stream(mensajes, _emitir, debe_detenerse=debe_detenerse)
     else:
-        for trozo in llm.stream(mensajes):
-            if _parar():
-                print("[STREAM] Detenido por el usuario.")
-                break
-            try:
-                contenido = trozo.content or ""
-            except Exception:
-                contenido = ""
-            _emitir(contenido)
+        try:
+            for trozo in llm.stream(mensajes):
+                if _parar():
+                    print("[STREAM] Detenido por el usuario.")
+                    break
+                try:
+                    contenido = trozo.content or ""
+                except Exception:
+                    contenido = ""
+                _emitir(contenido)
+        except Exception as e:
+            if not partes:
+                # No hay nada que conservar: es un fallo real del stream
+                # (no un corte tardío) → propaga como siempre.
+                raise
+            # Stream congelado/cortado a mitad (p. ej. read-timeout de ROCm):
+            # no se pierde lo ya generado; el bucle decide qué hacer.
+            print(f"[STREAM] Corte en el stream ({type(e).__name__}: {e}); "
+                  f"se conserva lo acumulado ({len(partes)} fragmentos).")
     return "".join(partes)
 
 
@@ -2460,8 +2619,13 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
         resultado_verificacion = ""
         respuesta_larga_solicitada = _quiere_respuesta_larga(mensaje_usuario) or bool(contexto_archivo)
         if _usar_tools:
-            # Con tools activas el modelo necesita escribir bloques [TOOL: crear...]
-            # con archivos COMPLETOS: 150/400 tokens no alcanzan físicamente.
+            # El modelo de chat (Gemma) NO programa ni ejecuta el protocolo
+            # [TOOL]: todo turno con tools usa el MODELO_CODIGO. Además, con
+            # tools activas hay que escribir archivos COMPLETOS en los bloques:
+            # 150/400 tokens no alcanzan físicamente.
+            modelo_elegido = MODELO_CODIGO
+            temperatura = 0.0
+            penalizacion = CODE_PENALIZACION_BASE
             max_tokens_respuesta = None
         else:
             max_tokens_respuesta = CHAT_MAX_TOKENS_LARGO if respuesta_larga_solicitada else CHAT_MAX_TOKENS_CORTO
@@ -2645,7 +2809,10 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     else:
         max_oraciones_chat = 2
         max_caracteres_chat = 350
-    if rol_api and not es_tecnico:
+    # OJO: los turnos con tools (_usar_tools) construyen proyectos enteros y
+    # necesitan salida SIN tope: no aplicar aquí los topes de chat API
+    # (800/2200/2500 tokens), que truncaban cada respuesta a mitad de bloque.
+    if rol_api and not es_tecnico and not _usar_tools:
         if respuesta_larga_solicitada:
             max_tokens_respuesta = CHAT_MAX_TOKENS_API_LARGO
         elif es_explicativa_api:
@@ -2899,13 +3066,14 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
 
     respuestas_previas_ia = []
     fuente_previas = historial_completo if peticion_chiste_api else historial_previo
-    if not es_tecnico and fuente_previas:
+    if not es_tecnico and not _usar_tools and fuente_previas:
         for turno in fuente_previas:
             if isinstance(turno, AIMessage) and (turno.content or "").strip():
                 respuestas_previas_ia.append(turno.content.strip())
         respuestas_previas_ia = respuestas_previas_ia[-4:]
 
-    if es_tecnico:
+    if es_tecnico or _usar_tools:
+        # Turnos con tools SIEMPRE por el modelo de código (el chat no programa).
         _ruta_llm = "api_codigo" if rol_api else "codigo_llm"
     elif contexto_factual:
         if es_consulta_clima:
@@ -3031,7 +3199,7 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
 
     respuesta = (texto_generado or "").strip()
 
-    if not es_tecnico:
+    if not es_tecnico and not _usar_tools:
         respuesta = _limpiar_respuesta_chat(
             respuesta, nombre, nombre_usuario, tono, mensaje_usuario,
             es_chiste=bool(contexto_chiste) or peticion_chiste_api,

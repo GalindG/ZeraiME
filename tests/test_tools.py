@@ -1,9 +1,22 @@
 import os
+import re
 import tempfile
+import time
 from unittest import TestCase
 from unittest.mock import patch
 
 from .helpers import importar
+
+
+def setUpModule():
+    """La puerta visual usa navegador real + visión (lento y dependiente del
+    entorno): se desactiva en los tests del bucle. Se prueba aparte llamando
+    ``_verificacion_visual_proyecto`` con capturas simuladas."""
+    try:
+        from services.tools import bucle as _bucle
+        _bucle.VISUAL_GATE_ACTIVO = False
+    except Exception:
+        pass
 
 
 class AutocorrectorTests(TestCase):
@@ -877,3 +890,1682 @@ class EditarLineasTests(TestCase):
         self.assertIn("   1| linea1", texto)
         self.assertIn("   5| linea5", texto)
         self.assertIn("lineas: 45-50", texto)
+
+class PuertaCalidadTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("services.tools.bucle", cls)
+        cls.vjs = importar("services.tools.verificador_js", cls)
+        cls.traza = importar("services.tools.traza", cls)
+        cls.ws = importar("utils.workspace", cls)
+        cls.cat = importar("services.tools.catalogo", cls)
+        cls.cat.registrar_catalogo()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._patch = patch.object(
+            self.ws, "cargar_configuracion",
+            return_value={"ruta_archivos": self.tmp.name})
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+        self.tr = self.traza.Traza(guardar_log=False)
+
+    def _escribir(self, nombre, texto):
+        with open(os.path.join(self.tmp.name, nombre), "w",
+                  encoding="utf-8") as fh:
+            fh.write(texto)
+
+    def _leer(self, nombre):
+        with open(os.path.join(self.tmp.name, nombre),
+                  encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_ids_que_usan_contexto(self):
+        f = self.mod._ids_que_usan_contexto
+        self.assertEqual(
+            f("let c = document.getElementById('tetris'); c.getContext('2d');"),
+            {"tetris"})
+        self.assertEqual(
+            f("document.getElementById('x').getContext('2d');"), {"x"})
+        self.assertEqual(
+            f("let s = document.getElementById('score'); s.textContent = 1;"),
+            set())
+
+    def test_ids_que_usan_value(self):
+        f = self.mod._ids_que_usan_value
+        self.assertEqual(f("document.getElementById('nom').value = 'a';"),
+                         {"nom"})
+        self.assertEqual(
+            f("let i = document.getElementById('edad'); i.value = 3;"),
+            {"edad"})
+
+    def test_ensamblar_inserta_link_script_canvas(self):
+        self._escribir("index.html",
+                       "<!DOCTYPE html><html><head><title>t</title></head>"
+                       "<body><script src=\"juego.js\"></script></body></html>")
+        self._escribir("estilos.css", "body { margin: 0; }")
+        self._escribir("juego.js",
+                       "let c = document.getElementById('tablero');\n"
+                       "let ctx = c.getContext('2d');\n")
+        modificados = self.mod._auto_ensamblar_proyecto(
+            ["index.html", "estilos.css", "juego.js"], self.tr, 1)
+        self.assertEqual(modificados, ["index.html"])
+        nuevo = self._leer("index.html")
+        self.assertIn('<link rel="stylesheet" href="estilos.css">', nuevo)
+        self.assertIn('<canvas id="tablero"></canvas>', nuevo)
+        # el canvas DEBE ir antes del script (el DOM existe cuando JS corre)
+        self.assertLess(nuevo.index('<canvas id="tablero">'),
+                        nuevo.index('<script src="juego.js">'))
+        # idempotente: segunda pasada no vuelve a modificar
+        self.assertEqual(self.mod._auto_ensamblar_proyecto(
+            ["index.html", "estilos.css", "juego.js"], self.tr, 2), [])
+
+    def test_auto_corregir_no_toca_span_de_marcador(self):
+        self._escribir("h.html",
+                       '<html><body><span id="score">0</span>'
+                       '<div id="board"></div>'
+                       '<script src="g.js"></script></body></html>')
+        self._escribir("g.js",
+                       "let s = document.getElementById('score');\n"
+                       "s.textContent = '1';\n"
+                       "let b = document.getElementById('board');\n"
+                       "let ctx = b.getContext('2d');\n")
+        self.mod._auto_corregir_consistencia(["h.html", "g.js"], self.tr, 1)
+        nuevo = self._leer("h.html")
+        self.assertIn('<span id="score">', nuevo)
+        self.assertIn('<canvas id="board">', nuevo)
+        self.assertNotIn('<div id="board">', nuevo)
+
+    def test_puerta_autocorrige_div_y_queda_limpia(self):
+        self._escribir("i.html",
+                       '<html><body><div id="c"></div>'
+                       '<script src="j.js"></script></body></html>')
+        self._escribir("j.js",
+                       "let x = document.getElementById('c');\n"
+                       "let ctx = x.getContext('2d');\n"
+                       "ctx.fillRect(0, 0, 10, 10);\n")
+        problemas = self.mod._puerta_de_calidad(["i.html", "j.js"],
+                                                self.tr, 1)
+        self.assertEqual(problemas, [])
+        self.assertIn('<canvas id="c">', self._leer("i.html"))
+
+    def test_puerta_detecta_js_roto_con_node(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        self._escribir("g.html",
+                       '<html><body><canvas id="c"></canvas>'
+                       '<script src="r.js"></script></body></html>')
+        self._escribir("r.js",
+                       "document.getElementById('c').getContext('2d');\n"
+                       "funcionFantasma();\n")
+        problemas = self.mod._puerta_de_calidad(["g.html", "r.js"],
+                                                self.tr, 1)
+        self.assertTrue(any("funcionFantasma" in p or "ReferenceError" in p
+                            for p in problemas), problemas)
+
+    def test_cierre_con_problemas_es_honesto(self):
+        texto = self.mod._cierre_con_problemas(
+            ["a.js"], ["a.js: ReferenceError: x is not defined"], "")
+        self.assertIn("AVISO IMPORTANTE", texto)
+        self.assertIn("ReferenceError", texto)
+        self.assertIn("corrige los errores", texto)
+
+class AutocontinuacionTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("services.tools.bucle", cls)
+        cls.vjs = importar("services.tools.verificador_js", cls)
+        cls.traza = importar("services.tools.traza", cls)
+        cls.ws = importar("utils.workspace", cls)
+        cls.cat = importar("services.tools.catalogo", cls)
+        cls.cat.registrar_catalogo()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._patch = patch.object(
+            self.ws, "cargar_configuracion",
+            return_value={"ruta_archivos": self.tmp.name})
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+        self.tr = self.traza.Traza(guardar_log=False)
+
+    def test_es_error_truncado(self):
+        f = self.mod._es_error_truncado
+        self.assertTrue(f("SyntaxError: Unexpected end of input"))
+        self.assertTrue(f("unterminated string literal"))
+        self.assertFalse(f("ReferenceError: x is not defined"))
+
+    def test_autocontinuar_completa_codigo_cortado(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        with open(os.path.join(self.tmp.name, "t.js"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("let grid = [")
+
+        def generar(msgs):
+            self.assertIn("Continuación exacta", str(msgs[-1]))
+            return "0, 0, 0];\nfunction draw() { return 1; }\ndraw();\n"
+
+        ok = self.mod._autocontinuar_archivo("t.js", generar, self.tr, 1)
+        self.assertTrue(ok)
+        contenido = open(os.path.join(self.tmp.name, "t.js"),
+                         encoding="utf-8").read()
+        self.assertIn("let grid = [0, 0, 0];", contenido)
+        self.assertIn("draw();", contenido)
+
+    def test_nombre_desde_objetivo_especifico(self):
+        f = self.cat.nombre_desde_objetivo
+        objetivo = "Hazme un codigo en javascript para jugar tetris"
+        self.assertEqual(f(objetivo, ".js"), "tetris.js")
+        self.assertEqual(f(objetivo, ".html"), "tetris.html")
+        self.assertTrue(f("guarda mis notas de la reunion", ".txt")
+                        .startswith(("notas", "reunion")))
+
+    def test_bucle_frena_escrituras_identicas_y_cierra_honesto(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+
+        def generar(msgs):
+            contenido = str(msgs[-1].get("content", ""))
+            if "Continuación exacta" in contenido:
+                return "imposible continuar"
+            return ("[TOOL]\nnombre: crear\narchivo: juego.js\ncontenido:\n"
+                    "let grid = [\n[/TOOL]")
+
+        eventos = []
+        res = self.mod.ejecutar_tarea(
+            [{"role": "user", "content": "hazme un juego"}],
+            generar=generar, emitir=eventos.append,
+            objetivo="hazme un juego en javascript", max_pasos=12)
+        self.assertLessEqual(res["pasos"], 10,
+                             f"debió frenar antes de 12 pasos: {res['pasos']}")
+        self.assertIn("AVISO IMPORTANTE", res["respuesta"])
+        self.assertTrue(any("bucle" in str(e.get("texto", "")).lower()
+                            for e in eventos if e.get("tipo") == "aviso"),
+                        "debió avisar del bucle frenado")
+
+class ReensambladoTruncadoTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("services.tools.bucle", cls)
+        cls.cat = importar("services.tools.catalogo", cls)
+        cls.al = importar("services.tools.asistente_local", cls)
+        cls.vjs = importar("services.tools.verificador_js", cls)
+        cls.traza = importar("services.tools.traza", cls)
+        cls.ws = importar("utils.workspace", cls)
+        cls.cat.registrar_catalogo()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._patch = patch.object(
+            self.ws, "cargar_configuracion",
+            return_value={"ruta_archivos": self.tmp.name})
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+        self.tr = self.traza.Traza(guardar_log=False)
+
+    def test_cerrar_pendientes(self):
+        f = self.mod._cerrar_pendientes
+        self.assertEqual(f("let grid = ["), "let grid = []")
+        self.assertEqual(f("function f() { if (x) {"), "function f() { if (x) {}}")
+        self.assertEqual(f('let s = "hola'), 'let s = "hola"')
+        self.assertEqual(f("let a = 1; // completo"), "let a = 1; // completo")
+        self.assertEqual(f("f(1, 2"), "f(1, 2)")
+
+    def test_codigo_suelto_util(self):
+        f = self.mod._codigo_suelto_util
+        codigo = ("function drawGrid() { ctx.clearRect(0,0,300,600); }\n"
+                  "let score = 0;\nfunction move() { score += 1; }\n"
+                  "document.getElementById('x');\n" + "// relleno\n" * 30)
+        self.assertTrue(f(codigo))
+        self.assertEqual(f("Hola, aqui tienes tu juego. Disfrutalo mucho."), "")
+        self.assertEqual(f("```js\nlet x=1;\n```"), "")
+
+    def test_fusionar_codigo_suelto_deja_archivo_valido(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        from utils.workspace import crear_archivo_ws
+        crear_archivo_ws("t.js", "const canvas = document.getElementById('c');\n"
+                                 "const ctx = canvas.getContext('2d');\n"
+                                 "let grid = [", sobrescribir=True)
+        suelto = (";\nlet currentPiece = null;\n"
+                  "function drawGrid() { ctx.clearRect(0, 0, 300, 600);"
+                  " ctx.fillRect(0, 0, 20, 20); }\n"
+                  "drawGrid();\n")
+        ok = self.mod._fusionar_codigo_suelto("t.js", suelto, self.tr, 1)
+        self.assertTrue(ok)
+        from utils.workspace import leer_archivo_ws
+        texto = leer_archivo_ws("t.js")["texto"]
+        self.assertIn("let grid = []", texto)
+        self.assertIn("drawGrid();", texto)
+
+    def test_nombre_desde_objetivo_sobrescribe_reintento(self):
+        from utils.workspace import crear_archivo_ws, leer_archivo_ws
+        crear_archivo_ws("tetris.js", "let grid = [", sobrescribir=True)
+        n = self.cat.nombre_desde_objetivo(
+            "Hazme un codigo en javascript para jugar tetris", ".js",
+            contenido_nuevo="let grid = [")
+        self.assertEqual(n, "tetris.js")  # reintento del mismo archivo roto
+        crear_archivo_ws("tetris.js",
+                         "function tetris() { grid = []; piezas = []; draw(); }",
+                         sobrescribir=True)
+        n2 = self.cat.nombre_desde_objetivo(
+            "Hazme un codigo en javascript para jugar tetris", ".js",
+            contenido_nuevo="function serpiente() { cuerpo = []; manzana = 1; }")
+        self.assertNotEqual(n2, "tetris.js")  # proyecto distinto: no lo pisa
+
+    def test_recordatorio_adaptativo(self):
+        r_sanos = self.al.construir_recordatorio(
+            "tetris", "", ["juego.js"], "")
+        self.assertIn("NO lo vuelvas a escribir", r_sanos)
+        r_rotos = self.al.construir_recordatorio(
+            "tetris", "", ["juego.js"], "", archivos_rotos=["juego.js"])
+        self.assertIn("INCOMPLETOS", r_rotos)
+        self.assertNotIn("NO lo vuelvas a escribir", r_rotos)
+
+    def test_bucle_reensambla_bloque_cortado_con_suelto(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        respuesta = (
+            "[TOOL]\nnombre: crear\narchivo: juego.js\ncontenido:\n"
+            "const canvas = document.getElementById('c');\n"
+            "const ctx = canvas.getContext('2d');\n"
+            "let grid = [\n[/TOOL]\n"
+            "];\nlet score = 0;\n"
+            "function draw() { ctx.clearRect(0, 0, 300, 600);"
+            " ctx.fillRect(0, 0, 20, 20); score += 1; }\n"
+            "draw();\n")
+        secuencia = iter([respuesta, "Listo."])
+        eventos = []
+        res = self.mod.ejecutar_tarea(
+            [{"role": "user", "content": "hazme un juego"}],
+            generar=lambda msgs: next(secuencia),
+            emitir=eventos.append, objetivo="hazme un juego en javascript",
+            max_pasos=6)
+        from utils.workspace import leer_archivo_ws
+        texto = leer_archivo_ws("juego.js")["texto"]
+        self.assertIn("function draw()", texto)
+        ver = self.vjs.verificar_js(texto, "")
+        self.assertTrue(ver[0], ver)
+        self.assertTrue(any("reensambl" in str(e.get("texto", "")).lower()
+                            for e in eventos if e.get("tipo") == "aviso"))
+
+class ReferenciasColgantesTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("services.tools.bucle", cls)
+        cls.traza = importar("services.tools.traza", cls)
+        cls.ws = importar("utils.workspace", cls)
+        cls.cat = importar("services.tools.catalogo", cls)
+        cls.cat.registrar_catalogo()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._patch = patch.object(
+            self.ws, "cargar_configuracion",
+            return_value={"ruta_archivos": self.tmp.name})
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+        self.tr = self.traza.Traza(guardar_log=False)
+
+    def _escribir(self, nombre, texto):
+        with open(os.path.join(self.tmp.name, nombre), "w",
+                  encoding="utf-8") as fh:
+            fh.write(texto)
+
+    def test_script_colgante_se_redirige_al_unico_candidato(self):
+        html = ('<html><body><canvas id="c"></canvas>'
+                '<script src="juego.js"></script></body></html>')
+        self._escribir("i.html", html)
+        self._escribir("tetris.js", "let x = 1;")
+        nuevos = self.mod._reparar_referencias_colgantes(
+            {"i.html": html}, {}, {"tetris.js": "let x = 1;"}, self.tr, 1)
+        self.assertIn('src="tetris.js"', nuevos["i.html"])
+        self.assertNotIn("juego.js", nuevos["i.html"])
+
+    def test_sin_candidato_unico_no_toca(self):
+        html = '<html><body><script src="faltan.js"></script></body></html>'
+        self._escribir("i.html", html)
+        self._escribir("a.js", "let x = 1;")
+        self._escribir("b.js", "let y = 2;")
+        nuevos = self.mod._reparar_referencias_colgantes(
+            {"i.html": html}, {},
+            {"a.js": "let x = 1;", "b.js": "let y = 2;"}, self.tr, 1)
+        self.assertIn("faltan.js", nuevos["i.html"])
+
+    def test_mensaje_correccion_incluye_contexto_y_plantilla(self):
+        self._escribir("app.js", "let a = 1;\nlet b = 2;\nlet c = 3;\n"
+                                 "let d = 4;\nfuncionRota();\nlet e = 5;\n")
+        msg = self.mod._mensaje_correccion_calidad(
+            ["app.js: Error de ejecución en la línea 5 (carga): "
+             "ReferenceError: funcionRota is not defined"])
+        self.assertIn("ERROR AQUÍ", msg)
+        self.assertIn("funcionRota();", msg)
+        self.assertIn("lineas: 5-5", msg)
+        self.assertIn("editar", msg)
+
+class ParserYCanvasDimsTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.proto = importar("services.tools.protocolo", cls)
+        cls.mod = importar("services.tools.bucle", cls)
+        cls.vjs = importar("services.tools.verificador_js", cls)
+        cls.traza = importar("services.tools.traza", cls)
+        cls.ws = importar("utils.workspace", cls)
+        cls.cat = importar("services.tools.catalogo", cls)
+        cls.cat.registrar_catalogo()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._patch = patch.object(
+            self.ws, "cargar_configuracion",
+            return_value={"ruta_archivos": self.tmp.name})
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+        self.tr = self.traza.Traza(guardar_log=False)
+
+    def test_cierre_malformado_no_contamina_contenido(self):
+        texto = ("[TOOL]\nnombre: crear\narchivo: contenido:\n"
+                 "<html><body>hola</body></html>\n[/TOOL\n"
+                 "[TOOL]\nnombre: crear\narchivo: contenido:\n"
+                 "let x = 1;\n[/TOOL]")
+        llamadas = self.proto.extraer_llamadas(texto)
+        self.assertEqual(len(llamadas), 2)
+        for ll in llamadas:
+            for v in ll["params"].values():
+                self.assertNotIn("[/TOOL", str(v))
+        # y limpiar_bloques tampoco deja basura visible
+        limpio = self.proto.limpiar_bloques(texto)
+        self.assertNotIn("[/TOOL", limpio)
+
+    def test_canvas_dimensionado_desde_css(self):
+        html = ('<html><head><style>#tetris { width: 200px; height: 400px; '
+                'border: 1px solid black; }</style></head>'
+                '<body><canvas id="tetris"></canvas>'
+                '<script src="t.js"></script></body></html>')
+        with open(os.path.join(self.tmp.name, "g.html"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(html)
+        with open(os.path.join(self.tmp.name, "t.js"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("let x = 1;")
+        self.mod._auto_ensamblar_proyecto(["g.html", "t.js"], self.tr, 1)
+        nuevo = open(os.path.join(self.tmp.name, "g.html"),
+                     encoding="utf-8").read()
+        self.assertIn('width="200"', nuevo)
+        self.assertIn('height="400"', nuevo)
+
+    def test_arnes_reporta_recursion_infinita(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        js = ("function a() { b(); }\n"
+              "function b() { a(); }\n"
+              "a();\n")
+        ok, detalle = self.vjs.verificar_js(js, "")
+        self.assertFalse(ok)
+        self.assertIn("RECURSIÓN INFINITA", detalle)
+
+class CorreccionQuirurgicaTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("services.tools.bucle", cls)
+        cls.vjs = importar("services.tools.verificador_js", cls)
+        cls.traza = importar("services.tools.traza", cls)
+        cls.ws = importar("utils.workspace", cls)
+        cls.cat = importar("services.tools.catalogo", cls)
+        cls.cat.registrar_catalogo()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._patch = patch.object(
+            self.ws, "cargar_configuracion",
+            return_value={"ruta_archivos": self.tmp.name})
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+        self.tr = self.traza.Traza(guardar_log=False)
+
+    def test_correccion_puntual_aplica_rango_y_verifica(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        js = ("function a() { b(); }\n"
+              "function b() { a(); }\n"
+              "a();\n")
+        with open(os.path.join(self.tmp.name, "r.js"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(js)
+
+        def generar(msgs):
+            user = str(msgs[-1].get("content", ""))
+            self.assertIn("RECURSIÓN", user.upper() + user)  # contexto llega
+            return ("DESDE 1 HASTA 3:\n"
+                    "function a() { return 1; }\n"
+                    "function b() { return a(); }\n"
+                    "b();\n")
+
+        ok = self.mod._corregir_error_puntual(
+            "r.js", 2, "RangeError: Maximum call stack size exceeded - "
+            "RECURSIÓN INFINITA: la línea 2 se llamó 5000 veces",
+            generar, self.tr, 1)
+        self.assertTrue(ok)
+        nuevo = open(os.path.join(self.tmp.name, "r.js"),
+                     encoding="utf-8").read()
+        self.assertIn("return 1;", nuevo)
+
+    def test_puerta_usa_cirugia_cuando_hay_error_puntual(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        with open(os.path.join(self.tmp.name, "g.js"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("let vidas = 3;\nfuncionFantasma();\n")
+
+        def generar(msgs):
+            contenido = str(msgs[-1].get("content", ""))
+            if "Continuación exacta" in contenido:
+                return ""
+            return "DESDE 2 HASTA 2:\nconsole.log('hola');\n"
+
+        problemas = self.mod._puerta_de_calidad(["g.js"], self.tr, 1,
+                                                generar=generar)
+        self.assertEqual(problemas, [])
+        nuevo = open(os.path.join(self.tmp.name, "g.js"),
+                     encoding="utf-8").read()
+        self.assertIn("console.log", nuevo)
+
+class FormatoHibridoTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.proto = importar("services.tools.protocolo", cls)
+        cls.mod = importar("services.tools.bucle", cls)
+        cls.cat = importar("services.tools.catalogo", cls)
+        cls.cat.registrar_catalogo()
+
+    def test_hibrido_contenido_completo_sin_corte(self):
+        raw = ("[TOOL: crear | archivo: juego.js | contenido:\n"
+               "let grid = [];\nfunction f() { return grid[0]; }\nf();\n"
+               "[/TOOL]")
+        lls = self.proto.extraer_llamadas(raw)
+        self.assertEqual(len(lls), 1)
+        self.assertEqual(lls[0]["nombre"], "crear")
+        self.assertEqual(lls[0]["params"].get("archivo"), "juego.js")
+        contenido = lls[0]["params"].get("contenido", "")
+        self.assertIn("let grid = [];", contenido)
+        self.assertIn("f();", contenido)
+        self.assertNotIn("[/TOOL", contenido)
+
+    def test_hibrido_dos_llamadas(self):
+        raw = ("[TOOL: crear | archivo: a.html | contenido:\n<html></html>\n[/TOOL]\n\n"
+               "[TOOL: crear | archivo: a.js | contenido:\nlet x = [1];\n[/TOOL]")
+        lls = self.proto.extraer_llamadas(raw)
+        self.assertEqual(len(lls), 2)
+        self.assertIn("<html></html>", lls[0]["params"]["contenido"])
+        self.assertIn("let x = [1];", lls[1]["params"]["contenido"])
+
+    def test_una_linea_normal_sigue_funcionando(self):
+        lls = self.proto.extraer_llamadas("[TOOL: leer | archivo: x.txt]")
+        self.assertEqual(len(lls), 1)
+        self.assertEqual(lls[0]["nombre"], "leer")
+
+    def test_bloque_normal_sigue_funcionando(self):
+        raw = "[TOOL]\nnombre: crear\narchivo: b.js\ncontenido:\nlet a = [1];\n[/TOOL]"
+        lls = self.proto.extraer_llamadas(raw)
+        self.assertEqual(len(lls), 1)
+        self.assertIn("let a = [1];", lls[0]["params"]["contenido"])
+
+    def test_limpiar_bloques_quita_hibrido(self):
+        raw = ("antes\n[TOOL: crear | archivo: a.js | contenido:\n"
+               "let x = 1;\n[/TOOL]\ndespues")
+        limpio = self.proto.limpiar_bloques(raw)
+        self.assertNotIn("let x = 1;", limpio)
+        self.assertNotIn("[/TOOL", limpio)
+        self.assertIn("antes", limpio)
+        self.assertIn("despues", limpio)
+
+    def test_variante_tramposa_se_rechaza(self):
+        lineas = ["function gameLoop() {", "  hacer();", "}", "gameLoop();"]
+        razon = self.mod._variante_tramposa(
+            "function gameLoop() {\n  // arreglado\n}", lineas, 4, 4)
+        self.assertIn("gameLoop", razon)
+        self.assertEqual(
+            self.mod._variante_tramposa("currentPiece = null;\ngameLoop();",
+                                        lineas, 4, 4), "")
+        # reemplazar la definición ORIGINAL no es trampa
+        razon2 = self.mod._variante_tramposa(
+            "function gameLoop() {\n  if (!p) return;\n}", lineas, 1, 3)
+        self.assertEqual(razon2, "")
+
+class ArregloMecanicoEnEscrituraTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("services.tools.bucle", cls)
+        cls.auto = importar("services.tools.autocorrector", cls)
+        cls.vjs = importar("services.tools.verificador_js", cls)
+        cls.ws = importar("utils.workspace", cls)
+        cls.cat = importar("services.tools.catalogo", cls)
+        cls.cat.registrar_catalogo()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._patch = patch.object(
+            self.ws, "cargar_configuracion",
+            return_value={"ruta_archivos": self.tmp.name})
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+
+    def test_coaccionar_range_flexible(self):
+        f = self.auto.coaccionar
+        self.assertEqual(f("(1, 2)", "range"), (1, 2))
+        self.assertEqual(f("10 a 20", "range"), (10, 20))
+        self.assertEqual(f("5", "range"), (5, 5))
+        self.assertEqual(f("[3-9]", "range"), (3, 9))
+        self.assertEqual(f("7:12", "range"), (7, 12))
+
+    def test_div_se_convierte_en_canvas_al_escribir_el_js(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        html = ('<html><body><div id="board"></div>'
+                '<script src="j.js"></script></body></html>')
+        js = ("const c = document.getElementById('board');\n"
+              "const ctx = c.getContext('2d');\n"
+              "ctx.fillRect(0, 0, 10, 10);\n")
+        respuesta = (
+            "[TOOL]\nnombre: crear\narchivo: a.html\ncontenido:\n"
+            + html + "\n[/TOOL]\n"
+            "[TOOL]\nnombre: crear\narchivo: j.js\ncontenido:\n"
+            + js + "\n[/TOOL]\nListo, creé el juego.")
+        secuencia = iter([respuesta, "Listo."])
+        eventos = []
+        res = self.mod.ejecutar_tarea(
+            [{"role": "user", "content": "hazme un juego"}],
+            generar=lambda msgs: next(secuencia),
+            emitir=eventos.append, objetivo="hazme un juego", max_pasos=6)
+        nuevo_html = open(os.path.join(self.tmp.name, "a.html"),
+                          encoding="utf-8").read()
+        self.assertIn('<canvas id="board">', nuevo_html)
+        self.assertNotIn("<div", nuevo_html)
+        self.assertNotIn("AVISO IMPORTANTE", res["respuesta"])
+
+class RangoFuncionTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("services.tools.bucle", cls)
+
+    def test_rango_funcion_contenedora(self):
+        lineas = [
+            "let x = 1;",                      # 1
+            "function gameLoop() {",           # 2
+            "    if (a) {",                    # 3
+            "        draw();",                 # 4
+            "    } else {",                    # 5
+            "        gameLoop();",             # 6
+            "    }",                           # 7
+            "}",                               # 8
+            "gameLoop();",                     # 9
+        ]
+        self.assertEqual(self.mod._rango_funcion_contenedora(lineas, 6), (2, 8))
+        self.assertIsNone(self.mod._rango_funcion_contenedora(lineas, 1))
+
+    def test_parsear_variantes_usa_rango_default(self):
+        v = self.mod._parsear_variantes_reemplazo(
+            "function f() { return 1; }", 6, rango_default=(2, 8))
+        self.assertEqual(v[0][0], 2)
+        self.assertEqual(v[0][1], 8)
+
+class RecursionMecanicaTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("services.tools.bucle", cls)
+        cls.vjs = importar("services.tools.verificador_js", cls)
+        cls.traza = importar("services.tools.traza", cls)
+        cls.ws = importar("utils.workspace", cls)
+        cls.cat = importar("services.tools.catalogo", cls)
+        cls.cat.registrar_catalogo()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._patch = patch.object(
+            self.ws, "cargar_configuracion",
+            return_value={"ruta_archivos": self.tmp.name})
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+        self.tr = self.traza.Traza(guardar_log=False)
+
+    def test_repara_bucle_de_juego_con_guarda(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        js = (
+            "let pieza = null;\n"
+            "let tablero = [0, 0, 0, 0];\n"
+            "function nueva() { return 1; }\n"
+            "function puede() { return pieza !== null && pieza < 3; }\n"
+            "function bucle() {\n"
+            "    if (!pieza) {\n"
+            "        pieza = nueva();\n"
+            "    }\n"
+            "    pieza += 1;\n"
+            "    if (puede()) {\n"
+            "        setTimeout(bucle, 10);\n"
+            "    } else {\n"
+            "        bucle();\n"
+            "    }\n"
+            "}\n"
+            "bucle();\n")
+        with open(os.path.join(self.tmp.name, "s.js"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(js)
+        ok_antes, det = self.vjs.verificar_js(js, "")
+        self.assertFalse(ok_antes)
+        self.assertIn("call stack", det.lower())
+        import re as _re
+        m = _re.search(r"l[íi]nea (\d+)", det)
+        reparado = self.mod._reparar_recursion_de_reinicio(
+            "s.js", int(m.group(1)), self.tr, 1)
+        self.assertTrue(reparado)
+        nuevo = open(os.path.join(self.tmp.name, "s.js"),
+                     encoding="utf-8").read()
+        self.assertIn("pieza = null;", nuevo)
+        ok_despues, det2 = self.vjs.verificar_js(nuevo, "")
+        self.assertTrue(ok_despues, det2)
+
+    def test_no_toca_funciones_sin_guarda(self):
+        js = ("function f(n) {\n"
+              "    if (n <= 0) { return; }\n"
+              "    f(n);\n"   # recursion sin guarda de estado nullable
+              "}\n"
+              "f(5);\n")
+        with open(os.path.join(self.tmp.name, "r.js"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(js)
+        self.assertFalse(self.mod._reparar_recursion_de_reinicio(
+            "r.js", 3, self.tr, 1))
+
+class NumerosLineaTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.proto = importar("services.tools.protocolo", cls)
+
+    def test_quita_prefijos_cuando_mayoria(self):
+        texto = "  1| const a = 1;\n  2| const b = 2;\n  3| f(a, b);"
+        self.assertEqual(self.proto.quitar_numeros_de_linea(texto),
+                         "const a = 1;\nconst b = 2;\nf(a, b);")
+
+    def test_no_toca_codigo_normal(self):
+        texto = "let x = 1;\nlet y = x | 2;\nconsole.log(y);"
+        self.assertEqual(self.proto.quitar_numeros_de_linea(texto), texto)
+
+    def test_mixto_minoritario_no_pela(self):
+        texto = "a = 1;\n  2| b = 2;\nc = 3;"
+        self.assertEqual(self.proto.quitar_numeros_de_linea(texto), texto)
+
+class ReintentoLlamadaIncompletaTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("services.tools.bucle", cls)
+        cls.ws = importar("utils.workspace", cls)
+        cls.cat = importar("services.tools.catalogo", cls)
+        cls.cat.registrar_catalogo()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._patch = patch.object(
+            self.ws, "cargar_configuracion",
+            return_value={"ruta_archivos": self.tmp.name})
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+
+    def test_pide_reenvio_de_llamada_incompleta(self):
+        with open(os.path.join(self.tmp.name, "j.js"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("let vidas = 3;\n")
+        incompleta = "[TOOL: editar | archivo: j.js | lineas: 1-1 | nuevo: ```javascript\nlet vidas = 5;"
+        secuencia = iter([
+            incompleta,
+            "",  # la continuación no aporta nada → se pasa al reenvío
+            "[TOOL]\nnombre: editar\narchivo: j.js\nlineas: 1-1\n"
+            "nuevo:\nlet vidas = 5;\n[/TOOL]\nListo.",
+        ])
+        eventos = []
+        res = self.mod.ejecutar_tarea(
+            [{"role": "user", "content": "cambia vidas"}],
+            generar=lambda msgs: next(secuencia),
+            emitir=eventos.append, objetivo="modifica el juego", max_pasos=6)
+        avisos = [str(e.get("texto", "")) for e in eventos
+                  if e.get("tipo") == "aviso"]
+        self.assertTrue(any("incompleta" in a for a in avisos), avisos)
+        contenido = open(os.path.join(self.tmp.name, "j.js"),
+                         encoding="utf-8").read()
+        self.assertIn("let vidas = 5;", contenido)
+
+class ArnesV2Tests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.vjs = importar("services.tools.verificador_js", cls)
+        cls.mod = importar("services.tools.bucle", cls)
+        cls.cache = importar("services.tools.cache_proyecto", cls)
+        cls.traza = importar("services.tools.traza", cls)
+        cls.ws = importar("utils.workspace", cls)
+        cls.cat = importar("services.tools.catalogo", cls)
+        cls.cat.registrar_catalogo()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._patch = patch.object(
+            self.ws, "cargar_configuracion",
+            return_value={"ruta_archivos": self.tmp.name})
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+        self.tr = self.traza.Traza(guardar_log=False)
+        self.html = '<html><body><canvas id="c"></canvas></body></html>'
+
+    def test_1_juego_sano_con_eventos_pasa(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        js = ("const ctx = document.getElementById('c').getContext('2d');\n"
+              "let x = 0;\n"
+              "document.addEventListener('keydown', (e) => {"
+              " if (e.key === 'ArrowLeft') { x -= 10; } e.preventDefault(); });\n"
+              "function loop(t) { ctx.clearRect(0,0,300,150);"
+              " ctx.fillRect(x,0,20,20); requestAnimationFrame(loop); }\n"
+              "requestAnimationFrame(loop);\n")
+        ok, det = self.vjs.verificar_js(js, self.html, ticks=25)
+        self.assertTrue(ok, det)
+        self.assertGreaterEqual(int(re.search(r"(\d+) ticks", det).group(1)), 25)
+        self.assertIn("eventos", det)
+
+    def test_2_dibuja_solo_en_raf_pasa(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        js = ("const ctx = document.getElementById('c').getContext('2d');\n"
+              "function loop() { ctx.fillRect(0,0,5,5);"
+              " requestAnimationFrame(loop); }\n"
+              "requestAnimationFrame(loop);\n")
+        ok, det = self.vjs.verificar_js(js, self.html, ticks=10)
+        self.assertTrue(ok, det)
+        self.assertGreaterEqual(int(re.search(r"(\d+) llamadas de dibujo", det).group(1)), 10)
+
+    def test_3_sin_ninguna_llamada_de_dibujo_falla(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        js = ("const ctx = document.getElementById('c').getContext('2d');\n"
+              "let s = 0;\nsetInterval(() => { s += 1; }, 50);\n")
+        ok, det = self.vjs.verificar_js(js, self.html, ticks=10)
+        self.assertFalse(ok)
+        self.assertIn("sin dibujo", det)
+
+    def test_4_error_real_en_handler_es_fallo_duro(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        js = ("const ctx = document.getElementById('c').getContext('2d');\n"
+              "document.addEventListener('keydown', () => { funcionRota(); });\n"
+              "function loop() { ctx.fillRect(0,0,5,5);"
+              " requestAnimationFrame(loop); }\n"
+              "requestAnimationFrame(loop);\n")
+        ok, det = self.vjs.verificar_js(js, self.html, ticks=10)
+        self.assertFalse(ok, det)
+        self.assertIn("funcionRota", det)
+
+    def test_5_raf_infinito_no_cuelga(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        js = ("const ctx = document.getElementById('c').getContext('2d');\n"
+              "function loop() { ctx.fillRect(0,0,1,1);"
+              " requestAnimationFrame(loop); }\nloop();\n")
+        t0 = time.time()
+        ok, _det = self.vjs.verificar_js(js, self.html, ticks=20)
+        self.assertTrue(ok)
+        self.assertLess(time.time() - t0, 30)
+
+    def test_6_interval_ejecuta_una_vez_por_tick(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        js = ("const ctx = document.getElementById('c').getContext('2d');\n"
+              "setInterval(() => { ctx.fillRect(0,0,5,5); }, 100);\n")
+        ok, det = self.vjs.verificar_js(js, self.html, ticks=10)
+        self.assertTrue(ok, det)
+        self.assertGreaterEqual(int(re.search(r"(\d+) llamadas de dibujo", det).group(1)), 10)
+
+
+class CirugiaAlternaTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("services.tools.bucle", cls)
+        cls.vjs = importar("services.tools.verificador_js", cls)
+        cls.cache = importar("services.tools.cache_proyecto", cls)
+        cls.traza = importar("services.tools.traza", cls)
+        cls.ws = importar("utils.workspace", cls)
+        cls.cat = importar("services.tools.catalogo", cls)
+        cls.cat.registrar_catalogo()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._patch = patch.object(
+            self.ws, "cargar_configuracion",
+            return_value={"ruta_archivos": self.tmp.name})
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+        self.tr = self.traza.Traza(guardar_log=False)
+
+    def test_7_alterno_arregla_en_segunda_ronda(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        with open(os.path.join(self.tmp.name, "g.js"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("let vidas = 3;\nfuncionRota();\n")
+        conteo = {"generar": 0, "alterno": 0}
+
+        def generar(msgs):
+            conteo["generar"] += 1
+            return "DESDE 2 HASTA 2:\ntambienRota();"
+
+        def alterno(msgs):
+            conteo["alterno"] += 1
+            return "DESDE 2 HASTA 2:\nconsole.log('arreglado');"
+
+        ok = self.mod._corregir_error_puntual(
+            "g.js", 2, "ReferenceError: funcionRota is not defined (línea 2)",
+            generar, self.tr, 1, generar_alterno=alterno)
+        self.assertTrue(ok)
+        self.assertEqual(conteo["generar"], 1)
+        self.assertEqual(conteo["alterno"], 1)
+        nuevo = open(os.path.join(self.tmp.name, "g.js"),
+                     encoding="utf-8").read()
+        self.assertIn("console.log", nuevo)
+        self.assertNotIn("tambienRota", nuevo)  # variante fallida revertida
+
+    def test_8_presupuesto_lento_limita_a_un_candidato(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        with open(os.path.join(self.tmp.name, "g.js"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("let vidas = 3;\nfuncionRota();\n")
+        pres = {"lento": True, "max_candidatos": 1, "max_rondas": 2,
+                "segundos_por_ronda": 60}
+
+        def generar(msgs):
+            return ("VARIANTE 1:\nDESDE 2 HASTA 2:\nrotaOtraVez();\n\n"
+                    "VARIANTE 2:\nDESDE 2 HASTA 2:\nconsole.log('buena');")
+
+        avisos = []
+        tr2 = self.traza.Traza(emitir=avisos.append, guardar_log=False)
+        ok = self.mod._corregir_error_puntual(
+            "g.js", 2, "ReferenceError: funcionRota (línea 2)", generar,
+            tr2, 1, presupuesto=pres)
+        self.assertFalse(ok)  # solo prueba VARIANTE 1 (falla), nunca la 2
+        probadas = sum(1 for e in avisos if e.get("tipo") == "aviso"
+                       and "revirtió" in e.get("texto", ""))
+        self.assertEqual(probadas, 2)  # 1 candidata × 2 rondas
+        # archivo intacto (nunca peor que antes)
+        contenido = open(os.path.join(self.tmp.name, "g.js"),
+                         encoding="utf-8").read()
+        self.assertIn("funcionRota();", contenido)
+
+    def test_9_rendimiento_persistente_dos_lentas_marcan(self):
+        self.cache.resetear_rendimiento()
+        d = self.cache.registrar_rendimiento(10.0, 90.0)
+        self.assertFalse(d["equipo_lento"])
+        d = self.cache.registrar_rendimiento(100.0, 90.0)
+        self.assertFalse(d["equipo_lento"])   # 1ª lenta: aún no
+        d = self.cache.registrar_rendimiento(95.0, 90.0)
+        self.assertTrue(d["equipo_lento"])    # 2ª lenta seguida: marcado
+        d = self.cache.registrar_rendimiento(5.0, 90.0)
+        self.assertTrue(d["equipo_lento"])    # latch hasta reset
+        self.assertEqual(d["generaciones_lentas"], 0)
+        self.assertTrue(self.cache.resetear_rendimiento())
+        self.assertFalse(self.cache.cargar_rendimiento()["equipo_lento"])
+
+    def test_10_presupuesto_inicial_lee_flag_inyectado(self):
+        self.cache.registrar_rendimiento(100.0, 90.0)
+        self.cache.registrar_rendimiento(100.0, 90.0)
+        pres = self.mod._presupuesto_inicial()
+        self.assertTrue(pres["lento"])
+        self.assertEqual(pres["max_candidatos"], 1)
+        self.cache.resetear_rendimiento()
+        pres2 = self.mod._presupuesto_inicial()
+        self.assertFalse(pres2["lento"])
+        self.assertEqual(pres2["max_candidatos"], 2)
+
+class PrevioSanoTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("services.tools.bucle", cls)
+        cls.vjs = importar("services.tools.verificador_js", cls)
+
+    def test_previo_sano_exige_solo_sintaxis(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        # Parseable pero con error de ejecución → base sana (restaurable)
+        self.assertTrue(self.mod._contenido_previo_sano(
+            "funcionInexistente();", "x.js"))
+        # Sintaxis rota → no sana
+        self.assertFalse(self.mod._contenido_previo_sano(
+            "let x = ;", "x.js"))
+        # Python: solo sintaxis
+        self.assertTrue(self.mod._contenido_previo_sano(
+            "def f():\n    return undefined_var\n", "x.py"))
+        self.assertFalse(self.mod._contenido_previo_sano(
+            "def f(:\n", "x.py"))
+
+class ReparadorNuloTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("services.tools.bucle", cls)
+        cls.vjs = importar("services.tools.verificador_js", cls)
+        cls.traza = importar("services.tools.traza", cls)
+        cls.ws = importar("utils.workspace", cls)
+        cls.cat = importar("services.tools.catalogo", cls)
+        cls.cat.registrar_catalogo()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._patch = patch.object(
+            self.ws, "cargar_configuracion",
+            return_value={"ruta_archivos": self.tmp.name})
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+        self.tr = self.traza.Traza(guardar_log=False)
+
+    def test_inserta_guarda_defensiva_y_verifica(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        js = ("let pieza = null;\n"
+              "function dibujar() {\n"
+              "    pieza.shape.forEach((f) => f);\n"
+              "}\n"
+              "dibujar();\n")
+        with open(os.path.join(self.tmp.name, "n.js"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(js)
+        ok0, det0 = self.vjs.verificar_js(js, "")
+        self.assertFalse(ok0)
+        self.assertTrue(self.mod._es_error_nulo(det0), det0)
+        import re as _re
+        numero = int(_re.search(r"l[íi]nea (\d+)", det0).group(1))
+        reparado = self.mod._reparar_acceso_a_nulo("n.js", numero, det0,
+                                                   self.tr, 1)
+        self.assertTrue(reparado)
+        nuevo = open(os.path.join(self.tmp.name, "n.js"),
+                     encoding="utf-8").read()
+        self.assertIn("if (!pieza) { return; }", nuevo)
+        ok1, det1 = self.vjs.verificar_js(nuevo, "")
+        self.assertTrue(ok1, det1)
+
+    def test_no_repara_si_no_hay_funcion(self):
+        js = "let x = null;\nx.valor.foo();\n"
+        with open(os.path.join(self.tmp.name, "t.js"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(js)
+        self.assertFalse(self.mod._reparar_acceso_a_nulo(
+            "t.js", 2, "Cannot read properties of null (reading 'foo')",
+            self.tr, 1))
+
+    def test_cadena_de_guardas_null(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        js = ("let a = null;\n"
+              "let b = null;\n"
+              "function f1() { return a.x; }\n"
+              "function f2() { return b.y; }\n"
+              "f1();\n"
+              "f2();\n")
+        with open(os.path.join(self.tmp.name, "c.js"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(js)
+        ok0, det0 = self.vjs.verificar_js(js, "")
+        self.assertFalse(ok0)
+        reparado = self.mod._reparar_nulos_en_cadena("c.js", det0, self.tr, 1)
+        self.assertTrue(reparado)
+        nuevo = open(os.path.join(self.tmp.name, "c.js"),
+                     encoding="utf-8").read()
+        self.assertIn("if (!a) { return; }", nuevo)
+        self.assertIn("if (!b) { return; }", nuevo)
+
+class RegeneracionBestOfNTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("services.tools.bucle", cls)
+        cls.vjs = importar("services.tools.verificador_js", cls)
+        cls.traza = importar("services.tools.traza", cls)
+        cls.ws = importar("utils.workspace", cls)
+        cls.cat = importar("services.tools.catalogo", cls)
+        cls.cat.registrar_catalogo()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._patch = patch.object(
+            self.ws, "cargar_configuracion",
+            return_value={"ruta_archivos": self.tmp.name})
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+        self.tr = self.traza.Traza(guardar_log=False)
+        self.html = '<html><body><canvas id="c"></canvas></body></html>'
+        with open(os.path.join(self.tmp.name, "g.html"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(self.html)
+        self.roto = ("const ctx = document.getElementById('c').getContext('2d');\n"
+                     "let pieza = null;\n"
+                     "function dibujar() { pieza.shape.forEach(f => f); }\n"
+                     "dibujar();\n")
+        with open(os.path.join(self.tmp.name, "g.js"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(self.roto)
+        self.bueno = ("const ctx = document.getElementById('c').getContext('2d');\n"
+                      "let x = 0;\n"
+                      "function loop() { ctx.clearRect(0,0,300,150);"
+                      " ctx.fillRect(x, 0, 20, 20); x += 1;"
+                      " requestAnimationFrame(loop); }\n"
+                      "loop();\n")
+
+    def test_best_of_n_instala_candidato_que_pasa(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        respuestas = iter([
+            "Aquí está el código:\n```javascript\nlet z = ;\n```\n",  # syntax inválida
+            self.bueno,
+        ])
+        ok = self.mod._regenerar_archivo_completo(
+            "g.js", "TypeError: pieza.shape", "hazme un juego",
+            lambda msgs: next(respuestas), self.html, self.tr, 1,
+            presupuesto={"max_candidatos": 2})
+        self.assertTrue(ok)
+        instalado = open(os.path.join(self.tmp.name, "g.js"),
+                         encoding="utf-8").read()
+        self.assertIn("requestAnimationFrame(loop)", instalado)
+        ver = self.vjs.verificar_js(instalado, self.html)
+        self.assertTrue(ver[0], ver)
+
+    def test_si_todos_fallan_mantiene_original(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        ok = self.mod._regenerar_archivo_completo(
+            "g.js", "TypeError: pieza.shape", "hazme un juego",
+            lambda msgs: "function incompleta() { let x = [; }",
+            self.html, self.tr, 1, presupuesto={"max_candidatos": 2})
+        self.assertFalse(ok)
+        contenido = open(os.path.join(self.tmp.name, "g.js"),
+                         encoding="utf-8").read()
+        self.assertEqual(contenido, self.roto)  # intacto, nunca peor
+
+    def test_ignora_prosa_y_ecos_del_original(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        respuestas = iter([
+            "Lo siento, no puedo reescribir el archivo completo.",
+            self.roto,       # eco idéntico al original → se ignora
+            self.bueno,
+        ])
+        ok = self.mod._regenerar_archivo_completo(
+            "g.js", "TypeError", "juego", lambda msgs: next(respuestas),
+            self.html, self.tr, 1, presupuesto={"max_candidatos": 3})
+        self.assertTrue(ok)
+
+    def test_codigo_async_sin_dibujo_es_aviso_no_fallo(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+        js = ("const ctx = document.getElementById('c').getContext('2d');\n"
+              "fetch('datos.json').then(r => r.json()).then(d => {"
+              " ctx.fillRect(0, 0, d.w, d.h); });\n")
+        ok, det = self.vjs.verificar_js(js, self.html, ticks=10)
+        self.assertTrue(ok, det)
+        self.assertIn("async", det.lower())
+
+class ContenidoCrudoTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.proto = importar("services.tools.protocolo", cls)
+        cls.cat = importar("services.tools.catalogo", cls)
+        cls.cat.registrar_catalogo()
+
+    def test_css_content_no_corta_el_contenido(self):
+        raw = ('[TOOL]\nnombre: crear\narchivo: e.css\ncontenido:\n'
+               ':root { --x: 1; }\n'
+               '.carta::before {\n  content: "?";\n  font-weight: 900;\n}\n'
+               '[/TOOL]')
+        lls = self.proto.extraer_llamadas(raw)
+        self.assertEqual(len(lls), 1)
+        params = lls[0]["params"]
+        contenido = params.get("contenido") or params.get("content") or ""
+        self.assertTrue(contenido.startswith(":root"), contenido[:60])
+        self.assertIn('content: "?";', contenido)
+        self.assertIn("font-weight: 900;", contenido)
+
+    def test_js_nombre_objeto_no_corta_el_contenido(self):
+        raw = ('[TOOL]\nnombre: crear\narchivo: a.js\ncontenido:\n'
+               'const cfg = {\n  nombre: "x",\n  texto: "y"\n};\n'
+               'console.log(cfg.nombre);\n[/TOOL]')
+        lls = self.proto.extraer_llamadas(raw)
+        contenido = lls[0]["params"].get("contenido", "")
+        self.assertIn('nombre: "x"', contenido)
+        self.assertIn("console.log", contenido)
+
+    def test_editar_anterior_nuevo_sigue_cortando(self):
+        raw = ('[TOOL]\nnombre: editar\narchivo: a.js\nanterior:\n'
+               'let x = 1;\nnuevo:\nlet x = 2;\n[/TOOL]')
+        lls = self.proto.extraer_llamadas(raw)
+        self.assertEqual(lls[0]["params"]["anterior"], "let x = 1;")
+        self.assertEqual(lls[0]["params"]["nuevo"], "let x = 2;")
+
+class CompletitudTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("services.tools.bucle", cls)
+        cls.ws = importar("utils.workspace", cls)
+        cls.cat = importar("services.tools.catalogo", cls)
+        cls.cat.registrar_catalogo()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._patch = patch.object(
+            self.ws, "cargar_configuracion",
+            return_value={"ruta_archivos": self.tmp.name})
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+
+    def _escribir(self, nombre, texto):
+        with open(os.path.join(self.tmp.name, nombre), "w",
+                  encoding="utf-8") as fh:
+            fh.write(texto)
+
+    def test_detecta_funcion_vacia(self):
+        self._escribir("a.js", "function jugar() {\n    mover();\n}\n"
+                               "function mover() {\n}\n")
+        problemas = self.mod._chequear_completitud(["a.js"])
+        self.assertTrue(any("VACÍA" in p for p in problemas), problemas)
+
+    def test_detecta_marcador_todo(self):
+        self._escribir("b.js", "// TODO: implementar el marcador\nlet x = 1;\n")
+        problemas = self.mod._chequear_completitud(["b.js"])
+        self.assertTrue(any("incompleto" in p for p in problemas), problemas)
+
+    def test_codigo_completo_sin_problemas(self):
+        self._escribir("c.js", "function jugar() {\n    return 1;\n}\n"
+                               "jugar();\n")
+        self.assertEqual(self.mod._chequear_completitud(["c.js"]), [])
+
+    def test_puerta_incluye_completitud(self):
+        traza = importar("services.tools.traza", self)
+        self._escribir("d.js", "function iniciar() {\n}\n")
+        tr = traza.Traza(guardar_log=False)
+        problemas = self.mod._puerta_de_calidad(["d.js"], tr, 1)
+        self.assertTrue(any("VACÍA" in p for p in problemas), problemas)
+
+class TodoterrenoTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("services.tools.bucle", cls)
+        cls.cat = importar("services.tools.catalogo", cls)
+        cls.al = importar("services.tools.asistente_local", cls)
+        cls.traza = importar("services.tools.traza", cls)
+        cls.ws = importar("utils.workspace", cls)
+        cls.cat.registrar_catalogo()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._patch = patch.object(
+            self.ws, "cargar_configuracion",
+            return_value={"ruta_archivos": self.tmp.name})
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+        self.tr = self.traza.Traza(guardar_log=False)
+
+    def _escribir(self, nombre, texto):
+        ruta = os.path.join(self.tmp.name, nombre)
+        os.makedirs(os.path.dirname(ruta), exist_ok=True)
+        with open(ruta, "w", encoding="utf-8") as fh:
+            fh.write(texto)
+
+    def test_json_xml_reales(self):
+        f = self.al.verificar_estatico
+        self.assertTrue(f("json", '{"a": 1, "b": [1,2]}')[0])
+        self.assertFalse(f("json", '{a: 1,}')[0])
+        self.assertTrue(f("xml", "<raiz><a/></raiz>")[0])
+        self.assertFalse(f("xml", "<raiz><a></raiz>")[0])
+        self.assertTrue(f("sql", "CREATE TABLE t (id INT);")[0])
+        self.assertFalse(f("sql", "hola mundo")[0])
+
+    def test_sql_ejecutar_real(self):
+        r = self.cat._h_sql_ejecutar({
+            "base": "db/tienda.db",
+            "sql": ("CREATE TABLE productos(id INTEGER PRIMARY KEY, "
+                    "nombre TEXT, precio REAL);"
+                    "INSERT INTO productos(nombre, precio) "
+                    "VALUES ('A', 10.5), ('B', 7.25);")})
+        self.assertTrue(r.startswith("OK"), r)
+        self.assertTrue(os.path.exists(
+            os.path.join(self.tmp.name, "db", "tienda.db")))
+        r2 = self.cat._h_sql_ejecutar({
+            "base": "db/tienda.db",
+            "sql": "SELECT nombre, precio FROM productos ORDER BY precio DESC;"})
+        self.assertIn("A | 10.5", r2)
+        r3 = self.cat._h_sql_ejecutar({"base": "x.db",
+                                       "sql": "SELECT * FROM noexiste;"})
+        self.assertTrue(r3.startswith("ERROR"), r3)
+
+    def test_falso_positivo_main_biblioteca(self):
+        f = self.mod._es_falso_positivo_compilado
+        self.assertTrue(f("Could not find or load main class Foo"))
+        self.assertTrue(f("undefined reference to `main'"))
+        self.assertFalse(f("error: ';' expected"))
+
+    def test_elementos_faltantes_por_uso(self):
+        html = '<html><body><script src="app.js"></script></body></html>'
+        js = ("const err = document.getElementById('msg-error');\n"
+              "err.textContent = 'x';\n"
+              "const campo = document.getElementById('campo');\n"
+              "campo.value = '1';\n"
+              "document.getElementById('boton').addEventListener('click', f);\n"
+              "function f() {}\n"
+              "const c = document.getElementById('lienzo');\n"
+              "c.getContext('2d');\n")
+        self._escribir("p.html", html)
+        self._escribir("app.js", js)
+        self.mod._auto_ensamblar_proyecto(["p.html", "app.js"], self.tr, 1)
+        nuevo = open(os.path.join(self.tmp.name, "p.html"),
+                     encoding="utf-8").read()
+        self.assertIn('<div id="msg-error">', nuevo)
+        self.assertIn('<input id="campo"', nuevo)
+        self.assertIn('<button id="boton">', nuevo)
+        self.assertIn('<canvas id="lienzo">', nuevo)
+        self.assertLess(nuevo.index('<canvas id="lienzo">'),
+                        nuevo.index('<script src="app.js">'))
+
+    def test_anuncia_continuacion(self):
+        f = self.mod._anuncia_continuacion
+        self.assertTrue(f("Ahí están, en la carpeta. Los leo."))
+        self.assertTrue(f("Voy a revisar los ids del HTML."))
+        self.assertFalse(f("Listo. Guardé juego.html y juego.js."))
+        self.assertFalse(f(""))
+
+    def test_narracion_no_corta_el_turno(self):
+        with open(os.path.join(self.tmp.name, "a.js"), "w") as fh:
+            pass
+        paso1 = ("[TOOL]\nnombre: crear\narchivo: a.js\ncontenido:\n"
+                 "let x = 1;\n[/TOOL]")
+        secuencia = iter([paso1,
+                          "Ahí están los archivos. Los leo para confirmar.",
+                          "Listo, todo funciona correctamente."])
+        eventos = []
+        res = self.mod.ejecutar_tarea(
+            [{"role": "user", "content": "hazme algo"}],
+            generar=lambda msgs: next(secuencia),
+            emitir=eventos.append, objetivo="hazme un script", max_pasos=8)
+        self.assertTrue(any("narr" in str(e.get("texto", "")).lower()
+                            for e in eventos if e.get("tipo") == "aviso"),
+                        [e for e in eventos if e.get("tipo") == "aviso"])
+        self.assertIn("Listo", res["respuesta"])
+
+    def test_referencias_en_subcarpeta(self):
+        self._escribir("proyecto/index.html",
+                       '<html><body><script src="app.js"></script></body></html>')
+        self._escribir("proyecto/app.js", "let x = 1;\n")
+        problemas = self.mod._chequear_consistencia_proyecto(
+            ["proyecto/index.html", "proyecto/app.js"])
+        self.assertEqual(problemas, [])
+
+class RespuestaCortadaTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("services.tools.bucle", cls)
+        cls.vjs = importar("services.tools.verificador_js", cls)
+        cls.ws = importar("utils.workspace", cls)
+        cls.cat = importar("services.tools.catalogo", cls)
+        cls.cat.registrar_catalogo()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._patch = patch.object(
+            self.ws, "cargar_configuracion",
+            return_value={"ruta_archivos": self.tmp.name})
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+
+    def test_continuacion_fusiona_bloque_cortado(self):
+        secuencia = iter([
+            "[TOOL]\nnombre: crear\narchivo: a.js\ncontenido:\nlet x = [",
+            "1, 2];\nconsole.log(x);\n[/TOOL]",
+            "Listo, creado el archivo.",
+        ])
+        eventos = []
+        res = self.mod.ejecutar_tarea(
+            [{"role": "user", "content": "hazme un script"}],
+            generar=lambda msgs: next(secuencia),
+            emitir=eventos.append, objetivo="hazme un script", max_pasos=6)
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "a.js")))
+        contenido = open(os.path.join(self.tmp.name, "a.js"),
+                         encoding="utf-8").read()
+        self.assertIn("let x = [1, 2];", contenido)
+        self.assertIn("console.log", contenido)
+        self.assertTrue(any("cortada" in str(e.get("texto", ""))
+                            for e in eventos if e.get("tipo") == "aviso"))
+
+    def test_salida_en_falso_con_solo_carpeta(self):
+        secuencia = iter([
+            "[TOOL: mkdir | nombre: proy]",
+            "Listo, completado.",
+            "[TOOL]\nnombre: crear\narchivo: proy/app.js\ncontenido:\n"
+            "let x = 1;\n[/TOOL]",
+            "Listo ahora sí, archivo creado.",
+        ])
+        eventos = []
+        res = self.mod.ejecutar_tarea(
+            [{"role": "user", "content": "hazme un script"}],
+            generar=lambda msgs: next(secuencia),
+            emitir=eventos.append, objetivo="hazme un script", max_pasos=8)
+        self.assertTrue(any("sin haber creado" in str(e.get("texto", ""))
+                            for e in eventos if e.get("tipo") == "aviso"))
+        self.assertIn("proy/app.js", [a.replace("\\", "/")
+                                      for a in res["archivos"]])
+        self.assertNotIn("proy", res["archivos"])
+
+class ArnesV3Tests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.vjs = importar("services.tools.verificador_js", cls)
+
+    def setUp(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+
+    def test_handler_con_referenceerror_es_fallo_duro(self):
+        html = '<html><body><canvas id="c"></canvas></body></html>'
+        js = ("const ctx = document.getElementById('c').getContext('2d');\n"
+              "document.addEventListener('keydown', () => { funcionInexistente(); });\n"
+              "function loop() { ctx.fillRect(0,0,5,5); requestAnimationFrame(loop); }\n"
+              "requestAnimationFrame(loop);\n")
+        ok, det = self.vjs.verificar_js(js, html, ticks=10)
+        self.assertFalse(ok, det)
+        self.assertIn("funcionInexistente", det)
+
+    def test_relleno_de_inputs_ejercita_la_logica(self):
+        html = ('<html><body><input id="expr" type="number">'
+                '<button id="go"></button><canvas id="c"></canvas></body></html>')
+        js = ("const ctx = document.getElementById('c').getContext('2d');\n"
+              "const entrada = document.getElementById('expr');\n"
+              "document.getElementById('go').addEventListener('click', () => {\n"
+              "  const v = parseFloat(entrada.value);\n"
+              "  if (!isNaN(v)) { ctx.fillRect(0, 0, v, v); }\n"
+              "});\n"
+              "ctx.fillRect(0,0,1,1);\n")
+        ok, det = self.vjs.verificar_js(js, html, ticks=5)
+        self.assertTrue(ok, det)
+        # con los rellenos numéricos (2, 5, -3) el click debió dibujar de más
+        draws = int(re.search(r"(\d+) llamadas de dibujo", det).group(1))
+        self.assertGreater(draws, 1)
+
+    def test_detector_nan_en_dibujo(self):
+        html = '<html><body><canvas id="c"></canvas></body></html>'
+        js = ("const ctx = document.getElementById('c').getContext('2d');\n"
+              "for (let i = 0; i < 30; i++) { ctx.lineTo(i, NaN); }\n"
+              "ctx.stroke();\n")
+        ok, det = self.vjs.verificar_js(js, html, ticks=5)
+        self.assertFalse(ok)
+        self.assertIn("NaN", det)
+
+    def test_replica_bug_graficadora_math_sin_multiplicado(self):
+        # RÉPLICA EXACTA del incidente: la guarda de multiplicación implícita
+        # rompe Math.sin(x) -> Math.sin*(x) -> NaN en todo.
+        html = ('<html><body><input id="fx" type="text">'
+                '<button id="plot"></button><canvas id="c"></canvas></body></html>')
+        js = (
+            "function compile(expr) {\n"
+            "  let s = expr.replace(/sin/g, 'Math.sin');\n"
+            "  s = s.replace(/([a-zA-Z])(\\()/g, (m, a) => a + '*(');\n"
+            "  return new Function('x', 'Math', 'return (' + s + ');');\n"
+            "}\n"
+            "const ctx = document.getElementById('c').getContext('2d');\n"
+            "const entrada = document.getElementById('fx');\n"
+            "document.getElementById('plot').addEventListener('click', () => {\n"
+            "  const fn = compile(entrada.value || 'x');\n"
+            "  for (let i = 0; i < 50; i++) {\n"
+            "    let y; try { y = fn(i / 10, Math); } catch (e) { y = NaN; }\n"
+            "    if (isFinite(y)) { ctx.lineTo(i, y); }\n"
+            "  }\n"
+            "  ctx.stroke();\n"
+            "});\n"
+            "ctx.fillRect(0,0,1,1);\n")
+        ok, det = self.vjs.verificar_js(js, html, ticks=5)
+        self.assertFalse(ok, det)
+        self.assertIn("Math.sin*", det)  # el cuerpo roto queda evidenciado
+
+    def test_app_de_formulario_sin_canvas_sin_falsos_positivos(self):
+        html = ('<html><body><input id="nom" type="text">'
+                '<input id="edad" type="number">'
+                '<button id="ok"></button><div id="out"></div></body></html>')
+        js = (
+            "const out = document.getElementById('out');\n"
+            "document.getElementById('ok').addEventListener('click', () => {\n"
+            "  const n = document.getElementById('nom').value;\n"
+            "  const e = parseInt(document.getElementById('edad').value, 10) || 0;\n"
+            "  out.textContent = 'Hola ' + n + ' (' + e + ')';\n"
+            "});\n")
+        ok, det = self.vjs.verificar_js(js, html, ticks=5)
+        self.assertTrue(ok, det)
+
+class ToolsSistemaTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.cat = importar("services.tools.catalogo", cls)
+        cls.cat.registrar_catalogo()
+
+    def test_procesos_lista_algo(self):
+        r = self.cat._h_procesos({})
+        self.assertTrue(r.startswith("Procesos abiertos"), r[:80])
+        self.assertIn("MB", r)
+
+    def test_procesos_con_filtro_inexistente(self):
+        r = self.cat._h_procesos({"filtro": "zzz_no_existe_zzz"})
+        self.assertIn("No encontré", r)
+
+    def test_info_sistema(self):
+        r = self.cat._h_info_sistema({})
+        self.assertIn("SO:", r)
+        self.assertIn("RAM:", r)
+        self.assertIn("CPU:", r)
+
+    def test_finalizar_proceso_pide_datos(self):
+        r = self.cat._h_finalizar_proceso({})
+        self.assertTrue(r.startswith("ERROR"), r)
+
+    def test_tools_registradas(self):
+        from services.tools import registro
+        for nombre in ("procesos", "info_sistema", "finalizar_proceso"):
+            self.assertIsNotNone(registro.obtener(nombre), nombre)
+        from services.tools import permisos
+        self.assertFalse(permisos.tool_requiere_confirmacion("procesos"))
+        self.assertFalse(permisos.tool_requiere_confirmacion("info_sistema"))
+        self.assertTrue(permisos.tool_requiere_confirmacion("finalizar_proceso"))
+
+
+class VisionAPIFallbackTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.vision = importar("services.image_vision", cls)
+
+    def test_api_vision_desactivada_sin_modo_api(self):
+        from model import config_manager
+        real = config_manager.cargar_configuracion
+        with patch.object(config_manager, "cargar_configuracion",
+                          return_value={"modo_api_chat": False}):
+            self.assertFalse(self.vision._api_vision_activa())
+
+    def test_descripcion_via_api_sin_config_devuelve_vacio(self):
+        import services.image_vision as iv
+        with patch("model.constantes.obtener_config_api",
+                   return_value={"base_url": "", "api_key": "",
+                                 "modelo_chat": ""}):
+            self.assertEqual(iv._descripcion_via_api("x.png"), "")
+
+class VerificadorVisualTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.vv = importar("services.tools.verificador_visual", cls)
+        cls.mod = importar("services.tools.bucle", cls)
+        cls.traza = importar("services.tools.traza", cls)
+        cls.ws = importar("utils.workspace", cls)
+        cls.cat = importar("services.tools.catalogo", cls)
+        cls.cat.registrar_catalogo()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self._patch = patch.object(
+            self.ws, "cargar_configuracion",
+            return_value={"ruta_archivos": self.tmp.name})
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+        self.tr = self.traza.Traza(guardar_log=False)
+
+    def test_driver_inyectado_con_acciones_y_escapado(self):
+        html = "<html><body><h1>x</h1></body></html>"
+        acciones = [{"click": "#a"}, {"fill": {"selector": "#b", "valor": "2"}},
+                    {"wait": 100}]
+        salida = self.vv._inyectar_driver(html, acciones, True)
+        self.assertIn('"#a"', salida)
+        self.assertIn("</body>", salida)
+        self.assertLess(salida.index("<script>"), salida.index("</body>"))
+        self.assertIn('var RELLENAR = true', salida)
+        # </ dentro del JSON queda escapado (no rompe el HTML)
+        salida2 = self.vv._inyectar_driver(html, [{"fill": {"selector": "#x",
+                                                            "valor": "</script>"}}], False)
+        self.assertNotIn('"valor": "</script>"', salida2)
+        self.assertIn("var RELLENAR = false", salida2)
+
+    def test_botones_del_html_con_etiquetas(self):
+        html = ('<nav><button class="tab" data-tab="g2d">Gráfica 2D</button>'
+                '<button id="plot">Graficar</button></nav>')
+        botones = self.vv.botones_del_html(html)
+        self.assertEqual(len(botones), 2)
+        self.assertEqual(botones[0]["etiqueta"], "Gráfica 2D")
+        self.assertEqual(botones[0]["id"], "")
+        self.assertEqual(botones[1]["id"], "plot")
+        self.assertEqual(botones[1]["etiqueta"], "Graficar")
+
+    def test_estados_automaticos_respetan_tope_y_estado_cero(self):
+        html = "".join(f"<button>b{i}</button>" for i in range(10))
+        estados = self.vv._estados_automaticos(html, 3)
+        self.assertEqual(len(estados), 3)
+        self.assertEqual(estados[0]["acciones"], [])
+        self.assertFalse(estados[0]["rellenar"])
+        self.assertTrue(all(e["rellenar"] for e in estados[1:]))
+        self.assertEqual(estados[1]["acciones"][0]["click"], "1")
+
+    def test_parsear_veredicto_json_y_texto(self):
+        f = self.vv._parsear_veredicto
+        v = f('{"renderizado": true, "canvas_vacio": true, "descripcion": "x", '
+              '"zonas_vacias": ["canvas"], "errores_visibles": []}')
+        self.assertTrue(v["renderizado"])
+        self.assertTrue(v["canvas_vacio"])
+        v2 = f("La página está completamente en blanco, no se ve nada")
+        self.assertFalse(v2["renderizado"])
+        v3 = f('{"renderizado": true, "canvas_vacio": null}')
+        self.assertIsNone(v3["canvas_vacio"])
+
+    def test_capturar_pagina_sin_navegador_devuelve_vacio(self):
+        with patch.object(self.vv, "_ruta_navegador", return_value=""):
+            self.assertEqual(self.vv.capturar_pagina("x.html"), [])
+
+    def test_capturar_pagina_inyecta_y_analiza(self):
+        with open(os.path.join(self.tmp.name, "index.html"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("<html><body><button id='b'>Ir</button></body></html>")
+        pngs = []
+
+        def fake_captura(nav, url, ruta_png, perfil):
+            import base64
+            from PIL import Image
+            Image.new("RGB", (10, 10), (7, 7, 7)).save(ruta_png)
+            pngs.append(ruta_png)
+            return True
+
+        with patch.object(self.vv, "_ruta_navegador",
+                          return_value="C:/falso/chrome.exe"), \
+             patch.object(self.vv, "_ejecutar_captura",
+                          side_effect=fake_captura), \
+             patch.object(self.vv, "vision_disponible", return_value=False):
+            capturas = self.vv.capturar_pagina("index.html", max_estados=2)
+        self.assertEqual(len(capturas), 2)
+        self.assertTrue(all(os.path.exists(c["png"]) for c in capturas))
+        self.assertEqual(capturas[0]["analisis"], {})
+
+    def test_puerta_visual_bloquea_canvas_vacio(self):
+        with open(os.path.join(self.tmp.name, "index.html"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("<html><body><canvas id='c'></canvas></body></html>")
+        captura = [{"estado": 1, "etiqueta": "click «Gráfica 2D»",
+                    "png": "", "analisis": {
+                        "renderizado": True, "canvas_vacio": True,
+                        "descripcion": "el área principal está vacía",
+                        "zonas_vacias": ["canvas"], "errores_visibles": []}}]
+        with patch.object(self.vv, "navegador_disponible", return_value=True), \
+             patch.object(self.vv, "capturar_pagina", return_value=captura):
+            problemas = self.mod._verificacion_visual_proyecto(
+                ["index.html"], self.tr, 1)
+        self.assertTrue(any("VACÍA" in p for p in problemas), problemas)
+
+    def test_puerta_visual_ok_no_bloquea(self):
+        with open(os.path.join(self.tmp.name, "index.html"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("<html><body><canvas id='c'></canvas></body></html>")
+        captura = [{"estado": 1, "etiqueta": "click «Graficar»", "png": "",
+                    "analisis": {"renderizado": True, "canvas_vacio": False,
+                                 "descripcion": "se ve una curva azul",
+                                 "zonas_vacias": [], "errores_visibles": []}}]
+        with patch.object(self.vv, "navegador_disponible", return_value=True), \
+             patch.object(self.vv, "capturar_pagina", return_value=captura):
+            problemas = self.mod._verificacion_visual_proyecto(
+                ["index.html"], self.tr, 1)
+        self.assertEqual(problemas, [])
+
+    def test_tools_captura_registradas(self):
+        from services.tools import registro, permisos
+        for nombre in ("capturar_pagina", "capturar_pantalla"):
+            self.assertIsNotNone(registro.obtener(nombre), nombre)
+            self.assertFalse(permisos.tool_requiere_confirmacion(nombre))
+
+
+class ArnesSelectoresTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.vjs = importar("services.tools.verificador_js", cls)
+
+    def setUp(self):
+        if not self.vjs.node_disponible():
+            self.skipTest("node no disponible")
+
+    def test_clase_sin_id_recibe_clicks(self):
+        # pestaña por clase (sin id) que al clicarla dibuja: debe contar.
+        html = ('<html><body><button class="tab" data-tab="x">Ir</button>'
+                '<canvas id="c"></canvas></body></html>')
+        js = ("const ctx = document.getElementById('c').getContext('2d');\n"
+              "document.querySelectorAll('.tab').forEach(t => "
+              "t.addEventListener('click', () => { ctx.fillRect(0,0,5,5); }));\n")
+        self.assertTrue(True)
+        ok, det = self.vjs.verificar_js(js, html, ticks=5)
+        self.assertTrue(ok, det)
+        self.assertGreaterEqual(
+            int(__import__("re").search(r"(\d+) llamadas de dibujo", det).group(1)), 1)
+
+    def test_dimensiones_canvas_desde_atributos(self):
+        html = '<html><body><canvas id="c" width="900" height="520"></canvas></body></html>'
+        js = ("const c = document.getElementById('c');\n"
+              "const ctx = c.getContext('2d');\n"
+              "const r = c.getBoundingClientRect();\n"
+              "if (r.width > 500) { ctx.fillRect(0, 0, 10, 10); }\n")
+        ok, det = self.vjs.verificar_js(js, html, ticks=3)
+        self.assertTrue(ok, det)
+        self.assertGreaterEqual(
+            int(__import__("re").search(r"(\d+) llamadas de dibujo", det).group(1)), 1)
