@@ -13,9 +13,9 @@ import re
 
 from model.config_manager import cargar_configuracion
 
-MAX_TAMANO_LECTURA = 300_000       # bytes máximos de archivo a leer
-MAX_CARACTERES_LECTURA = 200_000   # caracteres máximos devueltos
-MAX_ITEMS_LISTADO = 200
+MAX_TAMANO_LECTURA = 4_000_000     # bytes máximos de archivo a leer
+MAX_CARACTERES_LECTURA = 2_000_000 # caracteres máximos devueltos
+MAX_ITEMS_LISTADO = 1000
 
 EXTENSIONES_TEXTO = (
     ".txt", ".md", ".markdown", ".py", ".js", ".mjs", ".cjs", ".ts",
@@ -143,15 +143,18 @@ def leer_archivo_ws(nombre: str, max_caracteres: int = MAX_CARACTERES_LECTURA) -
         if _es_documento(ruta):
             from utils.file_reader import extraer_texto_archivo
             texto = extraer_texto_archivo(ruta)
-        elif _es_texto(ruta):
-            with open(ruta, "r", encoding="utf-8", errors="ignore") as f:
-                texto = f.read()
         else:
-            return {
-                "ok": False,
-                "error": f"Formato no soportado para lectura: "
-                         f"{os.path.splitext(ruta)[1] or '(sin extensión)'}",
-            }
+            # Cualquier archivo (sin importar extensión, o sin ella) se intenta
+            # leer como texto. Solo se rechaza si es claramente BINARIO (NUL).
+            with open(ruta, "rb") as f:
+                crudo = f.read()
+            if b"\x00" in crudo[:8192]:
+                return {
+                    "ok": False,
+                    "error": ("El archivo parece binario y no se puede leer "
+                              "como texto."),
+                }
+            texto = crudo.decode("utf-8", errors="ignore")
     except Exception as e:
         return {"ok": False, "error": f"No pude leer el archivo: {e}"}
 

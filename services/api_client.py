@@ -44,7 +44,7 @@ def convertir_mensajes(mensajes) -> list:
 class ClienteAPIOnline:
     def __init__(self, api_key: str, base_url: str, modelo: str,
                  temperature: float = 0.7, max_tokens=None, stop=None,
-                 timeout: float = 60.0):
+                 timeout: float = 180.0):
         self.api_key = (api_key or "").strip()
         self.base_url = (base_url or "").strip().rstrip("/")
         self.modelo = modelo
@@ -117,13 +117,18 @@ class ClienteAPIOnline:
 
         return RespuestaAPI(str(contenido))
 
-    def stream(self, mensajes, on_token, debe_detenerse=None) -> str:
+    def stream(self, mensajes, on_token, debe_detenerse=None,
+               on_reasoning=None) -> str:
         """Generación en streaming (SSE).
 
         Llama a ``on_token(fragmento)`` por cada trozo de texto mientras
         llega y devuelve el texto completo acumulado. Los errores de red o
         de la API lanzan ``ErrorAPI`` igual que en ``invoke``. Con
         ``debe_detenerse()`` activo corta el stream y devuelve lo acumulado.
+
+        ``on_reasoning(fragmento)`` recibe la cadena de razonamiento del
+        modelo (``delta.reasoning_content``, p. ej. DeepSeek) para mostrarla
+        en vivo; no forma parte de la respuesta devuelta.
         """
         def _parar() -> bool:
             try:
@@ -169,9 +174,16 @@ class ClienteAPIOnline:
                     choice = ((trozo.get("choices") or [{}])[0])
                     if choice.get("finish_reason"):
                         finish_reason = choice["finish_reason"]
-                    delta = ((choice.get("delta") or {}).get("content")) or ""
+                    delta_obj = choice.get("delta") or {}
+                    razon = delta_obj.get("reasoning_content") or ""
+                    delta = delta_obj.get("content") or ""
                 except Exception:
                     continue
+                if razon and on_reasoning is not None:
+                    try:
+                        on_reasoning(razon)
+                    except Exception:
+                        pass
                 if delta:
                     acumulado.append(delta)
                     try:

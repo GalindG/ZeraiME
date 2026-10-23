@@ -503,12 +503,13 @@ class CajaEscrituraRapida:
         self._entry_enfocado = False
         self._minimizada = False
         self._arrastre = {"activo": False, "x0": 0, "y0": 0, "v_x0": 0, "v_y0": 0}
+        self._mini_arrastre = {"x0": 0, "y0": 0, "v_x0": 0, "v_y0": 0, "movido": False}
 
         ancho_px = root.esc(self.ANCHO)
         alto_px = root.esc(self.ALTO)
         self.ancho_normal = ancho_px
         self.alto_normal = alto_px
-        self.ancho_mini = root.esc(180)
+        self.ancho_mini = root.esc(40)
         self.alto_mini = root.esc(38)
 
         self.ventana = tk.Toplevel(root)
@@ -619,12 +620,17 @@ class CajaEscrituraRapida:
         self.contenedor_mini.pack_propagate(False)
 
         self.boton_restaurar_caja = ctk.CTkButton(
-            self.contenedor_mini, text="✳ Escribir",
+            self.contenedor_mini, text="✳",
             corner_radius=root.esc(14), fg_color=COLOR_ACENTO, hover_color=COLOR_ACENTO_HOVER,
-            border_width=0, font=ctk.CTkFont(size=root.esc(11), weight="bold"), text_color="#FFFFFF",
-            cursor="hand2", command=self._restaurar_caja,
+            border_width=0, font=ctk.CTkFont(size=root.esc(5), weight="bold"), text_color="#FFFFFF",
+            cursor="hand2",
         )
         self.boton_restaurar_caja.pack(fill="both", expand=True, padx=root.esc(5), pady=root.esc(4))
+
+        for widget in (self.contenedor_mini, self.boton_restaurar_caja):
+            widget.bind("<Button-1>", self._mini_press, add="+")
+            widget.bind("<B1-Motion>", self._mini_motion, add="+")
+            widget.bind("<ButtonRelease-1>", self._mini_release, add="+")
 
         self._actualizar_alpha_objetivo()
         self.ventana.deiconify()
@@ -734,6 +740,40 @@ class CajaEscrituraRapida:
         nuevo_y = max(0, min(nuevo_y, alto_pantalla - alto_ventana))
 
         self.ventana.geometry(f"+{nuevo_x}+{nuevo_y}")
+
+    def _mini_press(self, event):
+        self._mini_arrastre["x0"] = event.x_root
+        self._mini_arrastre["y0"] = event.y_root
+        self._mini_arrastre["v_x0"] = self.ventana.winfo_x()
+        self._mini_arrastre["v_y0"] = self.ventana.winfo_y()
+        self._mini_arrastre["movido"] = False
+
+    def _mini_motion(self, event):
+        dx = event.x_root - self._mini_arrastre["x0"]
+        dy = event.y_root - self._mini_arrastre["y0"]
+
+        if not self._mini_arrastre["movido"] and (abs(dx) > 3 or abs(dy) > 3):
+            self._mini_arrastre["movido"] = True
+
+        if not self._mini_arrastre["movido"]:
+            return
+
+        nuevo_x = self._mini_arrastre["v_x0"] + dx
+        nuevo_y = self._mini_arrastre["v_y0"] + dy
+
+        ancho_pantalla = self.root._ancho_pantalla
+        alto_pantalla = self.root._alto_pantalla
+        ancho_ventana = self.ventana.winfo_width()
+        alto_ventana = self.ventana.winfo_height()
+
+        nuevo_x = max(0, min(nuevo_x, ancho_pantalla - ancho_ventana))
+        nuevo_y = max(0, min(nuevo_y, alto_pantalla - alto_ventana))
+
+        self.ventana.geometry(f"+{nuevo_x}+{nuevo_y}")
+
+    def _mini_release(self, _event=None):
+        if not self._mini_arrastre["movido"]:
+            self._restaurar_caja()
 
     def _enviar(self):
         if self.entry.cget("state") == "disabled":

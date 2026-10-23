@@ -26,7 +26,7 @@ from model.constantes import (
 )
 from model.config_manager import guardar_configuracion
 from services.background_monitor import SystemMonitor
-from services.image_vision import generar_descripcion_visual
+from services.image_vision import generar_descripcion_visual, PROMPT_ARTE
 from services.context_injector import inyectar_identidad_oculta
 from services.file_search_engine import (
     FileIndexer, interpretar_consulta, buscar_por_nombre,
@@ -99,6 +99,8 @@ class ChatTab(ctk.CTkFrame):
         self._mensajes: list[dict] = []
         # Estado del streaming de respuesta (texto progresivo).
         self._cola_stream = queue.Queue()
+        self._cola_reasoning = queue.Queue()
+        self._reasoning_texto = ""
         self._stream_item = None
         self._stream_texto = ""
         self._stream_generando = False
@@ -324,6 +326,24 @@ class ChatTab(ctk.CTkFrame):
 
         self.btn_overflow = self._crear_boton_icono(
             grupo_der, "⋯", self._abrir_menu_overflow, "Más acciones del chat")
+
+        # Historial de sesiones (se guardan solas al terminar cada turno).
+        self._mapa_sesiones = {}
+        self.combo_sesiones = ctk.CTkComboBox(
+            grupo_der, values=["＋ Nueva sesión"], width=210, height=30,
+            corner_radius=8, fg_color=COLOR_PILL_FONDO,
+            border_width=1, border_color=COLOR_PILL_BORDE,
+            button_color=COLOR_PILL_BORDE, button_hover_color=COLOR_ROSA_SUAVE,
+            dropdown_fg_color=COLOR_PILL_FONDO,
+            dropdown_hover_color=COLOR_PILL_BORDE,
+            text_color="#EFE8F6", dropdown_text_color="#EFE8F6",
+            font=ctk.CTkFont(size=11), dropdown_font=ctk.CTkFont(size=11),
+            command=self._elegir_sesion,
+        )
+        self.combo_sesiones.pack(side="right", padx=(0, 8))
+        aplicar_tooltip(self.combo_sesiones,
+                        "Sesiones guardadas: elige una para retomarla")
+        self._refrescar_sesiones()
 
         # Área de chat: conversación a la izquierda + panel FIJO del agente a
         # la derecha (pensamiento, etapas y código en vivo; nunca se mueve con
@@ -858,8 +878,12 @@ class ChatTab(ctk.CTkFrame):
 
     def _hilo_procesar_imagen(self, ruta: str, instruccion: str):
         try:
+            en_modo_codigo = bool(getattr(self, "ultimo_modo_codigo", False))
             descripcion_visual = generar_descripcion_visual(
                 ruta,
+                # En modo código la imagen es una REFERENCIA de arte: se
+                # analiza como director de arte (paleta, estilo, composición).
+                prompt=(PROMPT_ARTE if en_modo_codigo else None),
                 callback_progreso=lambda prog, msg: self.after(0, lambda: self.lbl_estado.configure(text=f"🖼️ {msg}", text_color=COLOR_ACCENT_SISTEMA))
             )
 
@@ -871,7 +895,9 @@ class ChatTab(ctk.CTkFrame):
 
             self.ultimo_mensaje_usuario = mensaje_final
             self.ultimo_texto_adjunto = ""
-            self.ultimo_modo_codigo = False
+            # NO se fuerza modo chat: si el usuario está en modo código, la
+            # referencia visual se usa para construir (Fase 2, moodboard).
+            self.ultimo_modo_codigo = en_modo_codigo
 
             self.after(0, lambda: self._set_estado_modelo("pensando"))
 
@@ -1266,6 +1292,74 @@ class ChatTab(ctk.CTkFrame):
                 pass
             self._hero_widget = None
 
+    def _refrescar_sesiones(self):
+        """Rellena el combobox con las sesiones guardadas (más reciente primero)."""
+        try:
+            from services.tools import cache_proyecto
+            sesiones = cache_proyecto.listar_sesiones()
+        except Exception:
+            sesiones = []
+        self._mapa_sesiones = {}
+        valores = ["＋ Nueva sesión"]
+        activo = "＋ Nueva sesión"
+        for s in sesiones[:40]:
+            try:
+                fecha = datetime.fromtimestamp(
+                    s.get("ts") or 0).strftime("%d/%m %H:%M")
+            except Exception:
+                fecha = ""
+            titulo = (s.get("titulo") or "Sesión").replace("\n", " ").strip()[:46]
+            marca = "● " if s.get("activa") else "   "
+            texto = f"{marca}{titulo} · {fecha}"
+            base = texto
+            n = 2
+            while texto in self._mapa_sesiones:
+                texto = f"{base} ({n})"
+                n += 1
+            self._mapa_sesiones[texto] = s
+            valores.append(texto)
+            if s.get("activa"):
+                activo = texto
+        try:
+            self.combo_sesiones.configure(values=valores)
+            self.combo_sesiones.set(activo)
+        except Exception:
+            pass
+
+    def _elegir_sesion(self, valor):
+        """Retoma una sesión pasada (inyecta su contexto en el próximo turno)."""
+        try:
+            from services.tools import cache_proyecto
+            if valor == "＋ Nueva sesión":
+                cache_proyecto.nueva_sesion("")
+                try:
+                    self.lbl_toast.configure(text="Sesión nueva iniciada.")
+                except Exception:
+                    pass
+                self._refrescar_sesiones()
+                return
+            s = self._mapa_sesiones.get(valor)
+            if not s:
+                return
+            cache_proyecto.retomar_sesion(s["id"])
+            archivos = s.get("archivos") or []
+            detalle = (("\nArchivos: " + ", ".join(str(a) for a in archivos[:8]))
+                       if archivos else "")
+            texto = f"Sesión retomada: {s.get('titulo', '')[:80]}{detalle}"
+            try:
+                self.lbl_toast.configure(
+                    text="🔁 Sesión retomada; escribe qué sigue.")
+            except Exception:
+                pass
+            self._agregar_burbuja("Sistema", texto, tipo="sistema")
+            self._refrescar_sesiones()
+        except Exception as e:
+            try:
+                self.lbl_toast.configure(
+                    text=f"No pude retomar la sesión: {e}")
+            except Exception:
+                pass
+
     def _agregar_burbuja(self, autor: str, texto: str, tipo: str = "ia",
                          registrar_transcript: bool = True):
         hora_str = datetime.now().strftime("%H:%M")
@@ -1530,13 +1624,15 @@ class ChatTab(ctk.CTkFrame):
             pass
 
     def _vaciar_cola_stream(self):
-        try:
-            while True:
-                self._cola_stream.get_nowait()
-        except queue.Empty:
-            pass
-        except Exception:
-            pass
+        for cola in (self._cola_stream, self._cola_reasoning):
+            try:
+                while True:
+                    cola.get_nowait()
+            except queue.Empty:
+                pass
+            except Exception:
+                pass
+        self._reasoning_texto = ""
 
     # ------------------------------------------- traza del agente (chat)
 
@@ -1662,6 +1758,7 @@ class ChatTab(ctk.CTkFrame):
                 self._vaciar_cola_stream()
                 self._stream_bombeando = False
                 return
+            self._drenar_cola_reasoning()
             self._drenar_cola_stream()
         except Exception:
             pass
@@ -1673,6 +1770,27 @@ class ChatTab(ctk.CTkFrame):
                     self._stream_bombeando = False
             else:
                 self._stream_bombeando = False
+
+    def _drenar_cola_reasoning(self):
+        """Muestra en vivo la cadena de pensamiento del modelo (CoT)."""
+        acumulado = None
+        try:
+            while True:
+                ses, trozo = self._cola_reasoning.get_nowait()
+                if ses == self._stream_sesion and trozo:
+                    acumulado = (acumulado or "") + trozo
+        except queue.Empty:
+            pass
+        except Exception:
+            return
+        if not acumulado:
+            return
+        self._reasoning_texto = (self._reasoning_texto or "") + acumulado
+        if self._traza is not None:
+            try:
+                self._traza.actualizar_pensamiento(self._reasoning_texto)
+            except Exception:
+                pass
 
     def _drenar_cola_stream(self):
         """Pinta el último texto visible recibido (snapshot completo).
@@ -1708,6 +1826,14 @@ class ChatTab(ctk.CTkFrame):
             if "[TOOL" in raw.upper():
                 limpio = (limpio.rstrip() + "\n\n🔧 usando herramienta…"
                           if limpio.strip() else "🔧 usando herramienta…")
+            # Si el modelo NO expone razonamiento (p. ej. local), mostramos su
+            # texto en vivo en la burbuja de pensamiento para no parecer colgado.
+            if (self._traza is not None and limpio.strip()
+                    and not self._reasoning_texto):
+                try:
+                    self._traza.actualizar_pensamiento(limpio)
+                except Exception:
+                    pass
             ultimo = limpio
         except Exception:
             pass
@@ -3165,6 +3291,12 @@ class ChatTab(ctk.CTkFrame):
             except Exception:
                 pass
 
+        def _al_reasoning(fragmento: str):
+            try:
+                self._cola_reasoning.put_nowait((sesion, fragmento))
+            except Exception:
+                pass
+
         def _al_evento(ev: dict):
             try:
                 self._traza_cola.put_nowait((sesion, ev))
@@ -3195,6 +3327,8 @@ class ChatTab(ctk.CTkFrame):
                 permiso_cb=self._pedir_permiso_tool,
                 traza_cb=_al_evento,
                 progreso_cb=_al_progreso,
+                revisar_visual_cb=self._revisar_visual,
+                on_reasoning_cb=_al_reasoning,
                 debe_detenerse=lambda: self.generacion_abortada,
             )
         except Exception as e:
@@ -3208,6 +3342,10 @@ class ChatTab(ctk.CTkFrame):
         # contaminar la burbuja actual.
         if sesion is not None and sesion != self._stream_sesion:
             return
+        try:
+            self._refrescar_sesiones()
+        except Exception:
+            pass
         if sesion is not None:
             self._stream_generando = False
         if self.generacion_abortada:
@@ -3376,6 +3514,143 @@ class ChatTab(ctk.CTkFrame):
                 hover_color=COLOR_PILL_BORDE,
                 command=_abrir_carpeta).pack(side="left")
         self._auto_scroll()
+
+    def _revisar_visual(self, ruta_png: str, critica: str):
+        """Puente worker→UI: muestra la captura del resultado y espera
+        Aprobar/Rechazar (+ motivo). Devuelve (aprobado, motivo)."""
+        ev = threading.Event()
+        holder = {"ok": True, "motivo": ""}
+
+        def _abrir():
+            try:
+                self._confirmar_revision_visual(ruta_png, critica, ev, holder)
+            except Exception:
+                holder["ok"] = True
+                ev.set()
+
+        try:
+            self.after(0, _abrir)
+        except Exception:
+            return True, ""
+        try:
+            if not ev.wait(timeout=900):
+                return True, ""   # sin respuesta → se entrega igual
+        except Exception:
+            return True, ""
+        return bool(holder["ok"]), holder.get("motivo", "")
+
+    def _confirmar_revision_visual(self, ruta_png, critica, ev, holder):
+        ventana = ctk.CTkToplevel(self)
+        ventana.title("¿Te gusta cómo quedó?")
+        ventana.geometry("660x700")
+        ventana.minsize(580, 600)
+        ventana.transient(self.winfo_toplevel())
+        ventana.configure(fg_color=COLOR_BG_CHAT)
+        try:
+            ventana.attributes("-topmost", True)
+        except Exception:
+            pass
+        try:
+            ventana.lift()
+            ventana.focus_force()
+        except Exception:
+            pass
+        try:
+            ventana.grab_set()
+        except Exception:
+            pass
+
+        ctk.CTkLabel(
+            ventana, text="🖼️ ¿Te gusta cómo quedó?",
+            font=ctk.CTkFont(size=16, weight="bold"), text_color="#EFE8F6",
+        ).pack(anchor="w", padx=20, pady=(16, 8))
+
+        lbl_img = ctk.CTkLabel(ventana, text="(sin imagen)", text_color="#8A7C9A")
+        lbl_img.pack(padx=20, pady=(0, 10))
+        try:
+            if ruta_png and os.path.exists(ruta_png):
+                img = Image.open(ruta_png)
+                img.thumbnail((580, 360))
+                ctk_img = ctk.CTkImage(light_image=img, dark_image=img,
+                                       size=img.size)
+                lbl_img.configure(image=ctk_img, text="")
+                lbl_img.image = ctk_img
+        except Exception:
+            pass
+
+        if critica:
+            caja = ctk.CTkTextbox(
+                ventana, height=80, font=ctk.CTkFont(size=12),
+                fg_color=COLOR_CODE_BG, wrap="word",
+            )
+            caja.pack(fill="x", padx=20, pady=(0, 8))
+            caja.insert("1.0", critica)
+            caja.configure(state="disabled")
+
+        ctk.CTkLabel(
+            ventana,
+            text="Escribe «sí» para aprobar, o qué debo corregir y lo haré:",
+            text_color="#CFC2DA", anchor="w",
+        ).pack(fill="x", padx=20, pady=(4, 4))
+        entrada = ctk.CTkEntry(
+            ventana,
+            placeholder_text="sí / qué quieres que cambie…")
+        entrada.pack(fill="x", padx=20, pady=(0, 4))
+        lbl_aviso = ctk.CTkLabel(ventana, text="", text_color="#FFB4B4",
+                                 anchor="w")
+        lbl_aviso.pack(fill="x", padx=20)
+
+        def _cerrar(ok, motivo=""):
+            holder["ok"] = bool(ok)
+            holder["motivo"] = motivo or ""
+            try:
+                ev.set()
+            except Exception:
+                pass
+            try:
+                ventana.destroy()
+            except Exception:
+                pass
+
+        def _aprobar():
+            _cerrar(True, "")
+
+        def _enviar():
+            txt = entrada.get().strip()
+            if not txt:
+                lbl_aviso.configure(
+                    text="Escribe «sí» para aprobar o qué debo corregir.")
+                return
+            low = txt.lower().strip(" .!¡?¿")
+            si = ("si", "sí", "ok", "okay", "vale", "yes", "claro",
+                  "me gusta", "aprobado", "aprueba", "perfecto", "bien",
+                  "esta bien", "está bien")
+            if low in si:
+                _cerrar(True, "")
+            else:
+                _cerrar(False, txt)
+
+        fila = ctk.CTkFrame(ventana, fg_color="transparent")
+        fila.pack(pady=(10, 16))
+
+        ctk.CTkButton(
+            fila, text="✓ Aprobar", width=150, corner_radius=8,
+            fg_color=COLOR_BTN_DESPERTAR, hover_color=COLOR_BTN_DESPERTAR_HOVER,
+            command=_aprobar,
+        ).pack(side="left", padx=(0, 10))
+        ctk.CTkButton(
+            fila, text="✕ Enviar", width=170, corner_radius=8,
+            fg_color="transparent", border_width=1, border_color="#3A2C4E",
+            text_color="#CFC2DA", hover_color="#3A2C4E",
+            command=_enviar,
+        ).pack(side="left")
+
+        entrada.bind("<Return>", lambda _e: _enviar())
+        ventana.protocol("WM_DELETE_WINDOW", _aprobar)
+        try:
+            entrada.focus_set()
+        except Exception:
+            pass
 
     def _pedir_permiso_tool(self, nombre: str, params: dict) -> bool:
         """Puente worker→UI: muestra el diálogo y espera la decisión."""

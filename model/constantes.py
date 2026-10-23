@@ -8,8 +8,8 @@ _DEFAULT_MODELO_CODIGO = "qwen2.5-coder:3b"
 
 _DEFAULT_API_KEY = "(pon tu api aqui)"
 _DEFAULT_API_BASE_URL = "https://api.deepseek.com/v1"
-_DEFAULT_API_MODEL_CHAT = "deepseek-chat"
-_DEFAULT_API_MODEL_CODE = "deepseek-chat"
+_DEFAULT_API_MODEL_CHAT = "deepseek-flash"
+_DEFAULT_API_MODEL_CODE = "deepseek-flash"
 
 _APPDATA = os.environ.get("APPDATA")
 if _APPDATA:

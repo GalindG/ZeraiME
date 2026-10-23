@@ -65,6 +65,8 @@ class PanelAgente(ctk.CTkFrame):
         self._codigo_pintado = ""
         self._chars_stream = 0
         self._ultimo_codigo_ts = 0.0
+        self._mostrar_razonamiento = True
+        self._chars_reasoning = 0
 
         self._construir()
 
@@ -95,6 +97,12 @@ class PanelAgente(ctk.CTkFrame):
             fg_color="transparent", border_width=1, border_color=BORDE,
             text_color=TENUE, hover_color=BORDE,
             command=self._alternar_colapso).pack(side="right", padx=(4, 0))
+
+        ctk.CTkButton(
+            cab, text="🔍", width=24, height=20, corner_radius=5,
+            fg_color="transparent", border_width=1, border_color=BORDE,
+            text_color=TENUE, hover_color=BORDE,
+            command=self._alternar_razonamiento).pack(side="right", padx=(4, 0))
 
         self.lbl_estado = ctk.CTkLabel(
             self, text="", font=ctk.CTkFont(size=11), text_color=TENUE,
@@ -178,6 +186,7 @@ class PanelAgente(ctk.CTkFrame):
         self._archivos_vistos = set()
         self._codigo_pintado = ""
         self._chars_stream = 0
+        self._chars_reasoning = 0
         try:
             for cont in (self.filas_etapas, self.filas_actividad,
                          self.filas_archivos):
@@ -213,10 +222,14 @@ class PanelAgente(ctk.CTkFrame):
             if self._activo:
                 self._spin = (self._spin + 1) % len(_SPINNER)
                 self._fase = (self._fase + 1) % len(_FASES)
-                self.lbl_estado.configure(
-                    text=f"{_SPINNER[self._spin]} trabajando…")
-                self.lbl_tiempo.configure(
-                    text=f"⏱ {time.time() - self._inicio:.0f}s")
+                seg = int(time.time() - self._inicio)
+                if self._chars_reasoning:
+                    self.lbl_estado.configure(
+                        text=f"🧠 razonando… {self._chars_reasoning} car")
+                else:
+                    self.lbl_estado.configure(
+                        text=f"{_SPINNER[self._spin]} trabajando…")
+                self.lbl_tiempo.configure(text=f"⏱ {seg}s")
                 # spinner solo en la primera etapa pendiente
                 for i, et in enumerate(self._etapas):
                     activo = not et["hecho"] and all(
@@ -253,6 +266,36 @@ class PanelAgente(ctk.CTkFrame):
                 self.cuerpo.pack_forget()
             else:
                 self.cuerpo.pack(fill="both", expand=True, padx=8, pady=(4, 10))
+        except Exception:
+            pass
+
+    def _alternar_razonamiento(self):
+        """Muestra/oculta la cadena de pensamiento en vivo."""
+        self._mostrar_razonamiento = not self._mostrar_razonamiento
+        try:
+            if self._mostrar_razonamiento:
+                self.lbl_pensamiento_titulo.configure(text="💭 Razonando…")
+            else:
+                self.lbl_pensamiento_titulo.configure(
+                    text="💭 Razonamiento (oculto)")
+                self.lbl_pensamiento.configure(text="")
+        except Exception:
+            pass
+
+    def actualizar_pensamiento(self, texto_crudo: str):
+        """Muestra en vivo el razonamiento/lo que va pensando el modelo."""
+        if not self._mostrar_razonamiento:
+            return
+        try:
+            txt = " ".join((texto_crudo or "").split())
+            if not txt:
+                return
+            self._chars_reasoning = len(texto_crudo or "")
+            if not self._activo:
+                self._activo = True
+                self._iniciar_tick()
+            self.lbl_pensamiento_titulo.configure(text="💭 Razonando…")
+            self.lbl_pensamiento.configure(text="…" + txt[-600:])
         except Exception:
             pass
 

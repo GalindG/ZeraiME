@@ -28,6 +28,21 @@ PROMPT_DESCRIPCION = (
 TAMANO_MAXIMO_IMAGEN = 768
 CALIDAD_JPEG = 90
 
+# Análisis de una imagen de REFERENCIA para usarla como guía de arte al construir.
+PROMPT_ARTE = (
+    "Eres un director de arte. Analiza esta imagen de referencia y describe, "
+    "en español y de forma CONCRETA y reutilizable para implementarla en "
+    "código:\n"
+    "- Estilo (p. ej. anime cel-shaded, cyberpunk neón, low-poly, pintado).\n"
+    "- Paleta: 3-6 colores con su HEX aproximado.\n"
+    "- Composición y encuadre (qué hay, dónde, proporciones/silueta).\n"
+    "- Formas y contornos (redondeados, angulosos, nivel de detalle).\n"
+    "- Iluminación y sombreado (dirección, dureza, sombras, brillos).\n"
+    "- Atmósfera/post-proceso (fog, bloom, partículas, tinte).\n"
+    "Sé específico: quiero poder reproducir ESTE look. No inventes detalles "
+    "que no se vean."
+)
+
 
 def _codificar_imagen_base64(ruta_imagen: str,
                              tamano_maximo: int = TAMANO_MAXIMO_IMAGEN) -> str:
@@ -288,14 +303,16 @@ def analizar_con_pregunta(ruta_imagen: str, pregunta: str,
         return ""
 
 
-def generar_descripcion_visual(ruta_imagen: str, callback_progreso=None) -> str:
+def generar_descripcion_visual(ruta_imagen: str, callback_progreso=None,
+                               prompt: str = None) -> str:
     descripcion = ""
 
     # 1) Modo API activo: la imagen REAL viaja a la API (si soporta visión).
     if _api_vision_activa():
         if callback_progreso:
             callback_progreso(None, "Analizando imagen con la API...")
-        descripcion = _descripcion_via_api(ruta_imagen)
+        descripcion = _descripcion_via_api(ruta_imagen,
+                                           prompt=prompt or PROMPT_DESCRIPCION)
 
     # 2) Fallback local (Ollama joycaption) — también cuando la API es solo
     #    texto (DeepSeek) o rechaza la imagen.
@@ -311,7 +328,8 @@ def generar_descripcion_visual(ruta_imagen: str, callback_progreso=None) -> str:
             )
 
         try:
-            descripcion = analizar_imagen(ruta_imagen)
+            descripcion = analizar_imagen(ruta_imagen,
+                                          prompt=prompt or PROMPT_DESCRIPCION)
         except requests.exceptions.ConnectionError:
             return (
                 "**[No se pudo analizar la imagen: Ollama no esta corriendo o no "

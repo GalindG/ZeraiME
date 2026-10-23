@@ -22,11 +22,13 @@ import time
 
 # --- Presupuesto de verificación visual (ÚNICO lugar donde se ajusta) ------
 VISUAL_MAX_ESTADOS = 4         # capturas por pasada (estado 0 + botones)
-VISUAL_TIMEOUT_S = 45          # tope del proceso navegador por captura
+VISUAL_TIMEOUT_S = 35          # tope del proceso navegador por captura
 VISUAL_CIERRE_MS = 1200        # espera de asentado del render antes de capturar
 VISUAL_BUDGET_MS = 6000        # reloj virtual (deja correr timers/rAF)
+VISUAL_INTENTOS = 2            # reintentos por estado (antes 3: se colgaba)
 VISUAL_ANCHO, VISUAL_ALTO = 1400, 900
 VISUAL_TAMANO_ANALISIS = 1280  # lado máximo de la miniatura enviada a visión
+VISUAL_PUNTAJE_MINIMO = 4      # 1-5; por debajo, se pide mejorar el aspecto
 
 _RUTAS_NAVEGADOR = (
     # Chrome resultó fiable para --screenshot en headless; Edge (startup
@@ -47,7 +49,8 @@ PREGUNTA_VERIFICACION = (
     '{"renderizado": true/false, "canvas_vacio": true/false/null, '
     '"descripcion": "qué se ve (1-2 frases)", '
     '"zonas_vacias": ["zonas sospechosamente vacías"], '
-    '"errores_visibles": ["mensajes de error visibles"]}\n'
+    '"errores_visibles": ["mensajes de error visibles"], '
+    '"puntaje": 1-5, "criticas": ["mejoras concretas de aspecto"]}\n'
     "Reglas: renderizado=false si la página está en blanco, rota o sin "
     "contenido real. canvas_vacio: ten en cuenta el CONTEXTO (qué acción "
     "acaba de hacerse en esta captura): pon true SOLO si esa acción "
@@ -55,7 +58,14 @@ PREGUNTA_VERIFICACION = (
     "datos) y el área quedó visiblemente vacía; si el canvas está vacío "
     "porque es el estado normal (recién abierto, nada que mostrar todavía) "
     "pon false; si no hay ningún canvas/área de dibujo pon null. Sé "
-    "estricto con un lienzo vacío cuando la acción pedía dibujar."
+    "estricto con un lienzo vacío cuando la acción pedía dibujar.\n"
+    "ESTÉTICA: 'puntaje' es la calidad visual global de lo que se ve (1 = "
+    "feo/básico/plano; 3 = aceptable pero simplón; 5 = pulido, atractivo y "
+    "detallado). Juzga composición, color/paleta, iluminación/sombreado, "
+    "detalle y acabado. En 'criticas' da 1-4 mejoras CONCRETAS y accionables "
+    "(p. ej. 'el personaje es un bloque plano sin sombreado ni cabello por "
+    "capas', 'faltan luces y atmósfera', 'la paleta es monótona'). Si no hay "
+    "contenido visible, puntaje=1."
 )
 
 # Rellenos de ejemplo por tipo de input (genéricos, solo para ejercitar).
@@ -259,33 +269,77 @@ def _estados_automaticos(html: str, max_estados: int) -> list:
     return estados
 
 
+_CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+
+
+def _matar_arbol(proc):
+    """Mata el navegador Y sus hijos (Edge/Chrome dejan procesos colgados)."""
+    if proc is None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=10, creationflags=_CREATE_NO_WINDOW)
+        else:
+            proc.kill()
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
 def _ejecutar_captura(navegador: str, url: str, ruta_png: str,
                       perfil: str) -> bool:
-    """Captura con reintentos: ``--virtual-time-budget`` es imprescindible
-    (sin él se captura antes de que corran los timers del driver)."""
+    """Captura con reintentos y MUERTE GARANTIZADA del navegador.
+
+    Antes se usaba ``subprocess.run(capture_output=True, timeout=...)``: si el
+    navegador dejaba procesos hijos vivos, el pipe no se cerraba y el agente se
+    quedaba COLGADO aquí para siempre. Ahora se usa Popen + ``taskkill /T`` y
+    WebGL por software (SwiftShader) para que los juegos 3D se vean.
+    """
     opciones = [
-        "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+        # WebGL por software: sin esto, los canvas Three.js salen NEGROS.
+        "--use-gl=angle", "--use-angle=swiftshader",
+        "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist",
+        "--no-first-run", "--no-default-browser-check",
+        "--disable-background-networking", "--disable-sync",
+        "--disable-extensions", "--mute-audio",
         f"--window-size={VISUAL_ANCHO},{VISUAL_ALTO}",
         f"--virtual-time-budget={VISUAL_BUDGET_MS}",
         f"--user-data-dir={perfil}", url,
     ]
-    for intento in range(3):
+    for intento in range(VISUAL_INTENTOS):
         if os.path.exists(ruta_png):
             try:
                 os.remove(ruta_png)
             except OSError:
                 pass
-        modo = "--headless=new" if intento != 2 else "--headless"
+        modo = "--headless=new" if intento == 0 else "--headless"
+        proc = None
         try:
-            subprocess.run([navegador, modo] + opciones
-                           + [f"--screenshot={ruta_png}"],
-                           capture_output=True, timeout=VISUAL_TIMEOUT_S,
-                           creationflags=_CREATE_NO_WINDOW)
+            proc = subprocess.Popen(
+                [navegador, modo] + opciones + [f"--screenshot={ruta_png}"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=_CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP)
+            proc.wait(timeout=VISUAL_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            print("[VISUAL] la captura excedió el tiempo; matando navegador…")
         except Exception as e:
             print(f"[VISUAL] captura falló ({modo}): {e}")
+        finally:
+            # Si quedó vivo (timeout), matar el árbol completo. Nunca bloquear.
+            try:
+                if proc is not None and proc.poll() is None:
+                    _matar_arbol(proc)
+            except Exception:
+                pass
         if os.path.exists(ruta_png) and os.path.getsize(ruta_png) > 0:
             return True
-        time.sleep(0.6)
+        time.sleep(0.3)
     return False
 
 
@@ -297,6 +351,11 @@ def _parsear_veredicto(texto: str) -> dict:
         try:
             datos = json.loads(m.group(0))
             canvas = datos.get("canvas_vacio", None)
+            puntaje = datos.get("puntaje", None)
+            try:
+                puntaje = int(puntaje) if puntaje is not None else None
+            except (TypeError, ValueError):
+                puntaje = None
             return {
                 "renderizado": bool(datos.get("renderizado", True)),
                 "canvas_vacio": None if canvas is None else bool(canvas),
@@ -306,6 +365,9 @@ def _parsear_veredicto(texto: str) -> dict:
                 "errores_visibles": [str(e)[:160]
                                      for e in (datos.get("errores_visibles")
                                                or [])][:5],
+                "puntaje": puntaje,
+                "criticas": [str(c)[:200]
+                             for c in (datos.get("criticas") or [])][:4],
             }
         except (ValueError, TypeError):
             pass
@@ -314,7 +376,7 @@ def _parsear_veredicto(texto: str) -> dict:
                                     "no se ve nada", "vacío", "vacio"))
     return {"renderizado": not vacio, "canvas_vacio": None,
             "descripcion": texto[:400], "zonas_vacias": [],
-            "errores_visibles": []}
+            "errores_visibles": [], "puntaje": None, "criticas": []}
 
 
 # ------------------------------------------------------------------- API

@@ -12,7 +12,8 @@ from services.tools import registro
 # Por defecto: lecturas, utilidades y escrituras sandboxeadas → auto.
 AUTO = {
     "leer", "listar", "buscar", "localizar", "simbolos", "símbolos",
-    "buscar_archivos", "buscar_web", "leer_web", "memoria_leer",
+    "buscar_archivos", "buscar_web", "leer_web", "buscar_imagenes",
+    "memoria_leer",
     "memoria_guardar", "tarea_listar", "tarea_crear", "hora", "clima",
     "plan", "plan_marcar", "plan_leer", "verificar", "ejecutar_python",
     "notas_guardar", "notas_leer",

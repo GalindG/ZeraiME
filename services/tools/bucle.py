@@ -27,7 +27,9 @@ from services.tools.plan import Plan
 from services.tools.traza import Traza
 
 MAX_PASOS = 14
-MAX_RESULTADO_CHARS = 3000
+# Modo API código: el modelo grande sí aprovecha más pasos para leer varios
+# archivos, diagnosticar, reescribir y verificar sin quedarse a medias.
+MAX_PASOS_API = 200
 
 # --- Presupuesto de asistencia (ÚNICO lugar donde se ajusta) ----------------
 # Regla de coste: el hardware mínimo es CPU sin GPU (8-15 t/s); todo gasto
@@ -44,7 +46,18 @@ FALLOS_VERIF_PARA_CEDER = 4       # intentos fallidos del modelo sobre el MISMO
 # tests la desactivan porque usa navegador y visión reales.
 VISUAL_GATE_ACTIVO = True
 
+# Aprobación humana: en proyectos visuales, antes de entregar se muestra la
+# captura al usuario para que APRUEBE o RECHAZE. Si rechaza, el modelo debe
+# esforzarse más (detalle/calidad) hasta MAX_RECHAZOS_VISUALES.
+VISUAL_APROBACION_ACTIVA = True
+MAX_RECHAZOS_VISUALES = 5
+
 _TOOLS_ESCRITURA = ("crear", "editar", "agregar", "mover", "renombrar", "mkdir")
+
+# Herramientas de SOLO LECTURA: si el modelo las repite sin escribir nada, se
+# le fuerza a pasar a la acción (el bucle muerto típico del modelo pequeño).
+_TOOLS_LECTURA = ("leer", "listar", "buscar", "localizar", "simbolos",
+                  "buscar_archivos", "plan_leer", "ver", "read", "ls", "dir")
 
 # Rescate de código: mínimo para considerar que un bloque es "archivo".
 _MIN_CHARS_RESCATE = 300
@@ -92,7 +105,50 @@ _EXT_POR_LENGUAJE = {
     "go": ".go", "rust": ".rs", "ruby": ".rb", "php": ".php", "xml": ".xml",
     "markdown": ".md", "md": ".md", "texto": ".txt", "text": ".txt",
     "plaintext": ".txt",
+    # Más lenguajes/formatos (para no limitar a "ciertos archivos").
+    "jsx": ".jsx", "tsx": ".tsx", "vue": ".vue", "svelte": ".svelte",
+    "astro": ".astro", "dart": ".dart", "kotlin": ".kt", "kt": ".kt",
+    "swift": ".swift", "scala": ".scala", "groovy": ".groovy",
+    "elixir": ".ex", "ex": ".ex", "exs": ".exs", "clojure": ".clj",
+    "clj": ".clj", "haskell": ".hs", "hs": ".hs", "elm": ".elm",
+    "julia": ".jl", "jl": ".jl", "zig": ".zig", "nim": ".nim",
+    "solidity": ".sol", "sol": ".sol", "asm": ".asm", "nasm": ".asm",
+    "wat": ".wat", "wgsl": ".wgsl", "glsl": ".glsl", "hlsl": ".hlsl",
+    "shader": ".glsl", "cuda": ".cu", "opencl": ".cl", "arduino": ".ino",
+    "processing": ".pde", "graphql": ".graphql", "gql": ".graphql",
+    "proto": ".proto", "protobuf": ".proto", "toml": ".toml",
+    "yaml": ".yml", "yml": ".yml", "ini": ".ini", "scss": ".scss",
+    "sass": ".sass", "less": ".less", "styl": ".styl", "dockerfile": ".dockerfile",
+    "makefile": ".mk", "cmake": ".cmake", "gradle": ".gradle",
+    "objective-c": ".m", "objc": ".m", "matlab": ".m", "octave": ".m",
+    "fortran": ".f90", "pascal": ".pas", "delphi": ".pas", "vb": ".vb",
+    "vbnet": ".vb", "fsharp": ".fs", "fs": ".fs", "ocaml": ".ml",
+    "ml": ".ml", "reason": ".re", "rescript": ".res", "crystal": ".cr",
+    "racket": ".rkt", "scheme": ".scm", "lisp": ".lisp", "prolog": ".pl",
+    "perl": ".pl", "pl": ".pl", "tcl": ".tcl", "awk": ".awk",
+    "vhdl": ".vhd", "verilog": ".v", "systemverilog": ".sv",
+    "purescript": ".purs", "raku": ".raku", "cobol": ".cob",
 }
+
+
+def _extension_desde_lenguaje(lenguaje: str) -> str:
+    """Extensión para un lenguaje de cerca; usa el propio nombre si es plausible.
+
+    Evita que un lenguaje fuera del mapa (vue, glsl, dart, etc.) se guarde como
+    .txt: si el identificador es válido, se usa como extensión.
+    """
+    lang = (lenguaje or "").strip().lower()
+    if not lang:
+        return ""
+    ext = _EXT_POR_LENGUAJE.get(lang)
+    if ext:
+        return ext
+    if lang in _LENGUAJES_NO_CODIGO:
+        return ""
+    if re.fullmatch(r"[a-z0-9_+#.-]{1,14}", lang):
+        return "." + lang.replace("c++", "cpp").replace("c#", "cs")
+    return ""
+
 
 _SEÑALES_CONSTRUCCION = (
     "crea", "crear", "genera", "generar", "haz", "hacer", "hazme",
@@ -101,6 +157,10 @@ _SEÑALES_CONSTRUCCION = (
     "juego", "código", "codigo", "script", "app", "aplicación", "aplicacion",
     "html", "javascript", "python", "tetris", "edita", "editar", "corrige",
     "modifica", "agrega", "mueve", "proyecto",
+    # Continuaciones de una tarea ya empezada (follow-ups que antes se
+    # clasificaban como charla y desactivaban las guardas de cierre).
+    "termina", "terminar", "terminalo", "completa", "completar", "continua",
+    "continúa", "sigue", "arregla", "arreglar",
 )
 
 
@@ -111,9 +171,40 @@ def _cumple(detener) -> bool:
         return False
 
 
+_MAPA_ACENTOS_BUCLE = str.maketrans("áéíóúüñÁÉÍÓÚÜÑ",
+                                    "aeiouunAEIOUUN")
+
+
+def _sin_acentos(texto: str) -> str:
+    """Normaliza acentos: 'corrígelo'→'corrigelo' para que las señales
+    ('corrige') coincidan aunque el usuario escriba con tildes."""
+    return (texto or "").translate(_MAPA_ACENTOS_BUCLE)
+
+
+def _es_error_de_conexion(e) -> bool:
+    """True si el error es de red/servidor (reintentable sin límite).
+
+    Distingue un corte de conexión (DNS, timeout, 5xx, 429...) de un error
+    PERMANENTE (401 clave inválida, 400 petición mal formada): solo el primero
+    se reintenta indefinidamente hasta que vuelva Internet.
+    """
+    msg = f"{type(e).__name__}: {e}".lower()
+    transitorios = (
+        "no se pudo conectar", "connection", "conectar", "conexion",
+        "conexión", "sin conexion", "sin conexión", "offline",
+        "resolve", "getaddrinfo", "name resolution", "temporary failure",
+        "timed out", "timeout", "max retries", "unreachable", "reset",
+        "broken pipe", "ssl", "network", "errno 11001", "errno 10054",
+        "errno 10060", "respondió 500", "respondió 502", "respondió 503",
+        "respondió 504", "respondió 429", "too many requests",
+        "service unavailable", "bad gateway", "gateway timeout",
+    )
+    return any(m in msg for m in transitorios)
+
+
 def _es_tarea_construccion(objetivo: str) -> bool:
-    low = (objetivo or "").lower()
-    return any(s in low for s in _SEÑALES_CONSTRUCCION)
+    low = _sin_acentos(objetivo).lower()
+    return any(_sin_acentos(s) in low for s in _SEÑALES_CONSTRUCCION)
 
 
 _CONTRA_NEGATIVA = (
@@ -697,6 +788,93 @@ def _chequear_consistencia_proyecto(archivos: list) -> list:
     return problemas[:6]
 
 
+def _verificacion_entrega_api(archivos: list, tr, paso) -> list:
+    """Contrato de entrega EXTRA para el Modo API código (rigor tipo senior).
+
+    Reutiliza la consistencia cruzada que ya existe y añade dos fallos que
+    rompen la entrega aunque cada archivo 'compile' por separado:
+      - clases usadas por el JS (classList/querySelector/className) que no
+        existen en ningún CSS ni HTML → estilos y selecciones que no hacen nada;
+      - handlers enlazados (addEventListener(fn) / onclick="fn(") cuya función
+        NO está definida en ningún JS → botones/eventos que no responden.
+    Devuelve problemas en lenguaje claro (máx. 6)."""
+    problemas = []
+    try:
+        htmls, csss, jss = {}, {}, {}
+        for nombre in archivos or []:
+            nombre = str(nombre)
+            ext = os.path.splitext(nombre)[1].lower()
+            texto = _leer_texto_ws(nombre)
+            if not texto:
+                continue
+            if ext in (".html", ".htm"):
+                htmls[nombre] = texto
+            elif ext == ".css":
+                csss[nombre] = texto
+            elif ext == ".js":
+                jss[nombre] = texto
+        if not jss:
+            return problemas
+
+        todo_css = "\n".join(csss.values())
+        todo_html = "\n".join(htmls.values())
+        todo_js = "\n".join(jss.values())
+
+        # --- 1) clases usadas en JS que no existen en CSS ni HTML ----------
+        clases_usadas = set()
+        for js_texto in jss.values():
+            clases_usadas |= set(re.findall(
+                r"classList\s*\.\s*(?:add|remove|toggle|contains)\s*\(\s*"
+                r"[\"']([\w-]+)[\"']", js_texto))
+            clases_usadas |= set(re.findall(
+                r"querySelector(?:All)?\s*\(\s*[\"']\.([\w-]+)[\"']", js_texto))
+            clases_usadas |= set(re.findall(
+                r"className\s*=\s*[\"']([\w-]+)[\"']", js_texto))
+        for cls in sorted(clases_usadas):
+            en_css = re.search(r"[.#]" + re.escape(cls) + r"(?![\w-])", todo_css)
+            en_html = re.search(
+                r"class\s*=\s*[\"'][^\"']*(?<![\w-])" + re.escape(cls)
+                + r"(?![\w-])", todo_html)
+            if not en_css and not en_html:
+                problemas.append(
+                    f"El JS usa la clase '{cls}' (classList/querySelector) pero "
+                    f"no existe en ningún CSS ni HTML del proyecto: esos estilos "
+                    f"o esa selección no harán nada. Añádela al CSS/HTML o "
+                    f"corrige el nombre.")
+
+        # --- 2) handlers enlazados cuya función no está definida -----------
+        funciones = set(re.findall(
+            r"function\s+([A-Za-z_$][\w$]*)\s*\(", todo_js))
+        funciones |= set(re.findall(
+            r"(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*"
+            r"(?:async\s+)?(?:function|\([^)]*\)\s*=>|\(\)\s*=>)", todo_js))
+        handlers = set(re.findall(
+            r"addEventListener\s*\(\s*[\"'][^\"']+[\"']\s*,\s*"
+            r"(?<![.\w$])([A-Za-z_$][\w$]*)\s*[),]", todo_js))
+        handlers |= set(re.findall(
+            r"\bon\w+\s*=\s*[\"']\s*(?<![.\w$])([A-Za-z_$][\w$]*)\s*\(",
+            todo_html))
+        for fn in sorted(handlers):
+            if fn in funciones:
+                continue
+            problemas.append(
+                f"Se enlaza el handler '{fn}' (addEventListener/onclick) pero "
+                f"no está definido como función en ningún JS del proyecto: ese "
+                f"botón o evento no hará nada. Define '{fn}()' o corrige el "
+                f"nombre.")
+
+        # dedupe conservando orden
+        vistos, unicos = set(), []
+        for p in problemas:
+            clave = p[:120]
+            if clave not in vistos:
+                vistos.add(clave)
+                unicos.append(p)
+        return unicos[:6]
+    except Exception:
+        return []
+
+
 def _resumen_diff(antes: str, despues: str, max_lineas: int = 12) -> list:
     """Líneas de diff compactas (+/-) para la traza/UI."""
     try:
@@ -795,7 +973,7 @@ def _rescatar_codigo(texto: str, objetivo: str, tr, paso: int,
         # .js aunque el objetivo diga "juego" (la promoción automática a .html
         # de sugerir_nombre_archivo clasificaba mal los fragmentos). El nombre
         # sale de las palabras ESPECÍFICAS del objetivo ("tetris", no "codigo").
-        ext_forzada = _EXT_POR_LENGUAJE.get((lenguaje or "").lower(), "")
+        ext_forzada = _extension_desde_lenguaje(lenguaje)
         try:
             from services.tools.catalogo import nombre_desde_objetivo
             nombre = nombre_desde_objetivo(objetivo, ext_forzada,
@@ -1152,7 +1330,7 @@ def _auto_ensamblar_proyecto(archivos: list, tr, paso) -> list:
     return modificados
 
 
-_MAX_CORRECCIONES_CALIDAD = 4
+_MAX_CORRECCIONES_CALIDAD = 6
 
 
 _MAX_CHARS_CANDIDATO = 60000
@@ -1913,16 +2091,23 @@ def _chequear_completitud(archivos: list) -> list:
 
 def _puerta_de_calidad(archivos: list, tr, paso, generar=None,
                        debe_detenerse=None, generar_alterno=None,
-                       presupuesto=None, objetivo="") -> list:
+                       presupuesto=None, objetivo="", es_api=False) -> list:
     """Revisión FINAL antes de entregar: primero Python arregla todo lo
     mecánico (ensamblar archivos, canvas, etiquetas) y después verifica de
     verdad (consistencia cruzada + Node/Piston), auto-completando código
     cortado si hace falta. Devuelve problemas restantes; lista vacía =
-    proyecto entregable."""
+    proyecto entregable.
+
+    ``es_api``: en Modo API código se añade la verificación de entrega extra
+    (contrato de clases CSS↔JS y de handlers realmente definidos)."""
     _auto_ensamblar_proyecto(archivos, tr, paso)
     _auto_corregir_consistencia(archivos, tr, paso)
     problemas = _chequear_consistencia_proyecto(archivos)
     problemas += _chequear_completitud(archivos)
+    if es_api:
+        # Rigor extra en modo API: nada de entregar una página que "compila"
+        # pero cuyos estilos/clases o eventos no están enlazados.
+        problemas += _verificacion_entrega_api(archivos, tr, paso)
     problemas += _verificacion_final_archivos(archivos, tr, paso, generar,
                                               debe_detenerse,
                                               generar_alterno, presupuesto,
@@ -2016,6 +2201,19 @@ def _verificacion_visual_proyecto(archivos: list, tr, paso,
                 problemas.append(
                     f"En la captura REAL del navegador ({etiqueta}) se ven "
                     f"errores: {errores[:200]}")
+            # ESTÉTICA: si se ve bien pero es simplón/feo, se pide mejorarlo.
+            if (analisis.get("renderizado") is not False
+                    and not analisis.get("errores_visibles")):
+                puntaje = analisis.get("puntaje")
+                if (isinstance(puntaje, int)
+                        and puntaje < vv.VISUAL_PUNTAJE_MINIMO):
+                    criticas = "; ".join(analisis.get("criticas") or [])[:300]
+                    problemas.append(
+                        f"ASPECTO MEJORABLE ({etiqueta}): calidad visual "
+                        f"{puntaje}/5 (mínimo {vv.VISUAL_PUNTAJE_MINIMO}). Se "
+                        f"ve simplón o feo: hazlo MÁS detallado y bonito "
+                        f"(composición, paleta, iluminación/sombreado, "
+                        f"detalle y acabado). Críticas: {criticas}")
         if capturas:
             tr.verificacion(
                 not problemas,
@@ -2025,6 +2223,58 @@ def _verificacion_visual_proyecto(archivos: list, tr, paso,
     except Exception as e:
         print(f"[VISUAL] verificación visual no disponible: {e}")
     return problemas[:3]
+
+
+def _lista_proyecto(tocados: list, previos: list) -> list:
+    """Une los archivos tocados este turno con los del proyecto de la sesión.
+
+    Así la captura de aprobación encuentra el HTML principal aunque en esta
+    corrección solo se hayan tocado JS/CSS.
+    """
+    vistos = []
+    for a in (tocados or []):
+        if a not in vistos:
+            vistos.append(a)
+    for a in (previos or []):
+        if a not in vistos:
+            vistos.append(a)
+    return vistos
+
+
+def _revision_visual_humana(archivos: list, tr, paso, revisar_visual_cb):
+    """Captura final del proyecto y pide al usuario APROBAR o RECHAZAR.
+
+    Devuelve (aprobado, motivo, ruta_png). Si no hay callback/navegador/captura
+    se considera aprobado (no bloquea la entrega)."""
+    if not revisar_visual_cb or not VISUAL_APROBACION_ACTIVA:
+        return True, "", ""
+    try:
+        from services.tools import verificador_visual as vv
+        if not vv.navegador_disponible():
+            return True, "", ""
+        htmls = [str(a) for a in (archivos or [])
+                 if str(a).lower().endswith((".html", ".htm"))]
+        if not htmls:
+            return True, "", ""
+        capturas = vv.capturar_pagina(htmls[0], max_estados=1, analizar=False)
+        if not capturas:
+            return True, "", ""
+        cap = capturas[0]
+        png = cap.get("png") or ""
+        analisis = cap.get("analisis") or {}
+        partes = []
+        if analisis.get("puntaje") is not None:
+            partes.append(f"Calidad estimada: {analisis['puntaje']}/5")
+        if analisis.get("descripcion"):
+            partes.append(str(analisis["descripcion"]))
+        if analisis.get("criticas"):
+            partes.append("Mejoras sugeridas: "
+                          + "; ".join(analisis["criticas"]))
+        aprobado, motivo = revisar_visual_cb(png, "\n".join(partes))
+        return bool(aprobado), (motivo or ""), png
+    except Exception as e:
+        print(f"[VISUAL] revisión humana no disponible: {e}")
+        return True, "", ""
 
 
 def _mensaje_correccion_calidad(problemas: list) -> str:
@@ -2090,7 +2340,7 @@ def _respuesta_cierre(archivos: list, ultima_respuesta: str) -> str:
             and "```" not in limpia and "[TOOL" not in limpia.upper()
             and "[RESULTADO" not in limpia.upper()
             and not any(eco in bajo for eco in _ECOS_SISTEMA)
-            and len(limpia) <= 600)
+            and not _anuncia_continuacion(limpia))
     if util:
         return limpia
     if not archivos:
@@ -2170,6 +2420,16 @@ _VERBOS_EDICION_SEGUIMIENTO = (
     "continua", "continúa", "sigue ",
 )
 
+# Quejas/fallos: si el usuario dice que algo NO funciona, es una corrección
+# del proyecto existente aunque no use un verbo de edición explícito.
+_SEÑALES_PROBLEMA = (
+    "no funciona", "no funcina", "no sirve", "no corre", "no carga",
+    "no se ve", "no aparece", "no anda", "no va", "esta mal", "está mal",
+    "falla", "falló", "fallo", "se rompió", "se rompio", "rompiste",
+    "se ve mal", "se ve raro", "está roto", "esta roto", "no responde",
+    "no hace nada", "cuadrado negro", "pantalla negra", "broken",
+)
+
 _REFERENCIAS_PROYECTO = (
     "hiciste", "creaste", "generaste", "anterior", "existentes", "existente",
     "que hice", "que hicimos", "del proyecto", "al proyecto", "el juego que",
@@ -2183,25 +2443,22 @@ def _palabras_significativas(texto: str) -> set:
 
 
 def _es_seguimiento_de(objetivo: str, sesion: dict) -> bool:
-    """True si la petición actual edita el proyecto de la sesión previa."""
-    low = (objetivo or "").lower()
-    es_edicion = (any(v in low for v in _VERBOS_EDICION_SEGUIMIENTO)
-                  or any(r in low for r in _REFERENCIAS_PROYECTO))
-    if not es_edicion:
-        return False
-    palabras = _palabras_significativas(objetivo)
-    if not palabras:
-        return False
-    previas = _palabras_significativas(sesion.get("objetivo") or "")
-    for arch in sesion.get("archivos") or []:
-        nombre = os.path.splitext(str(arch))[0]
-        nombre = re.sub(r"[_./\\\-]+", " ", nombre)
-        previas |= _palabras_significativas(nombre)
-    return bool(palabras & previas)
+    """True si la petición actual edita el proyecto de la sesión previa.
+
+    El llamante ya comprobó que hay archivos en la sesión previa. Antes se
+    exigía solapamiento de palabras, así que "corrígelo" o "no funciona" NO se
+    trataban como corrección del proyecto y el modelo trabajaba a ciegas (sin
+    el contenido actual de los archivos). Ahora cualquier verbo de edición,
+    queja de fallo o referencia al proyecto cuenta como continuación.
+    """
+    low = _sin_acentos(objetivo).lower()
+    señales = (_VERBOS_EDICION_SEGUIMIENTO + _SEÑALES_PROBLEMA
+               + _REFERENCIAS_PROYECTO)
+    return any(_sin_acentos(s) in low for s in señales)
 
 
-def _inyeccion_archivos_proyecto(archivos: list, max_por_archivo: int = 2500,
-                                 max_total: int = 6000) -> str:
+def _inyeccion_archivos_proyecto(archivos: list, max_por_archivo: int = 40000,
+                                 max_total: int = 150000) -> str:
     """Contenido actual de los archivos del proyecto, con líneas numeradas.
 
     Los números de línea permiten que el modelo edite con
@@ -2210,7 +2467,7 @@ def _inyeccion_archivos_proyecto(archivos: list, max_por_archivo: int = 2500,
     """
     partes = []
     total = 0
-    for nombre in archivos[:4]:
+    for nombre in archivos[:12]:
         texto = _leer_texto_ws(str(nombre))
         if not texto:
             continue
@@ -2220,8 +2477,8 @@ def _inyeccion_archivos_proyecto(archivos: list, max_por_archivo: int = 2500,
             cabeza = lineas[:max(10, len(lineas) // 2)]
             cola = lineas[-max(10, len(lineas) // 4):]
             numeradas = [(i + 1, l) for i, l in enumerate(cabeza)]
-            numeradas.append((-1, "[...líneas intermedias omitidas; usa leer "
-                                   "para verlas...]"))
+            numeradas.append((-1, "[...líneas intermedias omitidas; si las "
+                                   "NECESITAS usa leer con lineas: X-Y ...]"))
             numeradas += [(len(lineas) - len(cola) + k + 1, l)
                           for k, l in enumerate(cola)]
         else:
@@ -2236,12 +2493,15 @@ def _inyeccion_archivos_proyecto(archivos: list, max_por_archivo: int = 2500,
     if not partes:
         return ""
     return ("ARCHIVOS DEL PROYECTO EN TU CARPETA DE TRABAJO. La petición del "
-            "usuario es sobre ESTOS archivos: modifícalos con la tool editar. "
+            "usuario es sobre ESTOS archivos: modifícalos con la tool editar "
+            "(ya tienes su contenido aquí; puedes releerlos si lo necesitas). "
             "Dos formas de editar:\n"
             "  a) POR LÍNEAS (preferida): [TOOL: editar | archivo: juego.js | "
             "lineas: 45-50 | nuevo: ...] usando los números de la izquierda "
             "(NO incluyas los números ni la barra en el texto nuevo).\n"
             "  b) Por texto exacto: anterior: ... | nuevo: ...\n"
+            "Puedes leer completo o por rangos (lineas: X-Y) las veces que "
+            "haga falta; nada te impide releer.\n"
             "NO crees archivos nuevos para lo mismo.\n\n"
             + "\n\n".join(partes))
 
@@ -2318,13 +2578,16 @@ def _fusionar_editar_complementarias(llamadas: list) -> list:
 def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX_PASOS,
                    debe_detenerse=None, pedir_permiso=None, plan: Plan = None,
                    objetivo: str = "", generar_alterno=None,
-                   presupuesto=None) -> dict:
+                   presupuesto=None, es_api: bool = False,
+                   revisar_visual_cb=None) -> dict:
     """Ejecuta el bucle. Devuelve {respuesta, pasos, plan, eventos, agotado, archivos}.
 
     ``generar_alterno``: canal opcional con OTRA temperatura para los reintentos
     quirúrgicos (a temperatura 0 el modelo pequeño repite el mismo fallo).
     ``presupuesto``: inyectable (tests); por defecto se deriva del estado de
     rendimiento persistido (cache/rendimiento.json).
+    ``es_api``: True en Modo API código (modelo grande). Activa la verificación
+    de entrega extra (contrato de clases CSS↔JS y handlers enlazados).
     """
     registrar_catalogo()
     tr = Traza(emitir=emitir)
@@ -2371,6 +2634,28 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                                                              sesion_previa):
         es_seguimiento = True
 
+    # Si el usuario RETOMÓ una sesión del historial (combobox), el siguiente
+    # turno SIEMPRE continúa esa sesión, aunque el texto no parezca follow-up.
+    try:
+        if cache_proyecto.consumir_marcador_continuacion():
+            es_seguimiento = True
+            es_construccion = True
+    except Exception:
+        pass
+
+    # Un follow-up que modifica un proyecto existente ES trabajo de
+    # construcción: activa las guardas de cierre/rescate aunque el mensaje del
+    # usuario ("continúa", "ya faltó tal cosa") no traiga señal explícita.
+    if es_seguimiento:
+        es_construccion = True
+    elif es_construccion:
+        # Proyecto NUEVO: se crea una sesión nueva en el historial (se guarda
+        # automáticamente al terminar el turno).
+        try:
+            cache_proyecto.nueva_sesion(objetivo)
+        except Exception:
+            pass
+
     # Memoria del proyecto (cache/). En un proyecto NUEVO distinto al de la
     # sesión anterior, la memoria completa CONFUNDE al modelo pequeño (cree
     # que debe seguir con el proyecto viejo): se sustituye por una aclaración
@@ -2394,6 +2679,18 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         tr.contexto("cache del proyecto cargada", 0)
 
     if es_seguimiento:
+        # Contexto explícito de RETOMAR: el modelo no debe empezar de cero.
+        _archivos_prev = [str(a) for a in (sesion_previa.get("archivos") or [])]
+        _pend = [it.get("texto", "") for it in p.items if not it.get("hecho")]
+        retomar = (
+            "RETOMANDO PROYECTO EXISTENTE (no empieces de cero). "
+            "Archivos del proyecto: " + ", ".join(_archivos_prev[:12]) + ". "
+            + ("Continúa desde el estado actual; el plan tiene pendientes: "
+               + "; ".join(_pend[:8]) + ". " if _pend else "")
+            + "Aplica cambios sobre lo que ya existe (editar); solo crea algo "
+              "nuevo si de verdad falta.")
+        scratch.append({"role": "system", "content": retomar})
+        tr.contexto("Retomando proyecto existente", 0)
         inyeccion = _inyeccion_archivos_proyecto(sesion_previa["archivos"])
         if inyeccion:
             scratch.append({"role": "system", "content": inyeccion})
@@ -2406,6 +2703,13 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     repetidas = 0
     ultima_firma_escritura = None
     escrituras_identicas = 0
+    ultima_firma_lectura = None
+    lecturas_repetidas = 0
+    pasos_solo_lectura = 0
+    fallo_generacion = False
+    rechazos_visuales = 0
+    esperando_cambio_visual = False
+    esperas_cambio_visual = 0
     ultima_firma_error = None
     archivos_rotos = {}
     fallos_verif = {}
@@ -2441,10 +2745,45 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                 scratch.append({"role": "system", "content": recordatorio})
                 tr.contexto(recordatorio, paso)
 
-        try:
-            texto = generar_medido(scratch) or ""
-        except Exception as e:
-            tr.pensamiento(f"Error generando: {e}", paso)
+        # REINTENTOS: los fallos de CONEXIÓN (sin Internet, DNS, timeout, 5xx,
+        # 429) se reintentan INDEFINIDAMENTE (con espera creciente) hasta que
+        # vuelva la conexión; así una caída de red nunca abandona la tarea.
+        # Los errores permanentes (401 clave inválida, 400) sí tienen límite.
+        texto = None
+        ultimo_error_gen = None
+        interrumpido = False
+        intento_gen = 0
+        while texto is None:
+            if _cumple(debe_detenerse):
+                interrumpido = True
+                break
+            try:
+                texto = generar_medido(scratch) or ""
+                ultimo_error_gen = None
+                break
+            except Exception as e:
+                ultimo_error_gen = e
+                intento_gen += 1
+                if _es_error_de_conexion(e):
+                    espera = min(20.0, 2.0 * intento_gen)
+                    if intento_gen == 1 or intento_gen % 5 == 0:
+                        tr.aviso(
+                            f"Sin conexión con la IA (intento {intento_gen}). "
+                            f"Reintentando en {espera:.0f}s hasta recuperar "
+                            f"Internet…", paso)
+                    time.sleep(espera)
+                    continue
+                tr.pensamiento(
+                    f"Error generando (intento {intento_gen}): {e}", paso)
+                if intento_gen >= 4:
+                    break
+                time.sleep(2.0 * intento_gen)
+        if texto is None and not interrumpido:
+            tr.pensamiento(f"Se agotaron los reintentos de generación: "
+                           f"{ultimo_error_gen}", paso)
+            fallo_generacion = True
+            break
+        if interrumpido:
             break
         ultima_respuesta = texto
 
@@ -2544,17 +2883,32 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             if (es_construccion and not archivos_tocados and salidas_falsas < 2
                     and not _cumple(debe_detenerse)):
                 salidas_falsas += 1
-                tr.aviso("El modelo quiso terminar sin haber creado ningún "
-                         f"archivo; exigiendo construcción real "
-                         f"({salidas_falsas}/2)", paso)
+                if es_seguimiento:
+                    tr.aviso("El modelo quiso terminar sin CORREGIR nada; "
+                             f"exigiendo la edición real ({salidas_falsas}/2)",
+                             paso)
+                    empuje = (
+                        "ALTO: el usuario pidió CORREGIR el proyecto y todavía "
+                        "NO has editado ningún archivo. Prohibido responder "
+                        "solo con el diagnóstico: APLICA el arreglo AHORA con "
+                        "'editar' sobre el archivo real. Usa un cambio pequeño "
+                        "y exacto, por líneas:\n[TOOL: editar | archivo: X | "
+                        "lineas: A-B | nuevo: ...]\n(o por texto exacto: "
+                        "anterior/nuevo). Ya tienes el contenido de los "
+                        "archivos; no lo releas.")
+                else:
+                    tr.aviso("El modelo quiso terminar sin haber creado ningún "
+                             f"archivo; exigiendo construcción real "
+                             f"({salidas_falsas}/2)", paso)
+                    empuje = (
+                        "ALTO: todavía NO has creado NINGÚN archivo del "
+                        "proyecto (solo carpetas o plan). El usuario espera "
+                        "código real y completo. Crea los archivos AHORA con "
+                        "llamadas [TOOL] completas y cerradas con [/TOOL]; si "
+                        "un archivo es muy largo, divídelo: 'crear' con la "
+                        "primera parte y luego 'agregar' con el resto.")
                 scratch.append({"role": "assistant", "content": texto})
-                scratch.append({"role": "system", "content": (
-                    "ALTO: todavía NO has creado NINGÚN archivo del proyecto "
-                    "(solo carpetas o plan). El usuario espera código real y "
-                    "completo. Crea los archivos AHORA con llamadas [TOOL] "
-                    "completas y cerradas con [/TOOL]; si un archivo es muy "
-                    "largo, divídelo: 'crear' con la primera parte y luego "
-                    "'agregar' con el resto.")})
+                scratch.append({"role": "system", "content": empuje})
                 continue
             # PUERTA DE CALIDAD: SIEMPRE corre (aunque se haya pedido parada:
             # los arreglos mecánicos no gastan generación y pueden convertir
@@ -2566,7 +2920,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     archivos_tocados, tr, paso,
                     None if deteniendo else generar_medido, debe_detenerse,
                     None if deteniendo else alterno_medido, presupuesto,
-                    objetivo=objetivo)
+                    objetivo=objetivo, es_api=es_api)
             # Sanear SIEMPRE el texto final si trae protocolo crudo o está
             # vacío (aunque no haya archivos: nunca mostrar [TOOL al usuario).
             if "[TOOL" in texto.upper() or not texto.strip():
@@ -2590,6 +2944,40 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                         paso)
                     texto = _cierre_con_problemas(archivos_tocados, problemas,
                                                   texto)
+            # APROBACIÓN HUMANA: SIEMPRE al entregar un proyecto visual.
+            if (es_construccion and archivos_tocados
+                    and not _cumple(debe_detenerse)
+                    and rechazos_visuales < MAX_RECHAZOS_VISUALES
+                    and VISUAL_APROBACION_ACTIVA
+                    and revisar_visual_cb is not None):
+                if (esperando_cambio_visual and not escritura_ok_paso
+                        and esperas_cambio_visual < 2):
+                    esperas_cambio_visual += 1
+                    scratch.append({"role": "system", "content": (
+                        "El usuario RECHAZÓ el resultado anterior. Aplica al "
+                        "menos un cambio REAL con editar/crear antes de volver "
+                        "a mostrar la captura.")})
+                    continue
+                aprobado, motivo, _png = _revision_visual_humana(
+                    _lista_proyecto(archivos_tocados,
+                                    sesion_previa.get("archivos")),
+                    tr, paso, revisar_visual_cb)
+                if not aprobado:
+                    rechazos_visuales += 1
+                    esperando_cambio_visual = True
+                    esperas_cambio_visual = 0
+                    tr.aviso("El usuario RECHAZÓ el resultado visual; "
+                             f"obedeciendo sus indicaciones ({rechazos_visuales}/"
+                             f"{MAX_RECHAZOS_VISUALES})", paso)
+                    scratch.append({"role": "assistant", "content": texto})
+                    scratch.append({"role": "system", "content": (
+                        "El usuario RECHAZÓ el resultado. Obedece EXACTAMENTE "
+                        "lo que pidió y aplícalo con editar/crear; luego "
+                        "verifica. Su instrucción: "
+                        + (motivo or "mejóralo (más detalle, mejor composición, "
+                           "paleta, iluminación y acabado)."))})
+                    continue
+                esperando_cambio_visual = False
             tr.fin(texto, paso)
             cache_proyecto.guardar_sesion({
                 "objetivo": objetivo,
@@ -2617,6 +3005,11 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                        or codigo.count("\n") + 1 >= _MIN_LINEAS_RESCATE)]
         fences_usados = set()
         pendientes_antes = sum(1 for it in p.items if not it["hecho"])
+        # Lecturas NUEVAS (archivo/rango distinto) en este paso: reconocer el
+        # terreno es progreso real (el modelo necesita leer varios archivos
+        # para diagnosticar). Sin esto, 3 pasos de diagnóstico mataban la tarea.
+        lecturas_nuevas_paso = 0
+        lecturas_paso = 0
         for ll in llamadas:
             if _cumple(debe_detenerse):
                 break
@@ -2635,6 +3028,27 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             # reparar/sugerir nombres de archivo con contexto.
             if nombre in ("crear", "agregar"):
                 params.setdefault("_objetivo", objetivo)
+
+            # Cortacircuitos de LECTURAS REPETIDAS: si el modelo repite la
+            # MISMA lectura (mismo archivo y mismo rango) ya no es progreso:
+            # se le prohíbe releer y se le exige aplicar lo que ya recibió.
+            es_lectura = nombre in _TOOLS_LECTURA
+            if es_lectura:
+                lecturas_paso += 1
+                firma_lectura = (
+                    nombre,
+                    str(params.get("nombre") or params.get("archivo")
+                        or params.get("subcarpeta") or ""),
+                    str(params.get("lineas") or ""))
+                if firma_lectura == ultima_firma_lectura:
+                    lecturas_repetidas += 1
+                else:
+                    lecturas_repetidas = 0
+                    ultima_firma_lectura = firma_lectura
+                    lecturas_nuevas_paso += 1
+            else:
+                lecturas_repetidas = 0
+                ultima_firma_lectura = None
 
             # Guardia anti-trampa: no se marca "crear archivo X" si no existe
             # ningún archivo creado todavía (el modelo pequeño se autoengaña).
@@ -2894,7 +3308,22 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                         "o, si todo está hecho, responde al usuario con un "
                         "resumen breve SIN usar herramientas.")
 
-            resultados.append(f"[{nombre}] {res_str[:MAX_RESULTADO_CHARS]}")
+            resultados.append(f"[{nombre}] {res_str}")
+
+        # Si el modelo NARRÓ su intención ("voy a revisar...") y este paso solo
+        # hizo LECTURAS (no tocó ningún archivo), se le exige pasar a la acción.
+        nombres_paso = {autocorrector.autocorregir(ll).get("nombre")
+                        for ll in llamadas}
+        solo_lecturas = bool(nombres_paso) and nombres_paso.issubset(
+            set(_TOOLS_LECTURA))
+        if (narra and solo_lecturas and not escritura_ok_paso
+                and narraciones < 2 and not _cumple(debe_detenerse)):
+            narraciones += 1
+            tr.aviso("El modelo narró su paso y solo leyó; exigiendo acción "
+                     f"({narraciones}/2)", paso)
+            prueba_lectura_actua = True
+        else:
+            prueba_lectura_actua = False
 
         # RESCATE AUTOMÁTICO DE CÓDIGO: si es construcción y este paso no
         # guardó nada, Python guarda por su cuenta el código que el modelo
@@ -2909,7 +3338,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     from services.tools.catalogo import (
                         _inferir_extension_contenido, nombre_desde_objetivo)
                     ext_rescate = (
-                        _EXT_POR_LENGUAJE.get((lenguaje or "").lower(), "")
+                        _extension_desde_lenguaje(lenguaje)
                         or _inferir_extension_contenido(codigo) or ".txt")
                     nombre_sugerido = nombre_desde_objetivo(
                         objetivo, ext_rescate, contenido_nuevo=codigo)
@@ -2950,20 +3379,34 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         # Guardia de plan: construcción NUEVA sin plan → se le pide. En
         # follow-ups (edición de proyecto existente) no se exige plan nuevo.
         if not pidio_plan and not p.items and es_construccion and not es_seguimiento:
+            _extra_api = (
+                " Como modelo grande, tu plan debe incluir el DIAGNÓSTICO "
+                "(qué necesita de verdad), el CONTRATO entre archivos (ids, "
+                "clases, funciones, rutas) y la VERIFICACIÓN ejecutando."
+                if es_api else "")
             scratch.append({"role": "system", "content": (
                 "ALTO: antes de seguir construyendo, propón el plan de la "
                 "tarea con [TOOL: plan | items: paso 1; paso 2; paso 3] "
                 "(5-8 pasos cortos que cubran estructura, lógica completa, "
                 "diseño y verificación). Después ejecuta el primer paso y ve "
-                "marcándolo con [TOOL: plan_marcar | texto: paso].")})
+                "marcándolo con [TOOL: plan_marcar | texto: paso]." + _extra_api)})
             tr.contexto("Se pidió al modelo que planee primero", paso)
             pidio_plan = True  # se pide una sola vez
+
+        # ¿Este paso fue SOLO de lectura? Se permite leer mucho, pero tras
+        # varias tandas seguidas se le recuerda que debe actuar o responder.
+        if lecturas_paso > 0 and not escritura_ok_paso and not rescatados:
+            pasos_solo_lectura += 1
+        else:
+            pasos_solo_lectura = 0
 
         # Convergencia: si ya hay archivos y el plan terminó (o no hay
         # progreso), se corta el bucle en vez de quemar otra generación.
         pendientes_despues = sum(1 for it in p.items if not it["hecho"])
         hubo_progreso = (escritura_ok_paso or bool(rescatados)
-                         or pendientes_despues < pendientes_antes)
+                         or pendientes_despues < pendientes_antes
+                         or lecturas_paso > 0
+                         or lecturas_nuevas_paso > 0)
         if hubo_progreso:
             ultimo_paso_con_progreso = paso
         sin_progreso = paso - ultimo_paso_con_progreso
@@ -2980,19 +3423,32 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                 "completos; si queda algún error, corrige SOLO las líneas "
                 "indicadas con editar por líneas.]")
         else:
+            # Sin recorte: el modelo ve su propia generación COMPLETA. Recortar
+            # aquí le ocultaba su propio código y lo llevaba a reescribirlo.
             texto_scratch = texto
-            if len(texto_scratch) > 8000:
-                # Generación degenerada/recortada por las guardas: no se
-                # vuelca entera al scratch (rompería el contexto siguiente).
-                texto_scratch = (
-                    texto_scratch[:2000]
-                    + "\n[...Python recortó aquí una generación repetitiva de "
-                    + str(len(texto)) + " caracteres. NO repitas código ya "
-                    "guardado; continúa con lo pendiente...]\n"
-                    + texto_scratch[-4000:])
         scratch.append({"role": "assistant", "content": texto_scratch})
         scratch.append({"role": "tool",
                         "content": "\n".join(resultados) or "(sin resultados)"})
+
+        # Narró su intención pero solo leyó: se le exige actuar en el siguiente
+        # paso (en vez de dejarlo leyendo indefinidamente).
+        if prueba_lectura_actua:
+            scratch.append({"role": "system", "content": _MENSAJO_ACTUA_YA})
+            continue
+
+        # Lectura prolongada: se le permite leer mucho, pero debe pasar a la
+        # acción/responder. Aviso cada 10 pasos; corte de seguridad a los 50.
+        if pasos_solo_lectura and pasos_solo_lectura % 10 == 0:
+            scratch.append({"role": "system", "content": (
+                "Ya llevas varias lecturas seguidas y tienes contexto "
+                "suficiente. AHORA aplica los cambios con editar/crear o "
+                "responde el resultado al usuario; NO sigas leyendo "
+                "indefinidamente.")})
+            tr.aviso("Sugerencia: ya leíste suficiente; actúa o responde", paso)
+        if pasos_solo_lectura >= 50:
+            ultima_respuesta = _respuesta_cierre(archivos_tocados,
+                                                 ultima_respuesta)
+            break
 
         if archivos_tocados and (plan_completo or sin_progreso >= 2):
             # Si el modelo acaba de anunciar que sigue trabajando, NO se
@@ -3014,7 +3470,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     archivos_tocados, tr, paso,
                     None if deteniendo else generar_medido, debe_detenerse,
                     None if deteniendo else alterno_medido, presupuesto,
-                    objetivo=objetivo)
+                    objetivo=objetivo, es_api=es_api)
                 if (problemas and not deteniendo
                         and correcciones_consistencia
                         < _MAX_CORRECCIONES_CALIDAD):
@@ -3036,6 +3492,41 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             else:
                 ultima_respuesta = _respuesta_cierre(archivos_tocados,
                                                      ultima_respuesta)
+            # APROBACIÓN HUMANA: SIEMPRE al entregar un proyecto visual.
+            if (es_construccion and archivos_tocados
+                    and not _cumple(debe_detenerse)
+                    and rechazos_visuales < MAX_RECHAZOS_VISUALES
+                    and VISUAL_APROBACION_ACTIVA
+                    and revisar_visual_cb is not None):
+                if (esperando_cambio_visual and not escritura_ok_paso
+                        and esperas_cambio_visual < 2):
+                    esperas_cambio_visual += 1
+                    scratch.append({"role": "system", "content": (
+                        "El usuario RECHAZÓ el resultado anterior. Aplica al "
+                        "menos un cambio REAL con editar/crear antes de volver "
+                        "a mostrar la captura.")})
+                    continue
+                aprobado, motivo, _png = _revision_visual_humana(
+                    _lista_proyecto(archivos_tocados,
+                                    sesion_previa.get("archivos")),
+                    tr, paso, revisar_visual_cb)
+                if not aprobado:
+                    rechazos_visuales += 1
+                    esperando_cambio_visual = True
+                    esperas_cambio_visual = 0
+                    tr.aviso("El usuario RECHAZÓ el resultado visual; "
+                             f"obedeciendo sus indicaciones ({rechazos_visuales}/"
+                             f"{MAX_RECHAZOS_VISUALES})", paso)
+                    scratch.append({"role": "assistant",
+                                    "content": ultima_respuesta})
+                    scratch.append({"role": "system", "content": (
+                        "El usuario RECHAZÓ el resultado. Obedece EXACTAMENTE "
+                        "lo que pidió y aplícalo con editar/crear; luego "
+                        "verifica. Su instrucción: "
+                        + (motivo or "mejóralo (más detalle, mejor composición, "
+                           "paleta, iluminación y acabado)."))})
+                    continue
+                esperando_cambio_visual = False
             convergido = True
             break
         if sin_progreso >= 3:
@@ -3046,19 +3537,41 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     # Puerta de calidad también al salir por timeout/agotamiento/estancamiento:
     # las correcciones mecánicas (ensamblar, canvas, referencias) no gastan
     # generación y pueden convertir un proyecto roto en uno funcional.
-    if es_construccion and archivos_tocados and not convergido:
+    # Si se cortó por un fallo de conexión con la API, no se entrega a medias
+    # el diagnóstico del modelo: se avisa claramente (y se conserva lo hecho).
+    if fallo_generacion and not archivos_tocados:
+        ultima_respuesta = (
+            "No pude terminar por un problema al contactar la IA "
+            f"({ultimo_error_gen}). No se guardó ningún archivo. Revisa tu "
+            "clave/conexión y vuelve a decirme \"corrígelo\" para continuar.")
+    elif es_construccion and archivos_tocados and not convergido:
         problemas = _puerta_de_calidad(
             archivos_tocados, tr, paso_actual,
             None if _cumple(debe_detenerse) else generar_medido,
             debe_detenerse,
             None if _cumple(debe_detenerse) else alterno_medido, presupuesto,
-            objetivo=objetivo)
+            objetivo=objetivo, es_api=es_api)
         if problemas:
             ultima_respuesta = _cierre_con_problemas(
                 archivos_tocados, problemas, ultima_respuesta)
         else:
             ultima_respuesta = _respuesta_cierre(archivos_tocados,
                                                  ultima_respuesta)
+
+    # Aprobación final también si el bucle salió por agotamiento/timeout.
+    if (es_construccion and archivos_tocados
+            and not _cumple(debe_detenerse)
+            and rechazos_visuales < MAX_RECHAZOS_VISUALES
+            and VISUAL_APROBACION_ACTIVA and revisar_visual_cb is not None):
+        aprobado, motivo, _png = _revision_visual_humana(
+            _lista_proyecto(archivos_tocados, sesion_previa.get("archivos")),
+            tr, paso_actual, revisar_visual_cb)
+        if not aprobado:
+            tr.aviso("El usuario RECHAZÓ el resultado visual", paso_actual)
+            ultima_respuesta = (
+                "El usuario rechazó el resultado y pidió: "
+                + (motivo or "mejorarlo")
+                + ". Dime «continúa» y sigo corrigiéndolo.")
 
     cache_proyecto.guardar_plan(p)
     cache_proyecto.guardar_sesion({
@@ -3072,3 +3585,4 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     return {"respuesta": protocolo.limpiar_bloques(ultima_respuesta),
             "pasos": paso_actual, "plan": p, "eventos": tr.eventos,
             "agotado": not convergido, "archivos": archivos_tocados}
+

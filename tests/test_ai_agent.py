@@ -627,3 +627,16 @@ class RuteoConstruccionTests(TestCase):
         self.assertIn("plan", prompt.lower())
         self.assertIn("cache", prompt)
         self.assertTrue(len(prompt) > 400)
+
+    def test_prompt_tools_api_incluye_metodologia_senior(self):
+        api = self.mod._prompt_tools(es_api=True)
+        local = self.mod._prompt_tools(es_api=False)
+        for marca in ("CAUSA RAÍZ", "CONTRATO ENTRE ARCHIVOS",
+                      "VERIFICA EJECUTANDO", "CHECKLIST FINAL",
+                      "TRAZA EL FLUJO"):
+            self.assertIn(marca, api)
+            self.assertNotIn(marca, local)
+        # El prompt local conserva lo esencial y sigue más corto.
+        self.assertIn("plan", local.lower())
+        self.assertIn("CALIDAD DEL PROYECTO", local)
+        self.assertLess(len(local), len(api))

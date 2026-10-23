@@ -1,3 +1,4 @@
+import os
 import re
 import threading
 import difflib
@@ -40,7 +41,7 @@ TIMEOUT_LECTURA_STREAM = 240.0
 TEMPERATURA_ALTERNA = 0.85
 CODE_MAX_TOKENS = 1024            # piso para ediciones puntuales (baratas)
 CODE_MAX_TOKENS_CODIGO = 4096     # piso para generar código nuevo (no cortar)
-CODE_MAX_TOKENS_TOPE = 12288
+CODE_MAX_TOKENS_TOPE = 65536      # máximo real que acepta la API (sin recortes)
 CODE_PENALIZACION_BASE = 1.05
 MAX_CARACTERES_ARCHIVO_ADJUNTO = 3500
 STOP_API_CHAT = ("\nUsuario:", "\nTú:", "\nTu:")
@@ -1585,7 +1586,7 @@ def _obtener_llm(modelo: str, temperatura: float, tiempo_memoria: str = KEEP_ALI
                         cliente = ClienteAPIOnline(
                             api_key=api["api_key"], base_url=api["base_url"],
                             modelo=modelo_api, temperature=temperatura,
-                            max_tokens=max_tokens if max_tokens else 8000,
+                            max_tokens=max_tokens if max_tokens else 65536,
                             stop=STOP_API_CHAT,
                         )
                         _llm_cache[clave_api] = cliente
@@ -1793,8 +1794,8 @@ def _calcular_num_ctx_y_max_tokens_tecnico(mensaje_usuario: str, contexto_archiv
 
     salida_estimada = max(piso, min(tokens_aprox + 500, CODE_MAX_TOKENS_TOPE))
 
-    num_ctx = 32768
-    for tope in (4096, 8192, 16384, 32768):
+    num_ctx = 65536
+    for tope in (4096, 8192, 16384, 32768, 65536):
         if margen_prompt + salida_estimada <= tope:
             num_ctx = tope
             break
@@ -1842,7 +1843,35 @@ def _dict_a_langchain(m: dict):
     return HumanMessage(content=contenido)
 
 
-def _prompt_tools() -> str:
+def _tecnicas_estilo_texto(max_chars: int = 3500) -> str:
+    """Biblioteca de técnicas de arte (resources/estilo/*.md) para el prompt.
+
+    Da al modelo la referencia concreta de "cómo verse bien" (Three.js,
+    Canvas 2D, UI). Solo se usa en Modo API (prompt largo)."""
+    try:
+        base = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "resources", "estilo")
+        if not os.path.isdir(base):
+            return ""
+        partes = []
+        for nombre in sorted(os.listdir(base)):
+            if not nombre.lower().endswith(".md"):
+                continue
+            try:
+                with open(os.path.join(base, nombre), "r",
+                          encoding="utf-8") as f:
+                    partes.append(f.read().strip())
+            except OSError:
+                continue
+        texto = "\n\n".join(partes)
+        if len(texto) > max_chars:
+            texto = texto[:max_chars] + "\n[...]"
+        return texto
+    except Exception:
+        return ""
+
+
+def _prompt_tools(es_api: bool = False) -> str:
     try:
         from services.tools.catalogo import registrar_catalogo
         from services.tools.registro import catalogo_texto
@@ -1853,6 +1882,88 @@ def _prompt_tools() -> str:
     except Exception as e:
         print(f"[TOOLS] No pude construir el prompt de herramientas: {e}")
         return ""
+    # Bloque extra SOLO para el Modo API código (modelo grande y capaz): el
+    # modelo local pequeño no puede seguir razonamiento largo y se degrada.
+    # Recrea el método de un ingeniero senior: entender → diagnosticar la
+    # causa raíz → respetar el contrato entre archivos → verificar ejecutando
+    # → iterar. Evita entregas que "compilan" pero están rotas (p. ej. una
+    # página sin el objeto principal visible).
+    bloque_api = ""
+    if es_api:
+        bloque_api = (
+            "CÓMO PIENSAS Y TRABAJAS (ingeniero senior — esto marca la "
+            "diferencia y es OBLIGATORIO):\n"
+            "1. ENTIENDE ANTES DE ESCRIBIR: lee los archivos implicados y el "
+            "objetivo; si algo ya existe, parte de su contenido REAL, no de "
+            "suposiciones.\n"
+            "2. DIAGNOSTICA LA CAUSA RAÍZ: antes de arreglar, determina POR QUÉ "
+            "falla (un dato/contrato que no cuadra, un valor que queda "
+            "indefinido/NaN, un id o referencia inexistente, código que nunca "
+            "se ejecuta). Prohibido parchear síntomas: corrige la causa.\n"
+            "3. RESPETA EL CONTRATO ENTRE ARCHIVOS: todo lo que cruza archivos "
+            "debe coincidir EXACTAMENTE: ids del HTML ↔ getElementById/"
+            "querySelector del JS, clases del CSS ↔ classList/HTML, nombres de "
+            "funciones y eventos realmente enlazados, imports, rutas y "
+            "formatos de datos.\n"
+            "4. TRAZA EL FLUJO EN EJECUCIÓN: comprueba que el programa ARRANCA "
+            "y hace lo suyo (se inicializa al cargar, se crean los objetos, se "
+            "registran los handlers, corre el loop/render). Un archivo que "
+            "'compila' pero nunca se ejecuta está roto.\n"
+            "5. VERIFICA EJECUTANDO, NO ASUMAS: usa 'verificar'/'ejecutar_python' "
+            "para probar la lógica y 'capturar_pagina' para CONFIRMAR que la "
+            "página se ve y responde (no una pantalla vacía). Reproduce el flujo "
+            "del usuario. NOTA: en tu caso (modelo API) SÍ debes verificar "
+            "ejecutando; ignora la regla 4 anterior de no llamar a 'verificar'.\n"
+            "6. ITERA HASTA QUE FUNCIONE: verificación → corrección → "
+            "verificación, hasta que no haya errores y el comportamiento sea el "
+            "esperado. No entregues nada sin haber comprobado que funciona.\n"
+            "7. DESPUÉS DE LEER, ACTÚA: puedes leer los archivos las veces que "
+            "necesites (incluso el mismo), pero cuando tengas el contexto, "
+            "EDITA/CREA o RESPONDE el resultado; no te quedes leyendo "
+            "indefinidamente. No te limites a ciertos archivos: puedes crear o "
+            "corregir CUALQUIER lenguaje, formato, config o archivo sin "
+            "extensión.\n\n"
+            "DIRECCIÓN DE ARTE (obligatoria si algo debe verse BONITO: juegos, "
+            "escenas, avatares, UIs):\n"
+            "- ANTES de escribir código, define un BRIEF: estilo (p. ej. \"anime "
+            "cel-shaded\", \"arcade neón estilo Rocket League\"), PALETA de 3-5 "
+            "colores (dame los hex), proporciones/silueta, materiales/sombreado, "
+            "iluminación, ATMÓSFERA y 2-3 referencias por nombre.\n"
+            "- Guárdalo con [TOOL: notas_guardar | clave: brief_arte | valor: ...] "
+            "y construye EXACTAMENTE a ese brief.\n"
+            "- PROHIBIDO lo simple: nada de un solo cubo/cápsula por personaje, ni "
+            "colores planos sin sombreado, ni pantallas vacías. Un personaje lleva "
+            "cabeza+torso+brazos+piernas+detalles (cabello por capas, accesorios); "
+            "una escena lleva fondo con profundidad, al menos 3 luces, suelo con "
+            "material y atmósfera (fog/partículas).\n"
+            "- Aplica las TÉCNICAS de la biblioteca de abajo (sección "
+            "'TÉCNICAS PARA VERSE BIEN').\n\n"
+            "CHECKLIST FINAL (revísalo en tu cabeza antes de responder):\n"
+            "- ¿Cada id/selector del JS existe en el HTML con la etiqueta "
+            "correcta (canvas, input, button...)?\n"
+            "- ¿Cada clase usada en el JS existe en el CSS?\n"
+            "- ¿Toda función referenciada está definida y todo evento está "
+            "enlazado de verdad?\n"
+            "- ¿El programa se INICIALIZA y EJECUTA al abrirlo (no solo 'está "
+            "escrito')?\n"
+            "- ¿Verifiqué ejecutándolo y corregí los errores reales?\n"
+            "- ¿No queda ningún TODO, esqueleto ni función vacía?\n\n"
+            "CÓMO CORREGIR UN PROYECTO EXISTENTE (peticiones tipo 'corrígelo', "
+            "'no funciona', 'hay un error'):\n"
+            "1. REPRODUCE Y ENTIENDE: ya recibes el CONTENIDO ACTUAL de los "
+            "archivos; puedes releerlos (completos o por rangos) las veces que "
+            "necesites para citar el texto exacto y reproducir el fallo.\n"
+            "2. Localiza la CAUSA RAÍZ del fallo y aplica un cambio PEQUEÑO y "
+            "EXACTO con 'editar', preferentemente por líneas: [TOOL: editar | "
+            "archivo: X | lineas: A-B | nuevo: <código real>] o por texto "
+            "exacto con 'anterior' y 'nuevo'. El campo 'nombre'/'archivo' es "
+            "SOLO el nombre del archivo, nunca el texto a reemplazar.\n"
+            "3. PROHIBIDO responder solo con el diagnóstico: si te piden "
+            "corregir, DEBES editar el archivo de verdad en este turno.\n"
+            "4. Verifica el resultado ('capturar_pagina'/'verificar') y, si "
+            "sigue fallando, repite edición → verificación hasta que funcione. "
+            "Un archivo con cambios es mejor que una explicación.\n\n"
+        )
     return (
         "HERRAMIENTAS: puedes actuar de verdad sobre los archivos de tu "
         f"carpeta de trabajo: {carpeta}\n"
@@ -1882,7 +1993,8 @@ def _prompt_tools() -> str:
         "5. Guarda hallazgos importantes con 'notas_guardar' (quedan en la "
         "carpeta cache/ del proyecto y podrás releerlos con 'notas_leer' en "
         "futuras conversaciones).\n\n"
-        "CALIDAD DEL PROYECTO (siempre, en cada construcción):\n"
+        + bloque_api
+        + "CALIDAD DEL PROYECTO (siempre, en cada construcción):\n"
         "- ENTREGA COMPLETA: cero funciones vacías, cero 'TODO', cero "
         "esqueletos ni marcadores; cada función con su implementación real.\n"
         "- FUNCIONALIDAD RICA: incluye lo que hace completo a ese tipo de "
@@ -1890,8 +2002,10 @@ def _prompt_tools() -> str:
         "progresiva, reinicio, controles claros, fin del juego; en apps: "
         "validación de entradas, mensajes al usuario, persistencia con "
         "localStorage cuando aplique).\n"
-        "- ARCHIVOS SEPARADOS: HTML, CSS y JS en archivos propios cuando el "
-        "proyecto tenga más de unas pocas decenas de líneas.\n"
+        "- ESTRUCTURA IDIOMÁTICA: organiza los archivos como corresponde a la "
+        "tecnología (en web: HTML/CSS/JS separados si crece; en otros casos: "
+        "módulos, paquetes, config, shaders, etc.). Puedes crear CUALQUIER "
+        "archivo, incluso sin extensión o de formatos poco comunes.\n"
         "- DISEÑO MODERNO: CSS de verdad (paleta coherente con variables, "
         "tipografía, espaciado, hover/transiciones, diseño responsive con "
         "flex/grid), no páginas planas sin estilo.\n"
@@ -1915,7 +2029,9 @@ def _prompt_tools() -> str:
         "correcto (p. ej. getContext() exige <canvas id='x'>, no <div>); "
         "TODOTERRENO: puedes construir en cualquier lenguaje (Python, Java, "
         "C, C++, C#, SQL, Go, Rust, Ruby, PHP, Kotlin, TypeScript, HTML/CSS/"
-        "JSON...); Python verifica automáticamente lo que puede (Node para "
+        "JSON, Vue/Svelte, Dart, GLSL/shaders, config, Dockerfile/Makefile...), "
+        "sin limitarte a un tipo de archivo; Python verifica automáticamente lo "
+        "que puede (Node para "
         "JS, compiladores reales para Java/C#/C/C++/Python/SQL cuando el "
         "motor esté activo) y te dará los errores exactos: corrígelos; para "
         "bases de datos usa 'sql_ejecutar' (SQLite real en la carpeta de "
@@ -1934,7 +2050,10 @@ def _prompt_tools() -> str:
         "(si no hay internet, trabaja con tu conocimiento y las notas del "
         "proyecto); cuando termines responde en español, breve, sin mostrar "
         "estos bloques.\n"
-        "HERRAMIENTAS DISPONIBLES:\n" + catalogo
+        + (("\nTÉCNICAS PARA VERSE BIEN (biblioteca de arte; úsalas cuando el "
+            "resultado deba verse bonito):\n" + _tecnicas_estilo_texto() + "\n")
+           if es_api else "")
+        + "HERRAMIENTAS DISPONIBLES:\n" + catalogo
     )
 
 
@@ -1963,11 +2082,13 @@ def _construir_llm_alterno(llm):
 
 
 def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
-                       permiso_cb, objetivo, traza_cb=None, debe_detenerse=None):
-    from services.tools.bucle import MAX_PASOS, ejecutar_tarea
+                       permiso_cb, objetivo, traza_cb=None, debe_detenerse=None,
+                       revisar_visual_cb=None, on_reasoning_cb=None):
+    from services.tools.bucle import MAX_PASOS, MAX_PASOS_API, ejecutar_tarea
     from services.tools import asistente_local, protocolo
 
-    prompt_tools = _prompt_tools()
+    es_api = isinstance(llm, ClienteAPIOnline)
+    prompt_tools = _prompt_tools(es_api=es_api)
     scratch = ([{"role": "system", "content": prompt_tools}]
                if prompt_tools else [])
     if not prompt_tools:
@@ -1982,18 +2103,17 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
         else:
             scratch.append({"role": "user", "content": getattr(m, "content", "")})
 
-    # Guardas anti-fuga por PASO: el modelo pequeño puede entrar en bucles
-    # degenerados de repetición y generar 160k+ tokens sin emitir EOS nunca
-    # (39 minutos de GPU desperdiciados). Se acota tiempo y caracteres.
-    MAX_SEGUNDOS_PASO = 300.0
-    MAX_CHARS_PASO = 48000
+    # Guarda anti-fuga por PASO. NO se limita la cantidad de texto generado:
+    # limitar los caracteres cortaba a mitad las respuestas largas (archivos
+    # grandes) y obligaba a reescribir todo. Solo queda un techo de tiempo,
+    # muy holgado, para cortar una generación realmente degenerada.
+    MAX_SEGUNDOS_PASO = 3600.0
 
     def _generar(msgs):
         lc = [_dict_a_langchain(x) for x in msgs]
         t0_paso = time.monotonic()
         cortar = threading.Event()
         acumulado = []
-        chars_acumulados = [0]
 
         def _parar():
             if cortar.is_set():
@@ -2007,23 +2127,16 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             except Exception:
                 return False
 
-        def _contar(fragmento):
-            chars_acumulados[0] += len(fragmento or "")
-            if chars_acumulados[0] > MAX_CHARS_PASO and not cortar.is_set():
-                print("[TOOLS] Límite de caracteres por paso alcanzado: "
-                      "cortando generación repetitiva.")
-                cortar.set()
-
         if on_token is None:
             # IGUAL se usa stream (no invoke): es la única forma de honrar
             # debe_detenerse/limits durante la generación.
             def _acumular(fragmento):
                 acumulado.append(fragmento or "")
-                _contar(fragmento)
 
             with _generacion_lock:
                 return _invocar_con_stream(llm, lc, _acumular,
-                                           debe_detenerse=_parar)
+                                           debe_detenerse=_parar,
+                                           on_reasoning=on_reasoning_cb)
 
         # CORTE TEMPRANO DE NEGATIVA: si el modelo empieza con el clásico
         # "lo siento, no puedo escribir código completo", se corta el stream
@@ -2035,7 +2148,6 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             except Exception:
                 pass
             acumulado.append(fragmento or "")
-            _contar(fragmento)
             texto = "".join(acumulado)
             if (not cortar.is_set() and len(texto) >= 40
                     and "[TOOL" not in texto.upper()):
@@ -2050,10 +2162,11 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
 
         with _generacion_lock:
             return _invocar_con_stream(llm, lc, _token_envuelto,
-                                       debe_detenerse=_parar)
+                                       debe_detenerse=_parar,
+                                       on_reasoning=on_reasoning_cb)
 
     # Canal ALTERNO (temperatura alta) para los reintentos de la cirugía del
-    # bucle: mismos watchdogs (tiempo por paso, chars, debe_detenerse).
+    # bucle: mismos watchdogs (tiempo por paso, debe_detenerse).
     llm_alterno = _construir_llm_alterno(llm)
 
     def _generar_alterno(msgs):
@@ -2062,7 +2175,6 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
         lc = [_dict_a_langchain(x) for x in msgs]
         t0_paso = time.monotonic()
         cortar = threading.Event()
-        chars_acumulados = [0]
 
         def _parar():
             if cortar.is_set():
@@ -2076,10 +2188,6 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                 return False
 
         def _token(fragmento):
-            chars_acumulados[0] += len(fragmento or "")
-            if chars_acumulados[0] > MAX_CHARS_PASO and not cortar.is_set():
-                print("[TOOLS] Canal alterno: límite de caracteres por paso.")
-                cortar.set()
             if on_token is not None:
                 try:
                     on_token(fragmento)
@@ -2088,13 +2196,22 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
 
         with _generacion_lock:
             return _invocar_con_stream(llm_alterno, lc, _token,
-                                       debe_detenerse=_parar)
+                                       debe_detenerse=_parar,
+                                       on_reasoning=on_reasoning_cb)
 
-    max_pasos = MAX_PASOS if es_tecnico else max(6, MAX_PASOS // 2)
+    if es_tecnico and es_api:
+        # Modo API código: más pasos para leer, diagnosticar, reescribir y
+        # verificar sin quedarse a medias.
+        max_pasos = MAX_PASOS_API
+    elif es_tecnico:
+        max_pasos = MAX_PASOS
+    else:
+        max_pasos = max(6, MAX_PASOS // 2)
     res = ejecutar_tarea(
         scratch, _generar, emitir=traza_cb, pedir_permiso=permiso_cb,
         objetivo=objetivo, debe_detenerse=debe_detenerse, max_pasos=max_pasos,
-        generar_alterno=_generar_alterno)
+        generar_alterno=_generar_alterno, es_api=es_api,
+        revisar_visual_cb=revisar_visual_cb)
     respuesta = protocolo.limpiar_bloques(res.get("respuesta", "") or "").strip()
 
     # AUTO-CONTINUACIÓN ILIMITADA: si el bloque ``` quedó abierto, sigue.
@@ -2141,7 +2258,8 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
     return respuesta
 
 
-def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None) -> str:
+def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None,
+                        on_reasoning=None) -> str:
     """Invoca el LLM y devuelve el texto completo.
 
     Si se pasa ``on_token(fragmento)``, emite los fragmentos mientras llegan
@@ -2170,7 +2288,8 @@ def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None) -> st
                 pass
 
     if isinstance(llm, ClienteAPIOnline):
-        llm.stream(mensajes, _emitir, debe_detenerse=debe_detenerse)
+        llm.stream(mensajes, _emitir, debe_detenerse=debe_detenerse,
+                   on_reasoning=on_reasoning)
     else:
         try:
             for trozo in llm.stream(mensajes):
@@ -2197,7 +2316,8 @@ def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None) -> st
 def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool = False,
                de_voz: bool = False, dictado_dudoso: bool = False,
                on_token=None, permiso_cb=None, traza_cb=None,
-               progreso_cb=None, debe_detenerse=None) -> str:
+               progreso_cb=None, debe_detenerse=None,
+               revisar_visual_cb=None, on_reasoning_cb=None) -> str:
     global _turno_ligero_pendiente
     config = cargar_configuracion()
     nombre = config.get("nombre_ia", "Zerai")
@@ -2208,14 +2328,28 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     mensaje_usuario_limpio = _quitar_etiqueta_voz(mensaje_usuario)
 
     if "**[LECTURA VISUAL REAL" in mensaje_usuario:
-        respuesta_imagen = _responder_descripcion_imagen(mensaje_usuario, nombre, nombre_usuario, personalidad, tono)
-        with _historial_lock:
-            _historial_chat.append(HumanMessage(content=mensaje_usuario))
-            _historial_chat.append(AIMessage(content=respuesta_imagen))
-            _marcar_ultimo_turno(False)
-            _gestionar_ventana_deslizante(_historial_chat)
-        print("[HERRAMIENTAS] turno -> vision_imagen")
-        return respuesta_imagen
+        if not modo_codigo:
+            respuesta_imagen = _responder_descripcion_imagen(mensaje_usuario, nombre, nombre_usuario, personalidad, tono)
+            with _historial_lock:
+                _historial_chat.append(HumanMessage(content=mensaje_usuario))
+                _historial_chat.append(AIMessage(content=respuesta_imagen))
+                _marcar_ultimo_turno(False)
+                _gestionar_ventana_deslizante(_historial_chat)
+            print("[HERRAMIENTAS] turno -> vision_imagen")
+            return respuesta_imagen
+        # Modo código: la lectura visual es una REFERENCIA de arte → se pasa
+        # como contexto de diseño y el agente construye usando ese estilo.
+        _m = re.search(r"Descripcion:\s*(.*)\]?\*{0,2}\s*$",
+                       mensaje_usuario, re.DOTALL)
+        _ref = (_m.group(1).strip().rstrip("*]") if _m else mensaje_usuario)
+        texto_adjunto = (
+            "[REFERENCIA VISUAL aportada por el usuario — úsala como GUÍA de "
+            "estilo/diseño (paleta, formas, composición, iluminación) para lo "
+            "que construyas]\n" + _ref)
+        mensaje_usuario = re.sub(r"\*\*\[LECTURA VISUAL REAL.*$", "",
+                                 mensaje_usuario, flags=re.DOTALL).strip() \
+            or "Usa la referencia visual adjunta para el diseño."
+        mensaje_usuario_limpio = _quitar_etiqueta_voz(mensaje_usuario)
 
     contexto_archivo = (texto_adjunto or "").strip()
     if len(contexto_archivo) > MAX_CARACTERES_ARCHIVO_ADJUNTO:
@@ -3175,13 +3309,16 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
             texto_generado = _invocar_con_tools(
                 llm, mensajes, es_tecnico, on_token, config,
                 permiso_cb, mensaje_usuario_limpio, traza_cb=traza_cb,
-                debe_detenerse=debe_detenerse)
+                debe_detenerse=debe_detenerse,
+                revisar_visual_cb=revisar_visual_cb,
+                on_reasoning_cb=on_reasoning_cb)
             print(f"[TIEMPO] Generación con tools: {time.perf_counter() - t0:.1f}s "
                   f"(prompt ~ {tokens_aprox} tokens, vía {_ruta_llm})")
         else:
             with _generacion_lock:
                 texto_generado = _invocar_con_stream(llm, mensajes, on_token,
-                                                     debe_detenerse=debe_detenerse)
+                                                     debe_detenerse=debe_detenerse,
+                                                     on_reasoning=on_reasoning_cb)
             print(f"[TIEMPO] Primera generación: {time.perf_counter() - t0:.1f}s (prompt ~ {tokens_aprox} tokens, vía {_ruta_llm})")
     except Exception as e:
         _error_generacion = e

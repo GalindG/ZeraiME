@@ -190,8 +190,28 @@ def guardar_sesion(resumen: dict) -> bool:
     """Guarda el resumen del último turno del agente (cache/sesion.json)."""
     try:
         datos = dict(resumen or {})
+        previo = cargar_sesion() or {}
+        # No perder la lista de archivos del proyecto si este turno falló antes
+        # de tocar nada: sin ella, el siguiente "corrígelo" trabajaría a ciegas.
+        if not datos.get("archivos") and previo.get("archivos"):
+            datos["archivos"] = previo["archivos"]
+        # Conservar el objetivo REAL del proyecto: no pisarlo con follow-ups
+        # cortos como "corrígelo" (sirve para retomar con contexto).
+        objetivo = (datos.get("objetivo") or "").strip()
+        objetivo_prev = (previo.get("objetivo_proyecto")
+                         or previo.get("objetivo") or "").strip()
+        if objetivo_prev and len(objetivo) < 40:
+            datos["objetivo_proyecto"] = objetivo_prev
+        else:
+            datos["objetivo_proyecto"] = objetivo or objetivo_prev
         datos["ts"] = time.time()
-        return _escribir_json(ARCHIVO_SESION, datos)
+        ok = _escribir_json(ARCHIVO_SESION, datos)
+        # Guardado AUTOMÁTICO en el historial de sesiones (para el combobox).
+        try:
+            _registrar_en_sesiones(datos)
+        except Exception:
+            pass
+        return ok
     except Exception:
         return False
 
@@ -199,6 +219,269 @@ def guardar_sesion(resumen: dict) -> bool:
 def cargar_sesion():
     datos = _leer_json(ARCHIVO_SESION)
     return datos if isinstance(datos, dict) else None
+
+
+# ------------------------------------------------ historial de sesiones
+
+ARCHIVO_SESIONES = "sesiones.json"
+ARCHIVO_SESION_ACTIVA = "sesion_activa.txt"
+MAX_SESIONES = 60
+
+
+def _leer_sesiones_dict() -> dict:
+    datos = _leer_json(ARCHIVO_SESIONES)
+    return datos if isinstance(datos, dict) else {}
+
+
+def _migrar_sesion_actual_si_hace_falta() -> dict:
+    """Si no hay historial pero sí cache/sesion.json, lo registra como sesión.
+
+    Así el combobox muestra el proyecto en curso desde el primer arranque.
+    """
+    d = _leer_sesiones_dict()
+    if d:
+        return d
+    actual = cargar_sesion()
+    if not actual or not (actual.get("archivos") or actual.get("objetivo")):
+        return d
+    sid = time.strftime("%Y%m%d_%H%M%S")
+    reg = {
+        "titulo": (actual.get("objetivo_proyecto") or actual.get("objetivo")
+                   or "Sesión")[:120],
+        "objetivo_proyecto": (actual.get("objetivo_proyecto")
+                              or actual.get("objetivo") or ""),
+        "archivos": list(actual.get("archivos") or []),
+        "resumen": actual.get("resumen") or "",
+        "plan": {},
+        "ts_inicio": actual.get("ts") or time.time(),
+        "ts_ultimo": actual.get("ts") or time.time(),
+        "workspace": _workspace_actual(),
+    }
+    try:
+        from utils.workspace import resolver_seguro
+        rutas = {}
+        for a in reg["archivos"]:
+            ruta, _b = resolver_seguro(str(a))
+            if ruta:
+                rutas[str(a)] = ruta
+        reg["rutas"] = rutas
+    except Exception:
+        reg["rutas"] = {}
+    d[sid] = reg
+    _escribir_json(ARCHIVO_SESIONES, d)
+    _escribir_sesion_activa_id(sid)
+    return d
+
+
+def _leer_sesion_activa_id() -> str:
+    try:
+        ruta = _ruta_archivo(ARCHIVO_SESION_ACTIVA)
+        if os.path.exists(ruta):
+            with open(ruta, "r", encoding="utf-8") as f:
+                return f.read().strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _escribir_sesion_activa_id(sid: str) -> bool:
+    try:
+        ruta_cache()
+        with open(_ruta_archivo(ARCHIVO_SESION_ACTIVA), "w",
+                  encoding="utf-8") as f:
+            f.write(str(sid or ""))
+        return True
+    except Exception:
+        return False
+
+
+def _workspace_actual() -> str:
+    try:
+        from utils.workspace import ruta_base
+        return ruta_base()
+    except Exception:
+        return ""
+
+
+def _podar_sesiones(d: dict) -> None:
+    if len(d) <= MAX_SESIONES:
+        return
+    orden = sorted(d.items(),
+                   key=lambda kv: (kv[1] or {}).get("ts_ultimo", 0),
+                   reverse=True)
+    for sid, _ in orden[MAX_SESIONES:]:
+        d.pop(sid, None)
+
+
+def _nuevo_id_sesion(d: dict) -> str:
+    base = time.strftime("%Y%m%d_%H%M%S")
+    sid = base
+    n = 1
+    while sid in d:
+        sid = f"{base}_{n}"
+        n += 1
+    return sid
+
+
+def _registrar_en_sesiones(datos: dict) -> str:
+    """Actualiza (o crea) la sesión activa del historial con este turno."""
+    d = _migrar_sesion_actual_si_hace_falta()
+    sid = _leer_sesion_activa_id()
+    if not sid or sid not in d:
+        sid = _nuevo_id_sesion(d)
+        d[sid] = {"ts_inicio": time.time(), "workspace": _workspace_actual()}
+        _escribir_sesion_activa_id(sid)
+    reg = d[sid]
+    objetivo = (datos.get("objetivo") or "").strip()
+    objetivo_proyecto = (datos.get("objetivo_proyecto") or "").strip()
+    if objetivo_proyecto:
+        reg["objetivo_proyecto"] = objetivo_proyecto
+    elif objetivo and not reg.get("objetivo_proyecto"):
+        reg["objetivo_proyecto"] = objetivo
+    if datos.get("archivos"):
+        reg["archivos"] = datos["archivos"]
+    if datos.get("resumen"):
+        reg["resumen"] = datos["resumen"]
+    if datos.get("plan"):
+        reg["plan"] = datos["plan"]
+    reg["ts_ultimo"] = time.time()
+    reg["workspace"] = _workspace_actual()
+    if not reg.get("titulo") or reg.get("titulo") == "Nueva sesión":
+        reg["titulo"] = (reg.get("objetivo_proyecto") or objetivo
+                         or "Sesión")[:120]
+    # Rutas ABSOLUTAS de los archivos del proyecto (para retomar con contexto).
+    try:
+        from utils.workspace import resolver_seguro
+        rutas = {}
+        for a in reg.get("archivos") or []:
+            ruta, _b = resolver_seguro(str(a))
+            if ruta:
+                rutas[str(a)] = ruta
+        reg["rutas"] = rutas
+    except Exception:
+        pass
+    _podar_sesiones(d)
+    _escribir_json(ARCHIVO_SESIONES, d)
+    return sid
+
+
+def nueva_sesion(objetivo: str = "") -> str:
+    """Crea una sesión nueva y la marca como activa."""
+    d = _leer_sesiones_dict()
+    sid = _nuevo_id_sesion(d)
+    titulo = (objetivo or "Nueva sesión").strip()[:120] or "Nueva sesión"
+    d[sid] = {
+        "titulo": titulo,
+        "objetivo_proyecto": (objetivo or "").strip(),
+        "archivos": [],
+        "resumen": "",
+        "plan": {},
+        "rutas": {},
+        "ts_inicio": time.time(),
+        "ts_ultimo": time.time(),
+        "workspace": _workspace_actual(),
+    }
+    _podar_sesiones(d)
+    _escribir_json(ARCHIVO_SESIONES, d)
+    _escribir_sesion_activa_id(sid)
+    return sid
+
+
+def listar_sesiones() -> list:
+    """Sesiones guardadas, la más reciente primero."""
+    d = _migrar_sesion_actual_si_hace_falta()
+    activa = _leer_sesion_activa_id()
+    salida = []
+    for sid, s in d.items():
+        if not isinstance(s, dict):
+            continue
+        salida.append({
+            "id": sid,
+            "titulo": (s.get("titulo") or s.get("objetivo_proyecto")
+                       or s.get("objetivo") or "Sesión")[:120],
+            "objetivo": s.get("objetivo_proyecto") or s.get("objetivo") or "",
+            "archivos": list(s.get("archivos") or []),
+            "rutas": dict(s.get("rutas") or {}),
+            "resumen": s.get("resumen") or "",
+            "workspace": s.get("workspace") or "",
+            "ts": s.get("ts_ultimo") or s.get("ts_inicio") or 0,
+            "activa": sid == activa,
+        })
+    salida.sort(key=lambda x: x["ts"], reverse=True)
+    return salida
+
+
+def cargar_sesion_por_id(sid):
+    d = _leer_sesiones_dict()
+    s = d.get(str(sid))
+    if isinstance(s, dict):
+        resultado = dict(s)
+        resultado["id"] = str(sid)
+        return resultado
+    return None
+
+
+def sesion_activa_id() -> str:
+    return _leer_sesion_activa_id()
+
+
+def retomar_sesion(sid) -> dict:
+    """Activa una sesión pasada y restaura su contexto en cache/.
+
+    Deja cache/sesion.json y cache/plan.json apuntando a esa sesión, de modo
+    que el siguiente turno la inyecte automáticamente. Devuelve la sesión.
+    """
+    s = cargar_sesion_por_id(sid)
+    if not s:
+        return {}
+    _escribir_sesion_activa_id(str(sid))
+    actual = {
+        "objetivo": s.get("objetivo_proyecto") or s.get("objetivo") or "",
+        "objetivo_proyecto": s.get("objetivo_proyecto") or "",
+        "archivos": list(s.get("archivos") or []),
+        "resumen": s.get("resumen") or "",
+        "ts": time.time(),
+    }
+    _escribir_json(ARCHIVO_SESION, actual)
+    if s.get("plan"):
+        try:
+            _escribir_json(ARCHIVO_PLAN, s["plan"])
+        except Exception:
+            pass
+    marcar_continuacion()
+    return s
+
+
+ARCHIVO_CONTINUAR = "continuar.txt"
+
+
+def marcar_continuacion() -> bool:
+    """Marca que el SIGUIENTE turno debe continuar la sesión elegida."""
+    try:
+        ruta_cache()
+        with open(_ruta_archivo(ARCHIVO_CONTINUAR), "w",
+                  encoding="utf-8") as f:
+            f.write(str(time.time()))
+        return True
+    except Exception:
+        return False
+
+
+def consumir_marcador_continuacion(max_edad_s: float = 7200) -> bool:
+    """True si el usuario acaba de retomar una sesión (y consume la marca)."""
+    try:
+        ruta = _ruta_archivo(ARCHIVO_CONTINUAR)
+        if not os.path.exists(ruta):
+            return False
+        with open(ruta, "r", encoding="utf-8") as f:
+            ts = float((f.read() or "0").strip() or 0)
+        try:
+            os.remove(ruta)
+        except OSError:
+            pass
+        return 0 <= (time.time() - ts) <= max_edad_s
+    except Exception:
+        return False
 
 
 # ------------------------------------------------- resumen para el prompt
@@ -217,16 +500,17 @@ def resumen_para_prompt(max_chars: int = 1800) -> str:
 
     sesion = cargar_sesion()
     if sesion:
-        objetivo = sesion.get("objetivo") or ""
+        objetivo = (sesion.get("objetivo_proyecto")
+                    or sesion.get("objetivo") or "")
         archivos = sesion.get("archivos") or []
         resumen = sesion.get("resumen") or ""
-        pieza = "ÚLTIMA SESIÓN:"
+        pieza = "ÚLTIMA SESIÓN (proyecto a retomar):"
         if objetivo:
             pieza += f" objetivo={objetivo[:200]}"
         if archivos:
-            pieza += "; archivos tocados: " + ", ".join(str(a) for a in archivos[:10])
+            pieza += "; archivos: " + ", ".join(str(a) for a in archivos[:10])
         if resumen:
-            pieza += f"; {resumen[:400]}"
+            pieza += f"; último avance: {resumen[:400]}"
         partes.append(pieza)
 
     notas = cargar_notas()

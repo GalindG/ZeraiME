@@ -17,27 +17,55 @@ def _ok(d: dict) -> str:
     extra = ""
     if d.get("sobrescrito"):
         extra = " (sobrescrito)"
-    return f"OK {rel}{extra}".strip()
+    linea1 = f"OK {rel}{extra}".strip()
+    # El conteo va en OTRA línea para no contaminar la extracción del nombre
+    # real del archivo (primera línea "OK <archivo>").
+    pie = ""
+    try:
+        from utils.workspace import leer_archivo_ws
+        r = leer_archivo_ws(rel)
+        if r.get("ok") and isinstance(r.get("texto"), str):
+            n = r["texto"].count("\n") + 1
+            pie = f"\n[líneas: {n}]"
+    except Exception:
+        pass
+    return linea1 + pie
 
 
 # ----------------------------------------------------------------- archivos
 
 def _h_leer(p):
     from utils.workspace import leer_archivo_ws
-    r = leer_archivo_ws(p.get("nombre", ""))
+    nombre = p.get("nombre", "")
+    r = leer_archivo_ws(nombre)
     if not r.get("ok"):
         return f"ERROR: {r.get('error')}"
     texto = r.get("texto", "")
+    total = texto.count("\n") + 1
     rango = p.get("lineas")
+    inicio = fin = None
     if rango:
         try:
             inicio, fin = (rango if isinstance(rango, tuple)
                            else (int(rango), None))
             lineas = texto.splitlines()
+            if fin is None:
+                fin = len(lineas)
             texto = "\n".join(lineas[inicio - 1:fin])
         except Exception:
-            pass
-    return texto
+            inicio = fin = None
+    # Numerado opcional: ayuda a editar con `lineas: A-B`.
+    numerado = str(p.get("numerado", "")).strip().lower() in (
+        "1", "true", "si", "sí", "yes", "on")
+    if numerado:
+        base = inicio or 1
+        texto = "\n".join(f"{base + i:5d}| {l}"
+                          for i, l in enumerate(texto.splitlines()))
+    pie = f"[fin de {nombre} · {total} líneas"
+    if inicio and fin:
+        pie += f" · mostrando {inicio}-{fin}"
+    pie += "]"
+    return texto + "\n\n" + pie
 
 
 def _h_listar(p):
@@ -583,7 +611,47 @@ def _h_leer_web(p):
     titulo, texto = _extraer_texto_pagina_con_titulo(url)
     if not texto:
         return f"ERROR: no pude extraer texto de {url}"
-    return (f"{titulo}\n\n{texto}" if titulo else texto)[:6000]
+    return (f"{titulo}\n\n{texto}" if titulo else texto)[:20000]
+
+
+def _h_buscar_imagenes(p):
+    """Busca imágenes de referencia en internet y las analiza con visión.
+
+    Sirve para que el agente tenga una REFERENCIA visual real (estilo, paleta,
+    composición) antes de diseñar algo bonito. Descarga a cache/referencias/.
+    """
+    from services import image_search
+    consulta = (p.get("consulta") or p.get("query")
+                or p.get("busqueda") or "").strip()
+    if not consulta:
+        return ("ERROR: falta 'consulta' (qué quieres buscar, ej. 'chica "
+                "anime corriendo neón').")
+    try:
+        cantidad = int(p.get("cantidad") or 6)
+    except (TypeError, ValueError):
+        cantidad = 6
+    resultados = image_search.buscar_imagenes(consulta, cantidad)
+    if not resultados:
+        return ("No pude descargar imágenes de referencia (sin internet o "
+                "proveedor bloqueado). Sigue con tu conocimiento y la "
+                "biblioteca de técnicas.")
+    lineas = [f"Imágenes de referencia descargadas en cache/referencias/ "
+              f"(búscalas por nombre):"]
+    analizar = min(3, len(resultados))
+    for i, it in enumerate(resultados):
+        lineas.append(f"- {it['rel']}")
+        if i < analizar:
+            try:
+                from services.image_vision import (analizar_con_pregunta,
+                                                   PROMPT_ARTE)
+                desc = analizar_con_pregunta(it["ruta"], PROMPT_ARTE)
+                if desc:
+                    lineas.append("  estilo: " + str(desc)[:400])
+            except Exception as e:
+                print(f"[IMG] análisis de referencia falló: {e}")
+    lineas.append("Úsalas como GUÍA de arte (paleta, formas, composición, "
+                  "iluminación) para lo que construyas.")
+    return "\n".join(lineas)
 
 
 # ------------------------------------------------------------------- plan
@@ -831,11 +899,17 @@ def _h_capturar_pagina(p):
         analisis = cap.get("analisis") or {}
         etiqueta = cap.get("etiqueta") or f"estado {cap.get('estado')}"
         if analisis:
+            extra = ""
+            if analisis.get("puntaje") is not None:
+                extra = f" puntaje={analisis.get('puntaje')}/5"
             lineas.append(
                 f"- {etiqueta}: canvas_vacio="
                 f"{analisis.get('canvas_vacio')} renderizado="
-                f"{analisis.get('renderizado')} | "
+                f"{analisis.get('renderizado')}{extra} | "
                 f"{str(analisis.get('descripcion', ''))[:180]}")
+            if analisis.get("criticas"):
+                lineas.append("  mejoras de aspecto: "
+                              + "; ".join(analisis["criticas"][:3]))
             if analisis.get("zonas_vacias"):
                 lineas.append("  zonas vacías: "
                               + "; ".join(analisis["zonas_vacias"][:3]))
@@ -888,9 +962,11 @@ def registrar_catalogo():
     R = {"tipo": "range", "requerido": False}
     B = {"tipo": "boolean", "requerido": False}
 
-    registrar(Tool("leer", "Lee un archivo de la carpeta de trabajo.",
-                   _h_leer, {"nombre": E, "lineas": R}, ("read", "ver"),
-                   riesgo="auto"))
+    registrar(Tool("leer", "Lee un archivo de la carpeta de trabajo. Con "
+                           "'lineas: A-B' lee un rango; con 'numerado: true' "
+                           "devuelve números de línea (útil para editar).",
+                   _h_leer, {"nombre": E, "lineas": R, "numerado": B},
+                   ("read", "ver"), riesgo="auto"))
     registrar(Tool("listar", "Lista archivos/carpetas del workspace.",
                    _h_listar, {"subcarpeta": O}, ("ls", "dir"), riesgo="auto"))
     registrar(Tool("crear", "Crea/guarda un archivo con su contenido completo "
@@ -999,6 +1075,13 @@ def registrar_catalogo():
                    _h_buscar_web, {"consulta": E}, ("web",), riesgo="auto"))
     registrar(Tool("leer_web", "Lee y extrae el contenido de una URL.",
                    _h_leer_web, {"url": E}, ("web_fetch",), riesgo="auto"))
+    registrar(Tool("buscar_imagenes",
+                   "Busca imágenes de REFERENCIA en internet y las analiza "
+                   "(estilo, paleta, composición). Úsala para ver cómo debe "
+                   "verse algo bonito antes de diseñarlo.",
+                   _h_buscar_imagenes, {"consulta": E, "cantidad": O},
+                   ("imagenes", "referencias", "image_search"),
+                   riesgo="auto"))
 
     registrar(Tool("plan", "Propone/actualiza el plan (checklist) de la tarea. "
                            "Úsala ANTES de empezar a construir.",

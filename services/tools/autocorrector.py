@@ -189,6 +189,27 @@ def autocorregir(llamada: dict):
 
     faltan = [p for p, meta in esquema.items()
               if meta.get("requerido") and not params.get(p)]
+
+    # Recuperación: el modelo a veces mete TEXTO (el "anterior"/código) en el
+    # campo del ARCHIVO ('nombre'/'archivo'). Se le explica exactamente en
+    # lugar de devolver el genérico "falta anterior".
+    if canon in ("editar", "crear", "agregar"):
+        _n = params.get("nombre")
+        if isinstance(_n, str) and len(_n) > 0 and (
+                "\n" in _n or "anterior:" in _n.lower()
+                or "nuevo:" in _n.lower()):
+            return {
+                "ok": False, "nombre": canon, "params": params,
+                "ratio": ratio,
+                "error": (
+                    "Pusiste TEXTO donde va el NOMBRE del ARCHIVO. Para "
+                    "editar, 'nombre'/'archivo' es SOLO el nombre del archivo; "
+                    "el texto viejo va en 'anterior' y el nuevo en 'nuevo'. "
+                    "Formato correcto:\n[TOOL]\nnombre: editar\n"
+                    "archivo: index.html\nanterior:\n<texto exacto a "
+                    "reemplazar>\nnuevo:\n<texto nuevo>\n[/TOOL]"),
+            }
+
     if faltan:
         claves_contenido = ("contenido", "nuevo", "anterior", "codigo",
                             "texto", "valor")

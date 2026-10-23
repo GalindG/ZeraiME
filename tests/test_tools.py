@@ -74,6 +74,14 @@ class AutocorrectorTests(TestCase):
         self.assertEqual(self.mod.coaccionar("3", "integer"), 3)
         self.assertEqual(self.mod.coaccionar("1-40", "range"), (1, 40))
 
+    def test_salvage_texto_en_campo_archivo(self):
+        # El modelo puso el texto viejo en 'nombre' (que es el ARCHIVO).
+        r = self.mod.autocorregir({
+            "nombre": "editar",
+            "params": {"nombre": "anterior: x()\nnuevo: y()", "nuevo": "y()"}})
+        self.assertFalse(r["ok"])
+        self.assertIn("nombre del archivo", r["error"].lower())
+
 
 class AsistenteLocalTests(TestCase):
     @classmethod
@@ -263,6 +271,37 @@ class CacheProyectoTests(TestCase):
         self.assertEqual(s["objetivo"], "tetris")
         self.assertIn("tetris", self.mod.resumen_para_prompt())
 
+    def test_conserva_archivos_si_el_turno_no_toca_nada(self):
+        # Un turno fallido (sin archivos) NO debe borrar la lista del proyecto.
+        self.mod.guardar_sesion({"objetivo": "tetris",
+                                 "archivos": ["tetris.js"]})
+        self.mod.guardar_sesion({"objetivo": "corrígelo", "archivos": []})
+        s = self.mod.cargar_sesion()
+        self.assertEqual(s["objetivo"], "corrígelo")
+        self.assertEqual(s["archivos"], ["tetris.js"])
+
+    def test_historial_de_sesiones_y_retomar(self):
+        self.mod.guardar_sesion({"objetivo": "haz un juego de naves",
+                                 "archivos": ["naves.js"]})
+        sesiones = self.mod.listar_sesiones()
+        self.assertTrue(sesiones)
+        sid = sesiones[0]["id"]
+        self.assertIn("naves.js", sesiones[0]["archivos"])
+        self.assertTrue(sesiones[0]["activa"])
+
+        otra = self.mod.nueva_sesion("otro proyecto")
+        self.assertNotEqual(otra, sid)
+
+        s = self.mod.retomar_sesion(sid)
+        self.assertEqual(s["id"], sid)
+        # Restaura el contexto en cache/sesion.json para el siguiente turno.
+        actual = self.mod.cargar_sesion()
+        self.assertEqual(actual["archivos"], ["naves.js"])
+        self.assertIn("haz un juego", actual["objetivo_proyecto"])
+        # Marca de continuación consumible una sola vez.
+        self.assertTrue(self.mod.consumir_marcador_continuacion())
+        self.assertFalse(self.mod.consumir_marcador_continuacion())
+
 
 class PermisosTests(TestCase):
     @classmethod
@@ -371,6 +410,238 @@ class BucleTests(TestCase):
         tipos = [e["tipo"] for e in eventos]
         self.assertIn("tool_inicio", tipos)
         self.assertIn("tool_fin", tipos)
+
+    def test_lectura_repetida_permitida(self):
+        # Releer el MISMO archivo está permitido: no debe avisar ni cortar.
+        secuencia = iter([
+            "[TOOL: leer | archivo: notas.txt]",
+            "[TOOL: leer | archivo: notas.txt]",
+            "[TOOL: leer | archivo: notas.txt]",
+            "Listo, revisé el archivo.",
+        ])
+        eventos = []
+        res = self.mod.ejecutar_tarea(
+            [{"role": "user", "content": "lee notas.txt"}],
+            generar=lambda msgs: next(secuencia),
+            emitir=eventos.append, pedir_permiso=lambda n, p: True)
+        self.assertIn("Listo", res["respuesta"])
+        avisos = [e.get("texto", "") for e in eventos if e["tipo"] == "aviso"]
+        self.assertFalse(any("lectura repetida" in a.lower() for a in avisos))
+
+    def test_leer_cualquier_extension_y_sin_extension(self):
+        with open(os.path.join(self.tmp.name, "App.vue"), "w",
+                  encoding="utf-8") as f:
+            f.write("<template><div>hola</div></template>")
+        with open(os.path.join(self.tmp.name, "Dockerfile"), "w",
+                  encoding="utf-8") as f:
+            f.write("FROM alpine\n")
+        out = self.cat._h_leer({"nombre": "App.vue"})
+        self.assertIn("<template>", out)
+        out2 = self.cat._h_leer({"nombre": "Dockerfile"})
+        self.assertIn("FROM alpine", out2)
+
+    def test_extension_desde_lenguaje(self):
+        self.assertEqual(self.mod._extension_desde_lenguaje("vue"), ".vue")
+        self.assertEqual(self.mod._extension_desde_lenguaje("glsl"), ".glsl")
+        self.assertEqual(self.mod._extension_desde_lenguaje("dart"), ".dart")
+        self.assertEqual(self.mod._extension_desde_lenguaje("texto"), ".txt")
+        self.assertEqual(self.mod._extension_desde_lenguaje(""), "")
+
+    def test_narracion_no_es_respuesta_final(self):
+        secuencia = iter([
+            "Voy a leer el resto del archivo para ver qué falta.",
+            "Ya terminé de revisar.",
+        ])
+        res = self.mod.ejecutar_tarea(
+            [{"role": "user", "content": "revisa notas.txt"}],
+            generar=lambda msgs: next(secuencia),
+            pedir_permiso=lambda n, p: True)
+        self.assertNotIn("Voy a leer", res["respuesta"])
+        self.assertIn("termin", res["respuesta"].lower())
+
+    def test_lectura_completa_sin_truncar(self):
+        grande = "linea " + ("x" * 6000) + "\n"
+        with open(os.path.join(self.tmp.name, "grande.txt"), "w",
+                  encoding="utf-8") as f:
+            f.write(grande)
+        capturado = []
+        estado = {"n": 0}
+
+        def gen(msgs):
+            capturado.append([dict(m) for m in msgs])
+            estado["n"] += 1
+            if estado["n"] == 1:
+                return "[TOOL: leer | archivo: grande.txt]"
+            return "Listo."
+
+        self.mod.ejecutar_tarea(
+            [{"role": "user", "content": "lee grande.txt"}],
+            generar=gen, pedir_permiso=lambda n, p: True)
+        tool_msgs = [m for m in capturado[-1] if m.get("role") == "tool"]
+        self.assertTrue(tool_msgs)
+        self.assertIn("x" * 6000, tool_msgs[-1]["content"])
+
+    def test_leer_numerado_y_rango(self):
+        with open(os.path.join(self.tmp.name, "n.txt"), "w",
+                  encoding="utf-8") as f:
+            f.write("uno\ndos\ntres\n")
+        out = self.cat._h_leer({"nombre": "n.txt", "numerado": True})
+        self.assertIn("1| uno", out)
+        self.assertIn("3| tres", out)
+        self.assertIn("[fin de n.txt", out)
+        out2 = self.cat._h_leer({"nombre": "n.txt", "lineas": (2, 3)})
+        self.assertIn("dos", out2)
+        self.assertNotIn("uno", out2)
+
+    def test_followup_continuacion_es_construccion(self):
+        self.assertTrue(self.mod._es_tarea_construccion(
+            "pero terminalo, continua"))
+        self.assertTrue(self.mod._es_tarea_construccion("corrige los autos"))
+
+    def _escribir_proyecto_roto(self):
+        with open(os.path.join(self.tmp.name, "index.html"), "w",
+                  encoding="utf-8") as f:
+            f.write('<!DOCTYPE html><html><body>'
+                    '<div id="app"></div>'
+                    '<button id="go">Ir</button>'
+                    '<script src="game.js"></script></body></html>')
+        with open(os.path.join(self.tmp.name, "game.js"), "w",
+                  encoding="utf-8") as f:
+            f.write("document.getElementById('app').classList.add('panel');\n"
+                    "document.getElementById('go')"
+                    ".addEventListener('click', startGame);\n")
+        with open(os.path.join(self.tmp.name, "style.css"), "w",
+                  encoding="utf-8") as f:
+            f.write(".otra{color:red}\n")
+
+    def test_verificacion_entrega_api_detecta_contratos_rotos(self):
+        self._escribir_proyecto_roto()
+        probs = self.mod._verificacion_entrega_api(
+            ["index.html", "game.js", "style.css"], None, 1)
+        texto = " ".join(probs).lower()
+        self.assertIn("panel", texto)          # clase JS ausente en CSS/HTML
+        self.assertIn("startgame", texto)      # handler no definido
+
+    def test_puerta_calidad_api_incluye_contrato(self):
+        from services.tools.traza import Traza
+        self._escribir_proyecto_roto()
+        tr = Traza(guardar_log=False)
+        probs_api = self.mod._puerta_de_calidad(
+            ["index.html", "game.js", "style.css"], tr, 1, es_api=True)
+        probs_local = self.mod._puerta_de_calidad(
+            ["index.html", "game.js", "style.css"], tr, 1, es_api=False)
+        self.assertTrue(any("panel" in p.lower() for p in probs_api))
+        self.assertFalse(any("panel" in p.lower() for p in probs_local))
+
+    def test_reconocimiento_no_mata_la_tarea(self):
+        # Leer archivos DISTINTOS (diagnóstico) es progreso: el bucle no debe
+        # rendirse tras 3 pasos sin escribir (regresión del "sin avances").
+        for n in ("a.txt", "b.txt", "c.txt", "d.txt"):
+            with open(os.path.join(self.tmp.name, n), "w",
+                      encoding="utf-8") as f:
+                f.write("contenido de " + n)
+        secuencia = iter([
+            "[TOOL: leer | archivo: a.txt]",
+            "[TOOL: leer | archivo: b.txt]",
+            "[TOOL: leer | archivo: c.txt]",
+            "[TOOL: leer | archivo: d.txt]",
+            "[TOOL: crear | nombre: nuevo.txt | contenido: hola]",
+            "Listo, lo creé.",
+        ])
+        res = self.mod.ejecutar_tarea(
+            [{"role": "user", "content": "revisa los archivos y crea nuevo.txt"}],
+            generar=lambda msgs: next(secuencia),
+            pedir_permiso=lambda n, p: True)
+        self.assertIn("nuevo.txt", res.get("archivos", []))
+        self.assertTrue(os.path.exists(
+            os.path.join(self.tmp.name, "nuevo.txt")))
+
+    def test_reintenta_generacion_ante_fallo_transitorio(self):
+        # Un fallo de conexión NO debe abandonar la tarea: se reintenta.
+        estado = {"n": 0}
+
+        def gen(msgs):
+            estado["n"] += 1
+            if estado["n"] == 1:
+                raise RuntimeError("conexión perdida")
+            if estado["n"] == 2:
+                return "[TOOL: crear | nombre: reintento.txt | contenido: ok]"
+            return "Listo."
+
+        res = self.mod.ejecutar_tarea(
+            [{"role": "user", "content": "crea reintento.txt"}],
+            generar=gen, pedir_permiso=lambda n, p: True)
+        self.assertTrue(os.path.exists(
+            os.path.join(self.tmp.name, "reintento.txt")))
+        self.assertIn("reintento.txt", res.get("archivos", []))
+
+    def test_detecta_error_de_conexion(self):
+        api = importar("services.api_client", self)
+        self.assertTrue(self.mod._es_error_de_conexion(
+            api.ErrorAPI("No se pudo conectar con la API: getaddrinfo failed")))
+        self.assertTrue(self.mod._es_error_de_conexion(
+            api.ErrorAPI("La API respondió 503: service unavailable")))
+        self.assertFalse(self.mod._es_error_de_conexion(
+            api.ErrorAPI("La API respondió 401: invalid api key")))
+
+    def test_construccion_reconoce_acentos(self):
+        self.assertTrue(self.mod._es_tarea_construccion("corrígelo"))
+        self.assertTrue(self.mod._es_tarea_construccion("arréglalo porfa"))
+
+    def test_revision_visual_humana(self):
+        vv = importar("services.tools.verificador_visual", self)
+        self.mod.VISUAL_APROBACION_ACTIVA = True
+
+        def fake_capturar(html, max_estados=1, analizar=True):
+            return [{"estado": 0, "etiqueta": "carga", "acciones": [],
+                     "png": "C:/x/p.png",
+                     "analisis": {"renderizado": True, "puntaje": 3,
+                                  "descripcion": "ok",
+                                  "criticas": ["mas detalle"]}}]
+
+        with patch.object(vv, "navegador_disponible", return_value=True), \
+                patch.object(vv, "capturar_pagina", side_effect=fake_capturar):
+            # Sin callback → aprobado, no bloquea.
+            self.assertTrue(self.mod._revision_visual_humana(
+                ["i.html"], None, 1, None)[0])
+            # Con callback que rechaza → devuelve (False, motivo).
+            aprob, motivo, _png = self.mod._revision_visual_humana(
+                ["i.html"], None, 1, lambda p, c: (False, "muy simple"))
+            self.assertFalse(aprob)
+            self.assertEqual(motivo, "muy simple")
+
+    def test_aprobacion_se_ofrece_al_entregar(self):
+        # La ventana de aprobación debe invocarse al entregar (sin depender
+        # de que no haya problemas), siempre que haya un HTML.
+        vv = importar("services.tools.verificador_visual", self)
+        self.mod.VISUAL_APROBACION_ACTIVA = True
+        self.addCleanup(setattr, self.mod, "VISUAL_APROBACION_ACTIVA", True)
+        llamadas = {"n": 0}
+
+        def fake_capturar(html, max_estados=1, analizar=True):
+            return [{"estado": 0, "etiqueta": "carga", "acciones": [],
+                     "png": os.path.join(self.tmp.name, "cap.png"),
+                     "analisis": {}}]
+
+        def revisar(png, critica):
+            llamadas["n"] += 1
+            return True, ""
+
+        secuencia = iter([
+            "[TOOL: crear | nombre: pagina.html | contenido: "
+            "<!DOCTYPE html><html><body><h1>Hola</h1></body></html>]",
+            "Listo.",
+        ])
+        with patch.object(self.mod, "_puerta_de_calidad", return_value=[]), \
+                patch.object(vv, "navegador_disponible", return_value=True), \
+                patch.object(vv, "capturar_pagina", side_effect=fake_capturar):
+            self.mod.ejecutar_tarea(
+                [{"role": "user", "content": "haz una pagina"}],
+                generar=lambda msgs: next(secuencia),
+                pedir_permiso=lambda n, p: True,
+                objetivo="haz una pagina html",
+                revisar_visual_cb=revisar)
+        self.assertGreaterEqual(llamadas["n"], 1)
 
     def test_permiso_denegado(self):
         # crear/editar ya NO piden permiso (sandbox); eliminar sí.
@@ -785,6 +1056,32 @@ class SeguimientoProyectoTests(TestCase):
                   "archivos": ["juego.html", "juego.js"]}
         self.assertFalse(self.mod._es_seguimiento_de(
             "hazme una pagina web de recetas de cocina", sesion))
+
+    def test_corrigelo_es_seguimiento(self):
+        sesion = {"objetivo": "haz un juego de carreras",
+                  "archivos": ["game.js", "index.html"]}
+        self.assertTrue(self.mod._es_seguimiento_de("corrígelo", sesion))
+        self.assertTrue(self.mod._es_seguimiento_de(
+            "no funciona bien, hay un cuadrado negro", sesion))
+        self.assertTrue(self.mod._es_seguimiento_de("arréglalo", sesion))
+
+    def test_corrigelo_inyecta_archivos(self):
+        with open(os.path.join(self.tmp.name, "game.js"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("let vidas = 3;")
+        self.cache.guardar_sesion({"objetivo": "haz un juego",
+                                   "archivos": ["game.js"]})
+        vistos = []
+
+        def generar(msgs):
+            vistos.append("\n".join(str(m.get("content", "")) for m in msgs))
+            return "Listo."
+
+        self.mod.ejecutar_tarea(
+            [{"role": "user", "content": "corrígelo"}],
+            generar=generar, objetivo="corrígelo")
+        self.assertIn("ARCHIVOS DEL PROYECTO", vistos[0])
+        self.assertIn("let vidas = 3;", vistos[0])
 
     def test_inyeccion_archivos_contiene_contenido(self):
         with open(os.path.join(self.tmp.name, "app.js"), "w",
@@ -2474,6 +2771,14 @@ class VerificadorVisualTests(TestCase):
         v3 = f('{"renderizado": true, "canvas_vacio": null}')
         self.assertIsNone(v3["canvas_vacio"])
 
+    def test_parsear_veredicto_puntaje_y_criticas(self):
+        v = self.vv._parsear_veredicto(
+            '{"renderizado": true, "canvas_vacio": false, "descripcion": "x", '
+            '"puntaje": 2, "criticas": ["personaje plano", "sin sombreado"]}')
+        self.assertEqual(v["puntaje"], 2)
+        self.assertIn("personaje plano", v["criticas"])
+        self.assertEqual(self.vv.VISUAL_PUNTAJE_MINIMO >= 3, True)
+
     def test_capturar_pagina_sin_navegador_devuelve_vacio(self):
         with patch.object(self.vv, "_ruta_navegador", return_value=""):
             self.assertEqual(self.vv.capturar_pagina("x.html"), [])
@@ -2569,3 +2874,15 @@ class ArnesSelectoresTests(TestCase):
         self.assertTrue(ok, det)
         self.assertGreaterEqual(
             int(__import__("re").search(r"(\d+) llamadas de dibujo", det).group(1)), 1)
+
+class ImageSearchTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = importar("services.image_search", cls)
+
+    def test_slug(self):
+        self.assertEqual(self.mod._slug("Anime girl, neon!"),
+                         "anime_girl_neon")
+
+    def test_buscar_sin_consulta_devuelve_vacio(self):
+        self.assertEqual(self.mod.buscar_imagenes("", 3), [])

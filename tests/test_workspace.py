@@ -71,7 +71,10 @@ class WorkspaceTests(TestCase):
         self.assertFalse(res["ok"])
 
     def test_leer_rechaza_binario(self):
-        self._crear("foto.png", "binario")
+        # Un binario REAL (con bytes NUL) se rechaza; ya no se rechaza por
+        # extensión, para poder leer cualquier archivo de texto.
+        with open(os.path.join(self.tmp.name, "foto.png"), "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x00")
         res = self.mod.leer_archivo_ws("foto.png")
         self.assertFalse(res["ok"])
 
