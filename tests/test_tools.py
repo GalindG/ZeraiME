@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import tempfile
@@ -179,6 +180,33 @@ class ProtocoloTests(TestCase):
         llamadas = self.mod.extraer_llamadas("[TOOL: leer | archivo = a.txt]")
         self.assertEqual(llamadas[0]["nombre"], "leer")
         self.assertEqual(llamadas[0]["params"]["archivo"], "a.txt")
+
+    def test_una_linea_json_anidado_y_texto_extra(self):
+        texto = ('Voy: [TOOL: ui_web | archivo: index.html | acciones: '
+                 '[{"click":"#b"},{"assert_text":{"selector":"#out",'
+                 '"texto":"ok"}}]] listo')
+        llamadas = self.mod.extraer_llamadas(texto)
+        self.assertEqual(len(llamadas), 1)
+        acciones = llamadas[0]["params"]["acciones"]
+        self.assertEqual(json.loads(acciones), [
+            {"click": "#b"},
+            {"assert_text": {"selector": "#out", "texto": "ok"}},
+        ])
+
+    def test_acciones_texto_con_pipe_no_se_corta(self):
+        texto = ('[TOOL: ui_web | archivo: index.html | acciones: '
+                 '[{"click":"#b"},{"assert_text":{"selector":"#out",'
+                 '"texto":"a | b"}}]]')
+        llamadas = self.mod.extraer_llamadas(texto)
+        acciones = llamadas[0]["params"]["acciones"]
+        self.assertIn("a | b", acciones)
+        self.assertEqual(json.loads(acciones)[1]["assert_text"]["texto"],
+                         "a | b")
+
+    def test_parsear_acciones_repara_cierre_faltante(self):
+        acciones, error = self.mod.parsear_acciones('[{"click":"#b"}')
+        self.assertEqual(error, "")
+        self.assertEqual(acciones, [{"click": "#b"}])
 
     def test_sin_llamadas(self):
         self.assertEqual(self.mod.extraer_llamadas("hola mundo"), [])
@@ -522,6 +550,60 @@ class BucleTests(TestCase):
         self.assertIn("panel", texto)          # clase JS ausente en CSS/HTML
         self.assertIn("startgame", texto)      # handler no definido
 
+    def test_entrega_api_ve_css_embebido_en_html(self):
+        with open(os.path.join(self.tmp.name, "index.html"), "w",
+                  encoding="utf-8") as f:
+            f.write('<html><head><style>#salida.ok{color:#0f0}</style>'
+                    '</head><body><p id="salida"></p>'
+                    '<script src="app.js"></script></body></html>')
+        with open(os.path.join(self.tmp.name, "app.js"), "w",
+                  encoding="utf-8") as f:
+            f.write("document.getElementById('salida')"
+                    ".classList.add('ok');\n")
+        probs = self.mod._verificacion_entrega_api(
+            ["index.html", "app.js"], None, 1)
+        self.assertFalse(any("'ok'" in p for p in probs), probs)
+
+    def test_consistencia_acepta_static_de_servidor(self):
+        base = os.path.join(self.tmp.name, "GITHUB_MCP_AERO")
+        os.makedirs(os.path.join(base, "templates"), exist_ok=True)
+        os.makedirs(os.path.join(base, "static"), exist_ok=True)
+        with open(os.path.join(base, "templates", "index.html"), "w",
+                  encoding="utf-8") as f:
+            f.write('<script src="/static/dashboard.js"></script>')
+        with open(os.path.join(base, "static", "dashboard.js"), "w",
+                  encoding="utf-8") as f:
+            f.write("console.log(1);\n")
+        probs = self.mod._chequear_consistencia_proyecto([
+            "GITHUB_MCP_AERO/templates/index.html",
+            "GITHUB_MCP_AERO/static/dashboard.js",
+        ])
+        self.assertFalse(any("no existe" in p for p in probs), probs)
+
+    def test_python_venv_proyecto_detecta_venv(self):
+        base = os.path.join(self.tmp.name, "GITHUB_MCP_AERO",
+                            "venv", "Scripts")
+        os.makedirs(base, exist_ok=True)
+        with open(os.path.join(base, "python.exe"), "w",
+                  encoding="utf-8") as f:
+            f.write("")
+        ruta = self.mod._python_venv_proyecto(
+            ["GITHUB_MCP_AERO/app.py"])
+        self.assertTrue(ruta.lower().endswith("python.exe"))
+
+    def test_es_proyecto_servidor(self):
+        base = os.path.join(self.tmp.name, "GITHUB_MCP_AERO")
+        os.makedirs(base, exist_ok=True)
+        with open(os.path.join(base, "main.py"), "w",
+                  encoding="utf-8") as f:
+            f.write("from fastapi import FastAPI\napp = FastAPI()\n")
+        self.assertTrue(self.mod._es_proyecto_servidor(
+            ["GITHUB_MCP_AERO/templates/index.html"]))
+        self.assertTrue(self.mod._es_proyecto_servidor(
+            ["GITHUB_MCP_AERO/main.py"]))
+        self.assertFalse(self.mod._es_proyecto_servidor(
+            ["index.html", "app.js"]))
+
     def test_puerta_calidad_api_incluye_contrato(self):
         from services.tools.traza import Traza
         self._escribir_proyecto_roto()
@@ -609,6 +691,43 @@ class BucleTests(TestCase):
                 ["i.html"], None, 1, lambda p, c: (False, "muy simple"))
             self.assertFalse(aprob)
             self.assertEqual(motivo, "muy simple")
+
+    def test_revision_servidor_captura_fresca_y_rechaza_json(self):
+        nav = importar("services.tools.navegador", self)
+        self.mod.VISUAL_APROBACION_ACTIVA = True
+        self.addCleanup(setattr, self.mod, "VISUAL_APROBACION_ACTIVA", True)
+        png_ok = os.path.join(self.tmp.name, "fresca.png")
+        llamadas = []
+
+        def fake_ui(**kwargs):
+            llamadas.append(kwargs)
+            return {"ok": True, "es_json": False, "capturas": [png_ok]}
+
+        with patch.object(self.mod, "_url_servidor_activo",
+                          return_value="http://127.0.0.1:8000"), \
+                patch.object(nav, "ejecutar_ui", side_effect=fake_ui):
+            aprob, _motivo, png = self.mod._revision_visual_humana(
+                ["templates/index.html"], None, 1,
+                lambda p, c: (True, "ok"))
+        self.assertTrue(aprob)
+        self.assertEqual(png, png_ok)
+        self.assertEqual(llamadas[0]["url"], "http://127.0.0.1:8000/")
+
+        llamadas_cb = []
+
+        def fake_json(**kwargs):
+            return {"ok": True, "es_json": True,
+                    "capturas": [os.path.join(self.tmp.name, "viejo.png")]}
+
+        with patch.object(self.mod, "_url_servidor_activo",
+                          return_value="http://127.0.0.1:8000"), \
+                patch.object(nav, "ejecutar_ui", side_effect=fake_json):
+            aprob, _motivo, png = self.mod._revision_visual_humana(
+                ["templates/index.html"], None, 1,
+                lambda p, c: llamadas_cb.append(p) or (True, ""))
+        self.assertTrue(aprob)
+        self.assertEqual(llamadas_cb, [])
+        self.assertEqual(png, "")
 
     def test_aprobacion_se_ofrece_al_entregar(self):
         # La ventana de aprobación debe invocarse al entregar (sin depender
@@ -765,6 +884,49 @@ class BucleTests(TestCase):
         self.assertFalse(primer_plan_items[0]["hecho"],
                          "no debió marcar 'crear archivo' sin haberlo creado")
         self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "juego.html")))
+
+    def test_plan_completo_se_retoma_y_permite_cerrar(self):
+        from services.tools import cache_proyecto
+        from services.tools.plan import Plan
+        os.makedirs(os.path.join(self.tmp.name, "PROY"), exist_ok=True)
+        with open(os.path.join(self.tmp.name, "PROY", "main.py"), "w",
+                  encoding="utf-8") as f:
+            f.write("print(1)\n")
+        sid = cache_proyecto.nueva_sesion("Proyecto PROY", canal="tecnico")
+        cache_proyecto.registrar_archivo_sesion("PROY/main.py")
+        p = Plan()
+        p.crear("a; b")
+        p.marcar("a")
+        p.marcar("b")
+        cache_proyecto.guardar_plan(p)
+        cache_proyecto.actualizar_plan_sesion(p)
+        cache_proyecto.agregar_mensaje_sesion(
+            sid, "usuario", "continua", tipo="tecnico")
+        cache_proyecto.retomar_sesion(sid)
+
+        eventos = []
+        res = self.mod.ejecutar_tarea(
+            [{"role": "user", "content": "continua"}],
+            generar=lambda _msgs: "Listo.",
+            emitir=eventos.append, objetivo="continua", max_pasos=3,
+            es_api=False)
+        planes = [e for e in eventos if e.get("tipo") == "plan"]
+        self.assertTrue(planes)
+        self.assertTrue(all(it["hecho"] for it in planes[0]["items"]))
+        self.assertEqual(res.get("respuesta"), "Listo.")
+        self.assertFalse(any(
+            "sin CORREGIR" in str(e.get("texto", ""))
+            for e in eventos if e.get("tipo") == "aviso"))
+
+    def test_gate_servidor_sin_reinicio(self):
+        self.assertTrue(self.mod._problema_servidor_sin_reinicio(
+            True, True, False))
+        self.assertFalse(self.mod._problema_servidor_sin_reinicio(
+            True, False, False))
+        self.assertFalse(self.mod._problema_servidor_sin_reinicio(
+            True, True, True))
+        self.assertFalse(self.mod._problema_servidor_sin_reinicio(
+            False, True, False))
 
 class ReparacionNombreTests(TestCase):
     @classmethod

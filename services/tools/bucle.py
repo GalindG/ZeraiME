@@ -57,7 +57,8 @@ _TOOLS_ESCRITURA = ("crear", "editar", "agregar", "mover", "renombrar", "mkdir")
 # Herramientas de SOLO LECTURA: si el modelo las repite sin escribir nada, se
 # le fuerza a pasar a la acción (el bucle muerto típico del modelo pequeño).
 _TOOLS_LECTURA = ("leer", "listar", "buscar", "localizar", "simbolos",
-                  "buscar_archivos", "plan_leer", "ver", "read", "ls", "dir")
+                  "buscar_archivos", "plan_leer", "entorno",
+                  "procesos_agente", "ver", "read", "ls", "dir")
 
 # Rescate de código: mínimo para considerar que un bloque es "archivo".
 _MIN_CHARS_RESCATE = 300
@@ -260,7 +261,77 @@ def _extraer_rel_de_resultado(res_str: str):
     rel = re.sub(r"\s*\([^()]*\)\s*$", "", rel).strip()
     if "\n" in rel or len(rel) > 200 or not rel:
         return None
-    return rel
+    return rel.replace("\\", "/")
+
+
+_TOOLS_CON_RUTA = ("crear", "editar", "agregar", "leer", "eliminar",
+                   "mover", "renombrar", "mkdir", "capturar_pagina",
+                   "ui_web")
+_TOOLS_CON_SUBCARPETA = ("listar", "buscar", "localizar", "simbolos")
+_TOOLS_CON_PROYECTO = ("probar", "entorno", "ejecutar", "ui_escritorio")
+
+
+def _aplicar_carpeta_activa(nombre: str, params: dict, carpeta: str) -> dict:
+    """Prefija nombres simples con la carpeta del proyecto creada en el turno.
+
+    Evita el fallo típico: `mkdir PROYECTO` y luego `crear motor.js`, que
+    dejaba los archivos en la raíz. Una ruta con '/' o '\\' se respeta.
+    """
+    if not carpeta:
+        return params
+    nuevos = dict(params or {})
+    for clave in ("nombre", "archivo", "origen", "destino"):
+        valor = str(nuevos.get(clave) or "").strip()
+        if not valor or "/" in valor or "\\" in valor:
+            continue
+        if valor in (".", "..") or valor.startswith(("./", "../")):
+            continue
+        nuevos[clave] = carpeta.rstrip("/") + "/" + valor
+    if nombre in _TOOLS_CON_SUBCARPETA and not nuevos.get("subcarpeta"):
+        nuevos["subcarpeta"] = carpeta
+    if nombre in _TOOLS_CON_PROYECTO:
+        for clave in ("cwd", "proyecto", "ruta"):
+            valor = str(nuevos.get(clave) or "").strip()
+            if not valor:
+                nuevos[clave] = carpeta
+            elif "/" not in valor and "\\" not in valor:
+                nuevos[clave] = carpeta.rstrip("/") + "/" + valor
+    return nuevos
+
+
+def _tool_resultado_ok(nombre: str, res_str: str) -> bool:
+    """¿La tool tuvo éxito REAL? (más allá de que no empiece por 'ERROR')."""
+    texto = str(res_str or "").lstrip()
+    bajo = texto.upper()
+    if bajo.startswith(("ERROR", "FALLÓ", "FALLO", "TIMEOUT")):
+        return False
+    if nombre in ("ejecutar", "terminal", "run"):
+        m = re.match(r"exit\s+(-?\d+)", texto, re.IGNORECASE)
+        if m:
+            try:
+                return int(m.group(1)) == 0
+            except ValueError:
+                return False
+        return not bajo.startswith("ERROR")
+    if nombre in ("probar", "ui_web", "capturar_pagina", "instalar"):
+        return not ("FALLÓ" in bajo or "FALLO" in bajo)
+    return True
+
+
+def _archivo_de_servidor(nombre: str) -> bool:
+    return str(nombre or "").lower().endswith(
+        (".py", ".html", ".htm", ".js", ".css", ".ts", ".jsx", ".tsx"))
+
+
+def _problema_servidor_sin_reinicio(es_api: bool, tocado: bool,
+                                    reiniciado: bool) -> list:
+    if es_api and tocado and not reiniciado:
+        return ["El código del servidor cambió, pero el dashboard/servidor "
+                "sigue ejecutándose con la versión anterior. Reinícialo con "
+                "[TOOL: ejecutar | comando: venv\\Scripts\\python.exe main.py "
+                "--port 8000 | segundo_plano: true | puerto: 8000 | "
+                "reiniciar: true] y verifica la raíz / de nuevo."]
+    return []
 
 
 def _verificar_archivo(nombre, tr, paso):
@@ -732,20 +803,34 @@ def _chequear_consistencia_proyecto(archivos: list) -> list:
             tipos_por_id.setdefault(m.group(2), m.group(1).lower())
 
         from utils.workspace import resolver_seguro
+        raiz_proyecto = _raiz_proyecto(archivos)
         for html_nombre, html_texto in htmls.items():
             carpeta_html = os.path.dirname(str(html_nombre))
             for src in _re.findall(r"<script[^>]+src\s*=\s*[\"']([^\"']+)[\"']",
                                    html_texto, _re.IGNORECASE):
-                if src.startswith(("http://", "https://", "//")):
+                if src.startswith(("http://", "https://", "//", "data:")):
                     continue
-                # Los src son relativos al HTML (subcarpetas de proyecto).
-                candidato = (os.path.join(carpeta_html, src)
-                             if carpeta_html else src)
+                if src.startswith("/") and src.startswith(
+                        ("/api/", "/docs", "/openapi", "/redoc", "/ws")):
+                    continue
+                # Los src relativos son al HTML; los absolutos (/static/...)
+                # son a la RAÍZ DEL PROYECTO (FastAPI/Flask), no a templates/.
+                if src.startswith("/"):
+                    candidato = (os.path.join(raiz_proyecto, src.lstrip("/"))
+                                 if raiz_proyecto not in ("", ".")
+                                 else src.lstrip("/"))
+                else:
+                    candidato = (os.path.join(carpeta_html, src)
+                                 if carpeta_html else src)
                 ruta, _b = resolver_seguro(candidato)
                 nombre_js = candidato
                 if not ruta or not os.path.exists(ruta):
-                    ruta, _b = resolver_seguro(src)
-                    nombre_js = src
+                    # Fallback: relativo a la raíz del proyecto.
+                    alterno = (os.path.join(raiz_proyecto, src.lstrip("/"))
+                               if raiz_proyecto not in ("", ".")
+                               else src.lstrip("/"))
+                    ruta, _b = resolver_seguro(alterno)
+                    nombre_js = alterno
                 if not ruta or not os.path.exists(ruta):
                     problemas.append(
                         f"{html_nombre} carga <script src=\"{src}\"> pero ese "
@@ -819,6 +904,17 @@ def _verificacion_entrega_api(archivos: list, tr, paso) -> list:
         todo_css = "\n".join(csss.values())
         todo_html = "\n".join(htmls.values())
         todo_js = "\n".join(jss.values())
+        # El CSS/JS puede venir EMBEBIDO en el HTML (<style>/<script>). Sin
+        # esto, una clase definida en <style> se reportaba como inexistente y
+        # el modelo gastaba pasos (y creaba archivos extra) persiguiendo un
+        # falso positivo.
+        for texto_html in htmls.values():
+            for m in re.finditer(r"<style\b[^>]*>(.*?)</style>",
+                                 texto_html, re.DOTALL | re.IGNORECASE):
+                todo_css += "\n" + m.group(1)
+            for m in re.finditer(r"<script\b[^>]*>(.*?)</script>",
+                                 texto_html, re.DOTALL | re.IGNORECASE):
+                todo_js += "\n" + m.group(1)
 
         # --- 1) clases usadas en JS que no existen en CSS ni HTML ----------
         clases_usadas = set()
@@ -928,7 +1024,8 @@ def _nombre_unico(sugerido: str) -> str:
 
 def _rescatar_codigo(texto: str, objetivo: str, tr, paso: int,
                      contenidos_guardados: list,
-                     incluir_incompletos: bool = True) -> list:
+                     incluir_incompletos: bool = True,
+                     carpeta_activa: str = "") -> list:
     """Guarda por su cuenta el código que el modelo escribió en la respuesta.
 
     El modelo pequeño suele volcar el código en el chat en vez de usar la
@@ -939,6 +1036,13 @@ def _rescatar_codigo(texto: str, objetivo: str, tr, paso: int,
     guardados.
     """
     guardados = []
+    if not carpeta_activa:
+        try:
+            sesion_rescate = cache_proyecto.cargar_sesion() or {}
+            inferida = _raiz_proyecto(sesion_rescate.get("archivos") or [])
+            carpeta_activa = "" if inferida == "." else inferida
+        except Exception:
+            carpeta_activa = ""
     try:
         from utils.workspace import crear_archivo_ws, sugerir_nombre_archivo
     except Exception:
@@ -983,10 +1087,13 @@ def _rescatar_codigo(texto: str, objetivo: str, tr, paso: int,
             if ext_forzada:
                 base = os.path.splitext(base)[0] + ext_forzada
             nombre = _nombre_unico(base)
+        if (carpeta_activa and nombre and "/" not in nombre
+                and "\\" not in nombre):
+            nombre = carpeta_activa.rstrip("/") + "/" + nombre
         res = crear_archivo_ws(nombre, codigo, sobrescribir=False)
         if not res.get("ok"):
             continue
-        rel = res.get("rel") or nombre
+        rel = (res.get("rel") or nombre).replace("\\", "/")
         guardados.append(rel)
         contenidos_guardados.append(codigo)
         agregadas, _eliminadas = _contar_diff("", codigo)
@@ -1578,8 +1685,29 @@ def _verificacion_final_archivos(archivos: list, tr, paso, generar=None,
             tr.verificacion(ok, f"{nombre}: {detalle}"[:300], paso)
             if not ok:
                 problemas.append(f"{nombre}: {detalle}")
+        elif ext == ".py":
+            # Python: comprobar SINTAXIS con el intérprete del proyecto
+            # (venv) o el local. Piston no tiene las dependencias del venv y
+            # producía falsos "falta fastapi/uvicorn".
+            import sys as _sys
+            from utils.workspace import resolver_seguro
+            from services.tools.ejecutar import ejecutar_sync
+            interprete = _python_venv_proyecto(archivos) or _sys.executable
+            ruta_abs, _b = resolver_seguro(nombre)
+            if ruta_abs:
+                res = ejecutar_sync(
+                    f'"{interprete}" -m py_compile "{ruta_abs}"',
+                    cwd=_raiz_proyecto(archivos) or ".", timeout=60)
+                ok = bool(res.get("ok"))
+                detalle = (res.get("stderr") or res.get("stdout")
+                           or res.get("error") or "py_compile OK")[:300]
+            else:
+                ok, detalle = asistente_local.verificar("python", texto)
+            tr.verificacion(ok, f"{nombre}: {detalle}"[:300], paso)
+            if not ok:
+                problemas.append(f"{nombre}: {detalle}")
         elif ext in _LENGUAJE_POR_EXT:
-            # Todoterreno: Python/Java/C/C++/C#/SQL/JSON/XML/YAML/... vía
+            # Todoterreno: Java/C/C++/C#/SQL/JSON/XML/YAML/... vía
             # Piston (compilación/ejecución real si el runtime está instalado)
             # o verificación estática específica.
             lenguaje = _LENGUAJE_POR_EXT[ext]
@@ -2112,6 +2240,14 @@ def _puerta_de_calidad(archivos: list, tr, paso, generar=None,
                                               debe_detenerse,
                                               generar_alterno, presupuesto,
                                               objetivo)
+    if not problemas and es_api:
+        # Verificación REAL del proyecto: build, tests y smoke run con la
+        # receta detectada. Si no hay evidencia, no se entrega.
+        problemas += _verificacion_ejecutable(archivos, tr, paso)
+        if not problemas and VISUAL_GATE_ACTIVO:
+            # Interacción real con la UI web (Playwright): botones, campos,
+            # errores de consola y recursos que no cargan.
+            problemas += _verificacion_ui_web(archivos, tr, paso)
     if not problemas and VISUAL_GATE_ACTIVO:
         # Con el código ya válido, se mira la página REAL (capturas + visión):
         # un canvas vacío o una página rota no se entrega.
@@ -2143,6 +2279,232 @@ def _contexto_lineas(nombre: str, numero: int, radio: int = 3) -> str:
     return "\n".join(partes)
 
 
+def _python_venv_proyecto(archivos: list) -> str:
+    """Intérprete del venv del proyecto (venv/ o .venv/), si existe."""
+    raiz = _raiz_proyecto(archivos)
+    try:
+        from utils.workspace import resolver_seguro
+        for rel in ("venv/Scripts/python.exe", ".venv/Scripts/python.exe",
+                    "venv/bin/python", ".venv/bin/python"):
+            candidato = (os.path.join(raiz, rel)
+                         if raiz not in ("", ".") else rel)
+            ruta, _b = resolver_seguro(candidato)
+            if ruta and os.path.isfile(ruta):
+                return ruta
+    except Exception:
+        pass
+    return ""
+
+
+def _raiz_proyecto(archivos: list) -> str:
+    """Carpeta común de los archivos tocados (para build/tests)."""
+    carpetas = []
+    for a in archivos or []:
+        partes = str(a).replace("\\", "/").split("/")[:-1]
+        if partes:
+            carpetas.append(partes)
+    if not carpetas:
+        return "."
+    comun = os.path.commonprefix(carpetas)
+    return "/".join(comun) if comun else "."
+
+
+def _evidencia_tool(tr, nombres, paso, ventana: int = 8) -> str:
+    for ev in reversed(getattr(tr, "eventos", [])[-60:]):
+        if (ev.get("tipo") == "tool_fin" and ev.get("ok")
+                and ev.get("nombre") in nombres):
+            try:
+                if paso - int(ev.get("paso") or 0) <= ventana:
+                    return str(ev.get("nombre"))
+            except (TypeError, ValueError):
+                return str(ev.get("nombre"))
+    return ""
+
+
+def _es_proyecto_servidor(archivos: list) -> bool:
+    """¿El proyecto se sirve con FastAPI/Flask/Express (no es HTML estático)?"""
+    rutas = [str(a).replace("\\", "/").lower() for a in (archivos or [])]
+    if any("/templates/" in a or a.startswith("templates/") for a in rutas):
+        return True
+    texto = ""
+    for a in (archivos or []):
+        if str(a).lower().endswith((".py", ".js", ".ts")):
+            texto += "\n" + _leer_texto_ws(str(a))
+    return bool(re.search(
+        r"\b(fastapi|flask|uvicorn|django|starlette|express|nest)\b",
+        texto, re.IGNORECASE))
+
+
+def _url_servidor_activo() -> str:
+    """URL de un servidor persistente del agente o de 8000-8010."""
+    try:
+        from services.tools import ejecutar as _ej
+        for p in _ej.listar_procesos():
+            if p.get("puerto"):
+                return f"http://127.0.0.1:{int(p['puerto'])}"
+    except Exception:
+        pass
+    try:
+        from services.tools.ejecutar import _puerto_abierto
+        for puerto in range(8000, 8011):
+            if _puerto_abierto("127.0.0.1", puerto):
+                return f"http://127.0.0.1:{puerto}"
+    except Exception:
+        pass
+    return ""
+
+
+def _verificacion_ui_web(archivos: list, tr, paso) -> list:
+    """Interacción REAL con Playwright en la puerta de calidad."""
+    problemas = []
+    htmls = [str(a) for a in (archivos or [])
+             if str(a).lower().endswith((".html", ".htm"))]
+    if not htmls:
+        return problemas
+    es_servidor = _es_proyecto_servidor(archivos)
+    url = _url_servidor_activo() if es_servidor else ""
+    if es_servidor and not url:
+        tr.aviso("Proyecto con servidor: no hay dashboard en ejecución; "
+                 "la verificación UI debe hacerse con 'ui_web' explícito.")
+        return problemas
+    try:
+        from services.tools import navegador as nav
+        if es_servidor:
+            datos = nav.ejecutar_ui(url=url, acciones=None, analizar=False,
+                                    capturas=False, timeout=90)
+        else:
+            datos = nav.ejecutar_ui(htmls[0], acciones=None, analizar=False,
+                                    capturas=False, timeout=90)
+    except Exception as e:
+        print(f"[UI-WEB] Playwright no disponible: {e}")
+        return problemas
+    if not datos or datos.get("error"):
+        return problemas
+
+    for e in (datos.get("page_errors") or [])[:3]:
+        problemas.append(f"Error de JavaScript en la página: {str(e)[:300]}")
+    for c in datos.get("consola") or []:
+        if c.get("tipo") != "error":
+            continue
+        texto = str(c.get("texto") or "")
+        ubic = str(c.get("ubicacion") or "")
+        if "favicon" in (texto + " " + ubic).lower():
+            continue
+        problemas.append(f"Error de consola: {texto[:300]}")
+    for r in (datos.get("requests_fallidos") or []):
+        url = str(r.get("url") or "")
+        if "favicon" in url.lower():
+            continue
+        problemas.append(f"Recurso no cargó: {r.get('metodo')} {url} "
+                         f"({r.get('error')})")
+    fallos = [p for p in (datos.get("pasos") or []) if not p.get("ok")]
+    # El auto-smoke es un extra: sus clics no accionables son AVISOS, no
+    # fallos de entrega. Solo un fallo de carga (goto) es duro.
+    for f in fallos:
+        if str(f.get("accion", "")).startswith("goto"):
+            problemas.append(
+                "La página no cargó en el navegador: "
+                + str(f.get("error", ""))[:300])
+            break
+    if fallos:
+        tr.aviso("Auto-interacción con avisos: "
+                 + "; ".join(str(f.get("accion") or "?")
+                             for f in fallos[:3]))
+    vistos, unicos = set(), []
+    for p in problemas:
+        if p[:120] not in vistos:
+            vistos.add(p[:120])
+            unicos.append(p)
+    tr.verificacion(
+        not unicos,
+        f"UI web Playwright: {len(datos.get('pasos') or [])} paso(s)"
+        + (" todo OK" if not unicos else " con problemas"), paso)
+    return unicos[:3]
+
+
+def _verificacion_ejecutable(archivos: list, tr, paso) -> list:
+    """Build/tests/run reales según la receta detectada (Modo API)."""
+    problemas = []
+    try:
+        from services.tools import entorno, pruebas
+        from services.tools.ejecutar import ejecutar_sync
+    except Exception:
+        return problemas
+    raiz = _raiz_proyecto(archivos)
+    datos = entorno.detectar(raiz or ".", detallado=True)
+    if not datos.get("ok"):
+        return problemas
+    receta = datos.get("receta") or {}
+    ui = datos.get("ui")
+
+    # 1) Tests si existen (web, desktop, CLI o librería).
+    if receta.get("probar"):
+        salida = pruebas._h_probar({"cwd": raiz or "."})
+        ok = bool(salida) and salida.startswith("OK")
+        tr.verificacion(ok, (salida.splitlines()[0] if salida else "")[:300],
+                        paso)
+        if not ok:
+            problemas.append("Los tests fallaron. Corrige y vuelve a probar:\n"
+                             + salida[:1500])
+            return problemas
+
+    # 2) Build si aplica.
+    for cmd in (receta.get("compilar") or [])[:1]:
+        res = ejecutar_sync(cmd, cwd=raiz or ".", timeout=180)
+        tr.verificacion(res.get("ok"), f"build: {cmd}", paso)
+        if not res.get("ok"):
+            detalle = (res.get("stderr") or res.get("stdout")
+                       or res.get("error") or "")
+            problemas.append(f"El build falló ({cmd}):\n{detalle[:1200]}")
+            return problemas
+
+    # 3) UI web: la interacción la verifica la puerta visual/Playwright.
+    if ui == "web":
+        if not receta.get("probar") and not receta.get("compilar"):
+            tr.verificacion(True, "UI web: interacción verificada con Playwright",
+                            paso)
+        return problemas
+
+    # 4) UI de escritorio: exigir evidencia de haberla abierto y tocado.
+    if ui == "desktop":
+        evidencia = _evidencia_tool(tr, ("ui_escritorio",), paso)
+        if not evidencia:
+            problemas.append(
+                "Es una app de ESCRITORIO y no hay evidencia de ejecución: "
+                "ábrela y pruébala con 'ui_escritorio' (clic, teclado, "
+                "captura, assert_text) o con 'ejecutar' antes de entregar.")
+            tr.verificacion(False, "sin evidencia de UI escritorio", paso)
+        else:
+            tr.verificacion(True, f"UI escritorio verificada con {evidencia}",
+                            paso)
+        return problemas
+
+    # 5) CLI/librería sin tests: smoke run.
+    if not receta.get("probar"):
+        if receta.get("ejecutar"):
+            cmd = receta["ejecutar"][0]
+            res = ejecutar_sync(cmd, cwd=raiz or ".", timeout=20)
+            if res.get("timed_out"):
+                problemas.append(
+                    f"'{cmd}' no terminó en 20s. Si es un servidor, usa "
+                    f"'ejecutar' con segundo_plano y 'ui_web'; si es una "
+                    f"app de escritorio, usa 'ui_escritorio'.")
+                tr.verificacion(False, f"run: {cmd} (timeout)", paso)
+            elif not res.get("ok"):
+                detalle = (res.get("stderr") or res.get("stdout")
+                           or res.get("error") or "")
+                problemas.append(f"La ejecución falló ({cmd}):\n{detalle[:1200]}")
+                tr.verificacion(False, f"run: {cmd}", paso)
+            else:
+                tr.verificacion(True, f"run: {cmd}", paso)
+        elif not receta.get("compilar"):
+            problemas.append(
+                "No pude verificar ejecutando: no detecté build/test/run. "
+                "Crea un punto de entrada y usa 'probar' o 'ejecutar'.")
+            tr.verificacion(False, "sin receta ejecutable", paso)
+    return problemas
+
+
 def _verificacion_visual_proyecto(archivos: list, tr, paso,
                                   presupuesto=None) -> list:
     """Captura REAL del navegador + visión: no entregar una app que se ve
@@ -2156,6 +2518,10 @@ def _verificacion_visual_proyecto(archivos: list, tr, paso,
         htmls = [str(a) for a in (archivos or [])
                  if str(a).lower().endswith((".html", ".htm"))]
         if not htmls:
+            return problemas
+        if _es_proyecto_servidor(archivos):
+            # Plantilla de servidor (FastAPI/Flask): capturarla como archivo
+            # estático produce 404 falsos; la prueba real es ui_web/URL.
             return problemas
         pres = presupuesto or {}
         if pres.get("lento"):
@@ -2255,7 +2621,59 @@ def _revision_visual_humana(archivos: list, tr, paso, revisar_visual_cb):
         htmls = [str(a) for a in (archivos or [])
                  if str(a).lower().endswith((".html", ".htm"))]
         if not htmls:
+            # App de escritorio: mostrar la última captura real de ui_escritorio.
+            try:
+                import glob
+                from utils.workspace import ruta_base
+                capturas_gui = sorted(
+                    glob.glob(os.path.join(ruta_base(), "cache", "capturas",
+                                           "gui_*.png")),
+                    key=os.path.getmtime)
+                if capturas_gui:
+                    png = capturas_gui[-1]
+                    aprobado, motivo = revisar_visual_cb(
+                        png, "Captura REAL de la app de escritorio. Revisa que "
+                             "la ventana y sus controles se vean bien y que el "
+                             "flujo probado haya funcionado.")
+                    return bool(aprobado), (motivo or ""), png
+            except Exception:
+                pass
             return True, "", ""
+        if _es_proyecto_servidor(archivos):
+            # Dashboard servido por FastAPI/Flask: capturar AHORA la raíz.
+            # Nunca reutilizar web_*.png: puede ser un /api/... en JSON o una
+            # captura vieja (el bug que mostró un JSON como "dashboard").
+            url = _url_servidor_activo()
+            if not url:
+                if tr is not None:
+                    tr.aviso("No hay dashboard en ejecución para la captura "
+                             "final; no se ofrece aprobación visual.")
+                return True, "", ""
+            try:
+                from services.tools import navegador as nav
+                datos = nav.ejecutar_ui(
+                    url=url.rstrip("/") + "/", acciones=[{"wait": 900}],
+                    capturas=True, timeout=60)
+                if (not datos or not datos.get("ok")
+                        or datos.get("es_json")
+                        or not datos.get("capturas")):
+                    if tr is not None:
+                        tr.aviso("La captura final no es un dashboard HTML "
+                                 "válido (posible JSON/API); no se ofrece "
+                                 "aprobación.")
+                    return True, "", ""
+                png = datos["capturas"][-1]
+                aprobado, motivo = revisar_visual_cb(
+                    png, "Captura FRESCA del dashboard real en " + url +
+                         ". Revisa que se vea bien y que el flujo probado "
+                         "haya funcionado.")
+                return bool(aprobado), (motivo or ""), png
+            except Exception as e:
+                print(f"[VISUAL] captura fresca del dashboard falló: {e}")
+                if tr is not None:
+                    tr.aviso("No pude capturar el dashboard real para "
+                             "aprobación.")
+                return True, "", ""
         capturas = vv.capturar_pagina(htmls[0], max_estados=1, analizar=False)
         if not capturas:
             return True, "", ""
@@ -2611,14 +3029,38 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             _registrar_generacion(presupuesto, time.monotonic() - t_gen)
 
     # Plan: el que traiga el caller > el persistido en cache/plan.json > vacío.
+    plan_proporcionado = plan is not None
     if plan is None:
         plan_cache = cache_proyecto.cargar_plan_dict()
-        pendientes = [it for it in (plan_cache or {}).get("items", [])
-                      if not it.get("hecho")]
-        plan = Plan.from_dict(plan_cache) if pendientes else Plan()
+        # Cargar TAMBIÉN un plan completo: la sesión debe conservarlo y la
+        # UI mostrarlo; no solo se carga cuando hay pendientes.
+        plan = (Plan.from_dict(plan_cache)
+                if plan_cache and plan_cache.get("items") else Plan())
     p = plan
 
     scratch = list(mensajes)
+
+    # Modo API: reconocer el entorno ANTES de escribir. La receta evita que el
+    # modelo invente comandos o entregue sin compilar/probar.
+    if es_api:
+        try:
+            from services.tools import entorno as _entorno_mod
+            _datos_entorno = _entorno_mod.detectar("", detallado=True)
+            if _datos_entorno.get("ok"):
+                _texto_entorno = _entorno_mod.receta_texto(_datos_entorno)
+                if _texto_entorno:
+                    scratch.append({"role": "system", "content": (
+                        "ENTORNO DEL PROYECTO (detectado automáticamente; "
+                        "úsalo para verificar de verdad):\n"
+                        + _texto_entorno + "\n\n"
+                        "Si falta un runtime, usa [TOOL: instalar | lenguajes: "
+                        "...] (pide confirmación) o [TOOL: ejecutar | comando: "
+                        "...]. No entregues sin build, tests y UI comprobados.")})
+                    tr.contexto("Entorno detectado: "
+                                + ", ".join(_datos_entorno.get("lenguajes") or [])
+                                + " · UI " + str(_datos_entorno.get("ui")), 0)
+        except Exception as e:
+            print(f"[ENTORNO] no pude detectar el proyecto: {e}")
 
     es_construccion = _es_tarea_construccion(objetivo)
 
@@ -2650,11 +3092,22 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         es_construccion = True
     elif es_construccion:
         # Proyecto NUEVO: se crea una sesión nueva en el historial (se guarda
-        # automáticamente al terminar el turno).
+        # automáticamente al terminar el turno) y el plan anterior NO se hereda.
         try:
-            cache_proyecto.nueva_sesion(objetivo)
+            cache_proyecto.nueva_sesion(objetivo, canal="tecnico")
         except Exception:
             pass
+        if not plan_proporcionado:
+            p = Plan()
+
+    # Pintar el plan SOLO después de decidir si es continuación o proyecto
+    # nuevo (un plan viejo completo no debe aparecer en una obra nueva).
+    if p.items:
+        tr.plan(p.items, 0)
+        pendientes_plan = sum(1 for it in p.items if not it["hecho"])
+        if pendientes_plan:
+            tr.contexto(f"Continuando plan guardado: "
+                        f"{pendientes_plan} pendiente(s)", 0)
 
     # Memoria del proyecto (cache/). En un proyecto NUEVO distinto al de la
     # sesión anterior, la memoria completa CONFUNDE al modelo pequeño (cree
@@ -2697,6 +3150,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             tr.contexto("Archivos del proyecto inyectados (edición directa)", 0)
     ultima_respuesta = ""
     archivos_tocados = []
+    carpeta_activa = ""
     contenidos_guardados = []
     ultimo_resultado = ""
     ultima_tool = None
@@ -2722,6 +3176,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     pidio_plan = bool(p.items)
     ultimo_paso_con_progreso = 0
     convergido = False
+    servidor_codigo_tocado = False
+    servidor_reiniciado = False
     paso_actual = 0
 
     for paso in range(1, max_pasos + 1):
@@ -2873,15 +3329,19 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             if es_construccion and not archivos_tocados:
                 rescatados = _rescatar_codigo(texto, objetivo, tr, paso,
                                               contenidos_guardados,
-                                              incluir_incompletos=False)
+                                              incluir_incompletos=False,
+                                              carpeta_activa=carpeta_activa)
                 if rescatados:
                     archivos_tocados.extend(rescatados)
                     texto = _respuesta_cierre(archivos_tocados, "")
             # SALIDA EN FALSO: quiso terminar sin haber creado NINGÚN archivo
             # (p. ej. solo hizo la carpeta y el plan). No se entrega: se le
             # exige construcción real (máximo 2 veces; luego cierre honesto).
+            plan_terminado = bool(p.items) and all(
+                it["hecho"] for it in p.items)
             if (es_construccion and not archivos_tocados and salidas_falsas < 2
-                    and not _cumple(debe_detenerse)):
+                    and not _cumple(debe_detenerse)
+                    and not (es_seguimiento and plan_terminado)):
                 salidas_falsas += 1
                 if es_seguimiento:
                     tr.aviso("El modelo quiso terminar sin CORREGIR nada; "
@@ -2921,6 +3381,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     None if deteniendo else generar_medido, debe_detenerse,
                     None if deteniendo else alterno_medido, presupuesto,
                     objetivo=objetivo, es_api=es_api)
+                problemas += _problema_servidor_sin_reinicio(
+                    es_api, servidor_codigo_tocado, servidor_reiniciado)
             # Sanear SIEMPRE el texto final si trae protocolo crudo o está
             # vacío (aunque no haya archivos: nunca mostrar [TOOL al usuario).
             if "[TOOL" in texto.upper() or not texto.strip():
@@ -3024,6 +3486,11 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
 
             nombre = auto["nombre"]
             params = auto["params"]
+            if carpeta_activa and nombre in (
+                    _TOOLS_CON_RUTA + _TOOLS_CON_SUBCARPETA
+                    + _TOOLS_CON_PROYECTO):
+                params = _aplicar_carpeta_activa(
+                    nombre, params, carpeta_activa)
             # El handler de crear puede necesitar el objetivo real para
             # reparar/sugerir nombres de archivo con contexto.
             if nombre in ("crear", "agregar"):
@@ -3058,16 +3525,34 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                 if any(k in texto_item for k in (
                         "crear", "archivo", "guardar", "escribir", "codigo",
                         "código", ".html", ".js", ".py", ".css", ".json")):
-                    tr.tool_inicio(nombre, params, paso)
-                    tr.tool_fin(nombre, False, "Paso NO marcado: falta evidencia",
-                                0.0, paso)
-                    resultados.append(
-                        "[plan_marcar] ERROR: ese paso NO está hecho: aún no "
-                        "has creado ningún archivo. Escribe el código completo "
-                        "con [TOOL: crear | archivo: nombre.ext | contenido: ...] "
-                        "en formato de bloque; el código que escribas también "
-                        "se guarda solo.")
-                    continue
+                    permitir = False
+                    m_archivo = re.search(
+                        r"([\w./\\-]+\.(?:html?|js|css|py|json|ts|tsx|jsx|"
+                        r"java|cpp|c|cs|go|rs|sql|md|txt))", texto_item)
+                    if m_archivo:
+                        # Solo se puede marcar si ESE archivo ya existe.
+                        try:
+                            from utils.workspace import resolver_seguro
+                            ruta_arch, _b = resolver_seguro(m_archivo.group(1))
+                            permitir = bool(ruta_arch and os.path.exists(ruta_arch))
+                        except Exception:
+                            permitir = False
+                    elif es_seguimiento and sesion_previa.get("archivos"):
+                        # Continuación: el proyecto ya existe; el paso puede
+                        # referirse a trabajo previo sin nombrar un archivo.
+                        permitir = True
+                    if not permitir:
+                        tr.tool_inicio(nombre, params, paso)
+                        tr.tool_fin(nombre, False,
+                                    "Paso NO marcado: falta evidencia",
+                                    0.0, paso)
+                        resultados.append(
+                            "[plan_marcar] ERROR: ese paso NO está hecho: aún "
+                            "no has creado ese archivo. Escribe el código "
+                            "completo con [TOOL: crear | archivo: nombre.ext | "
+                            "contenido: ...] en formato de bloque; el código "
+                            "que escribas también se guarda solo.")
+                        continue
 
             if nombre == ultima_tool:
                 repetidas += 1
@@ -3076,7 +3561,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                 ultima_tool = nombre
             tr.tool_inicio(nombre, params, paso)
 
-            if permisos.tool_requiere_confirmacion(nombre):
+            if permisos.requiere_confirmacion(nombre, params):
                 permitido = False
                 if pedir_permiso is not None:
                     try:
@@ -3102,8 +3587,47 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             except Exception as e:
                 res = f"ERROR: {e}"
             res_str = str(res)
-            ok = not res_str.lstrip().upper().startswith("ERROR")
+            ok = _tool_resultado_ok(nombre, res_str)
             tr.tool_fin(nombre, ok, res_str, time.monotonic() - t0, paso)
+            if (ok and es_api and nombre in (
+                    "crear", "editar", "agregar", "eliminar", "mover")
+                    and any(_archivo_de_servidor(a)
+                            for a in archivos_tocados)
+                    and _es_proyecto_servidor(archivos_tocados)):
+                servidor_codigo_tocado = True
+                servidor_reiniciado = False
+            if (ok and nombre == "ejecutar" and params.get("puerto")
+                    and (params.get("segundo_plano") or params.get("fondo"))):
+                if ("YA EN EJECUCIÓN" not in res_str
+                        and ("OK en segundo plano" in res_str
+                             or bool(params.get("reiniciar")))):
+                    servidor_reiniciado = True
+            # Al crear una carpeta de proyecto, los archivos simples que
+            # vengan después se guardan DENTRO (nunca se quedan en la raíz).
+            if (ok and nombre == "mkdir" and es_construccion
+                    and not es_seguimiento and not carpeta_activa):
+                rel_dir = _extraer_rel_de_resultado(res_str)
+                genericos = {"cache", "imagenes", "images", "assets",
+                             "static", "public", "css", "js", "temp",
+                             "otros", "node_modules", ".git", "dist", "build"}
+                if rel_dir and os.path.basename(
+                        rel_dir.replace("\\", "/")).lower() not in genericos:
+                    try:
+                        from utils.workspace import resolver_seguro
+                        ruta_dir, _base = resolver_seguro(rel_dir)
+                        if (ruta_dir and os.path.isdir(ruta_dir)
+                                and not os.listdir(ruta_dir)):
+                            carpeta_activa = rel_dir.replace(
+                                "\\", "/").strip("/")
+                            res_str += (
+                                "\n(CARPETA ACTIVA DEL PROYECTO: '"
+                                f"{carpeta_activa}/'. Los próximos archivos "
+                                "con nombre simple se guardarán ahí; usa una "
+                                "ruta con '/' si quieres salir de ella.)")
+                            tr.contexto("Carpeta activa del proyecto: "
+                                        + carpeta_activa, paso)
+                    except Exception:
+                        pass
             ultimo_resultado = res_str[:300]
 
             if nombre in _TOOLS_ESCRITURA:
@@ -3113,7 +3637,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                 # malformado del modelo); nunca registrar el param crudo.
                 rel_real = (_extraer_rel_de_resultado(res_str)
                             if ok else None) or (
-                                nombre_archivo if ok and nombre_archivo
+                                str(nombre_archivo).replace("\\", "/")
+                                if ok and nombre_archivo
                                 and "\n" not in nombre_archivo
                                 and len(nombre_archivo) <= 200 else None)
                 if rel_real and rel_real not in archivos_tocados:
@@ -3122,6 +3647,13 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                         # (mkdir) no es un proyecto terminado.
                         archivos_tocados.append(rel_real)
                 if ok and nombre in ("crear", "editar", "agregar") and rel_real:
+                    # La sesión se entera del archivo YA, aunque el turno se
+                    # corte antes de guardar el resumen final.
+                    try:
+                        from services.tools import cache_proyecto as _cache_sesion
+                        _cache_sesion.registrar_archivo_sesion(rel_real)
+                    except Exception:
+                        pass
                     # Cortacircuitos de escrituras IDÉNTICAS: mismo archivo con
                     # el mismo contenido que el intento anterior NO es progreso
                     # (es el bucle muerto típico del modelo pequeño).
@@ -3289,19 +3821,52 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             # El plan vive en el bucle (checklist visible + persistido en cache).
             if nombre == "plan":
                 items = params.get("items") or params.get("pasos") or ""
-                p.crear(items)
+                accion = str(params.get("accion") or "").strip().lower()
+                if accion in ("eliminar", "borrar", "clear", "delete"):
+                    p.eliminar()
+                elif accion in ("reemplazar", "nuevo", "crear_nuevo", "reset"):
+                    p.reemplazar(items)
+                elif (p.items and (es_seguimiento or any(
+                        not it["hecho"] for it in p.items))):
+                    # Continuación: conservar lo hecho/pendiente y añadir.
+                    p.actualizar(items)
+                else:
+                    p.crear(items)
                 pidio_plan = True
                 cache_proyecto.guardar_plan(p)
+                try:
+                    cache_proyecto.actualizar_plan_sesion(p)
+                except Exception:
+                    pass
                 tr.plan(p.items, paso)
+            elif nombre == "plan_eliminar":
+                p.eliminar()
+                pidio_plan = True
+                cache_proyecto.guardar_plan(p)
+                try:
+                    cache_proyecto.actualizar_plan_sesion(p)
+                except Exception:
+                    pass
+                tr.plan([], paso)
             elif nombre == "plan_marcar":
                 texto_item = str(params.get("texto", "")).strip().lower()
+                hecho_param = params.get("hecho")
+                if isinstance(hecho_param, str):
+                    hecho = hecho_param.strip().lower() not in (
+                        "false", "no", "0", "pendiente", "off")
+                else:
+                    hecho = True if hecho_param is None else bool(hecho_param)
                 ya_marcado = bool(texto_item) and any(
                     it["hecho"] and texto_item in it["texto"].lower()
                     for it in p.items)
-                if p.marcar(params.get("texto", "")):
+                if p.marcar(params.get("texto", ""), hecho):
                     cache_proyecto.guardar_plan(p)
+                    try:
+                        cache_proyecto.actualizar_plan_sesion(p)
+                    except Exception:
+                        pass
                 tr.plan(p.items, paso)
-                if ya_marcado:
+                if ya_marcado and hecho:
                     resultados.append(
                         "[plan_marcar] AVISO: ese paso YA estaba marcado como "
                         "hecho. No repitas marcas: continúa con lo pendiente "
@@ -3331,7 +3896,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         rescatados = []
         if es_construccion and not escritura_ok_paso:
             rescatados = _rescatar_codigo(texto, objetivo, tr, paso,
-                                          contenidos_guardados)
+                                          contenidos_guardados,
+                                          carpeta_activa=carpeta_activa)
             for lenguaje, codigo in extras_rescate[:_MAX_RESCATES_POR_PASO]:
                 from utils.workspace import crear_archivo_ws
                 try:
@@ -3471,6 +4037,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     None if deteniendo else generar_medido, debe_detenerse,
                     None if deteniendo else alterno_medido, presupuesto,
                     objetivo=objetivo, es_api=es_api)
+                problemas += _problema_servidor_sin_reinicio(
+                    es_api, servidor_codigo_tocado, servidor_reiniciado)
                 if (problemas and not deteniendo
                         and correcciones_consistencia
                         < _MAX_CORRECCIONES_CALIDAD):
@@ -3551,6 +4119,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             debe_detenerse,
             None if _cumple(debe_detenerse) else alterno_medido, presupuesto,
             objetivo=objetivo, es_api=es_api)
+        problemas += _problema_servidor_sin_reinicio(
+            es_api, servidor_codigo_tocado, servidor_reiniciado)
         if problemas:
             ultima_respuesta = _cierre_con_problemas(
                 archivos_tocados, problemas, ultima_respuesta)

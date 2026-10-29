@@ -168,6 +168,17 @@ class RuteoAPITests(TestCase):
         cls.mod = importar("services.ai_agent", cls)
         cls.const = importar("model.constantes", cls)
 
+    def setUp(self):
+        # invocar_ia crea/actualiza sesiones: aislar el workspace para no
+        # tocar la sesión real del usuario durante la suite.
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self._patch_ws = patch("utils.workspace.ruta_base",
+                               return_value=self._tmp.name)
+        self._patch_ws.start()
+        self.addCleanup(self._patch_ws.stop)
+        self.addCleanup(self.mod.reiniciar_memoria)
+
     def test_rol_api_por_toggle(self):
         with patch.object(self.mod, "cargar_configuracion",
                           return_value={"modo_api_chat": True,

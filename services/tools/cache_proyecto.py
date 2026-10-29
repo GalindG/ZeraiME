@@ -193,8 +193,28 @@ def guardar_sesion(resumen: dict) -> bool:
         previo = cargar_sesion() or {}
         # No perder la lista de archivos del proyecto si este turno falló antes
         # de tocar nada: sin ella, el siguiente "corrígelo" trabajaría a ciegas.
-        if not datos.get("archivos") and previo.get("archivos"):
-            datos["archivos"] = previo["archivos"]
+        # Fusionar archivos: un turno de continuación no debe borrar la
+        # lista del proyecto; además se descartan los archivos ya eliminados.
+        union = []
+        for a in list(previo.get("archivos") or []) + list(
+                datos.get("archivos") or []):
+            a = str(a).replace("\\", "/").strip("/")
+            if a and a not in union:
+                union.append(a)
+        if union:
+            try:
+                from utils.workspace import resolver_seguro
+                existentes = []
+                for a in union:
+                    ruta, _b = resolver_seguro(a)
+                    if ruta and os.path.exists(ruta):
+                        existentes.append(a)
+                datos["archivos"] = existentes or union
+            except Exception:
+                datos["archivos"] = union
+        if (not datos.get("ultimo_pensamiento")
+                and previo.get("ultimo_pensamiento")):
+            datos["ultimo_pensamiento"] = previo["ultimo_pensamiento"]
         # Conservar el objetivo REAL del proyecto: no pisarlo con follow-ups
         # cortos como "corrígelo" (sirve para retomar con contexto).
         objetivo = (datos.get("objetivo") or "").strip()
@@ -225,7 +245,9 @@ def cargar_sesion():
 
 ARCHIVO_SESIONES = "sesiones.json"
 ARCHIVO_SESION_ACTIVA = "sesion_activa.txt"
+CARPETA_MENSAJES = "mensajes"
 MAX_SESIONES = 60
+MAX_MENSAJES_SESION = 400
 
 
 def _leer_sesiones_dict() -> dict:
@@ -339,11 +361,28 @@ def _registrar_en_sesiones(datos: dict) -> str:
     elif objetivo and not reg.get("objetivo_proyecto"):
         reg["objetivo_proyecto"] = objetivo
     if datos.get("archivos"):
-        reg["archivos"] = datos["archivos"]
+        actuales = list(reg.get("archivos") or [])
+        for a in datos["archivos"]:
+            a = str(a).replace("\\", "/").strip("/")
+            if a and a not in actuales:
+                actuales.append(a)
+        try:
+            from utils.workspace import resolver_seguro
+            existentes = []
+            for a in actuales:
+                ruta, _b = resolver_seguro(a)
+                if ruta and os.path.exists(ruta):
+                    existentes.append(a)
+            reg["archivos"] = existentes or actuales
+        except Exception:
+            reg["archivos"] = actuales
     if datos.get("resumen"):
         reg["resumen"] = datos["resumen"]
     if datos.get("plan"):
         reg["plan"] = datos["plan"]
+    if datos.get("ultimo_pensamiento"):
+        reg["ultimo_pensamiento"] = str(
+            datos["ultimo_pensamiento"])[:1200]
     reg["ts_ultimo"] = time.time()
     reg["workspace"] = _workspace_actual()
     if not reg.get("titulo") or reg.get("titulo") == "Nueva sesión":
@@ -365,7 +404,177 @@ def _registrar_en_sesiones(datos: dict) -> str:
     return sid
 
 
-def nueva_sesion(objetivo: str = "") -> str:
+def _ruta_mensajes(sid: str) -> str:
+    carpeta = os.path.join(ruta_cache(), CARPETA_MENSAJES)
+    try:
+        os.makedirs(carpeta, exist_ok=True)
+    except OSError:
+        pass
+    return os.path.join(carpeta, f"{sid}.json")
+
+
+def guardar_mensajes_sesion(sid, mensajes: list) -> bool:
+    """Persiste la conversación de una sesión (archivo aparte del índice)."""
+    if not sid:
+        return False
+    limpios = []
+    for m in (mensajes or [])[-MAX_MENSAJES_SESION:]:
+        if not isinstance(m, dict):
+            continue
+        texto = str(m.get("texto") or "")
+        if not texto:
+            continue
+        limpios.append({
+            "rol": str(m.get("rol") or "sistema"),
+            "texto": texto,
+            "tipo": str(m.get("tipo") or m.get("rol") or "sistema"),
+            "canal": str(m.get("canal") or "chat"),
+            "ts": m.get("ts") or time.time(),
+        })
+    with _lock:
+        try:
+            ruta_cache()
+            ruta = _ruta_mensajes(str(sid))
+            temporal = ruta + ".tmp"
+            with open(temporal, "w", encoding="utf-8") as f:
+                json.dump(limpios, f, ensure_ascii=False, indent=2)
+            os.replace(temporal, ruta)
+            return True
+        except Exception:
+            return False
+
+
+def cargar_mensajes_sesion(sid) -> list:
+    if not sid:
+        return []
+    try:
+        with open(_ruta_mensajes(str(sid)), "r", encoding="utf-8") as f:
+            datos = json.load(f)
+        return datos if isinstance(datos, list) else []
+    except Exception:
+        return []
+
+
+def agregar_mensaje_sesion(sid, rol: str, texto: str, tipo: str = "",
+                           canal: str = "chat", ts=None) -> bool:
+    if not sid or not str(texto or "").strip():
+        return False
+    mensajes = cargar_mensajes_sesion(sid)
+    mensajes.append({
+        "rol": str(rol or "sistema"),
+        "texto": str(texto),
+        "tipo": str(tipo or rol or "sistema"),
+        "canal": str(canal or "chat"),
+        "ts": ts or time.time(),
+    })
+    return guardar_mensajes_sesion(sid, mensajes)
+
+
+def actualizar_ultimo_mensaje_sesion(sid, texto: str, rol: str = "ia") -> bool:
+    if not sid:
+        return False
+    mensajes = cargar_mensajes_sesion(sid)
+    for m in reversed(mensajes):
+        if str(m.get("rol") or "") == rol:
+            m["texto"] = str(texto)
+            return guardar_mensajes_sesion(sid, mensajes)
+    return agregar_mensaje_sesion(sid, rol, texto, tipo=rol)
+
+
+def limpiar_mensajes_sesion(sid) -> bool:
+    return guardar_mensajes_sesion(sid, [])
+
+
+def registrar_archivo_sesion(rel: str) -> bool:
+    """Anota un archivo en la sesión activa en cuanto se crea.
+
+    Así, si el turno se corta, el historial de la sesión no queda vacío.
+    """
+    sid = _leer_sesion_activa_id()
+    rel = str(rel or "").replace("\\", "/").strip("/")
+    if not sid or not rel:
+        return False
+    d = _leer_sesiones_dict()
+    reg = d.get(sid)
+    if not isinstance(reg, dict):
+        return False
+    archivos = list(reg.get("archivos") or [])
+    if rel not in archivos:
+        archivos.append(rel)
+    reg["archivos"] = archivos
+    reg["ts_ultimo"] = time.time()
+    try:
+        from utils.workspace import resolver_seguro
+        ruta, _b = resolver_seguro(rel)
+        if ruta:
+            rutas = dict(reg.get("rutas") or {})
+            rutas[rel] = ruta
+            reg["rutas"] = rutas
+    except Exception:
+        pass
+    _escribir_json(ARCHIVO_SESIONES, d)
+    actual = _leer_json(ARCHIVO_SESION)
+    if isinstance(actual, dict):
+        actual["archivos"] = archivos
+        actual["ts"] = time.time()
+        _escribir_json(ARCHIVO_SESION, actual)
+    return True
+
+
+def actualizar_plan_sesion(plan) -> bool:
+    """Guarda el plan EN LA SESIÓN en cuanto cambia (no espera al final)."""
+    try:
+        datos = plan.to_dict() if hasattr(plan, "to_dict") else dict(plan or {})
+    except Exception:
+        return False
+    sid = _leer_sesion_activa_id()
+    if not sid:
+        return False
+    d = _leer_sesiones_dict()
+    reg = d.get(sid)
+    if isinstance(reg, dict):
+        reg["plan"] = datos
+        reg["ts_ultimo"] = time.time()
+        _escribir_json(ARCHIVO_SESIONES, d)
+    actual = _leer_json(ARCHIVO_SESION)
+    if isinstance(actual, dict):
+        actual["plan"] = datos
+        actual["ts"] = time.time()
+        _escribir_json(ARCHIVO_SESION, actual)
+    return True
+
+
+def guardar_pensamiento_sesion(texto: str) -> bool:
+    """Resumen corto del último pensamiento, guardado con la sesión."""
+    texto = str(texto or "").strip()[:1200]
+    if not texto:
+        return False
+    sid = _leer_sesion_activa_id()
+    if not sid:
+        return False
+    d = _leer_sesiones_dict()
+    reg = d.get(sid)
+    if isinstance(reg, dict):
+        reg["ultimo_pensamiento"] = texto
+        reg["ts_ultimo"] = time.time()
+        _escribir_json(ARCHIVO_SESIONES, d)
+    actual = _leer_json(ARCHIVO_SESION)
+    if isinstance(actual, dict):
+        actual["ultimo_pensamiento"] = texto
+        actual["ts"] = time.time()
+        _escribir_json(ARCHIVO_SESION, actual)
+    return True
+
+
+def cargar_pensamiento_sesion(sid=None) -> str:
+    if sid:
+        reg = cargar_sesion_por_id(sid) or {}
+        return str(reg.get("ultimo_pensamiento") or "")
+    actual = cargar_sesion() or {}
+    return str(actual.get("ultimo_pensamiento") or "")
+
+
+def nueva_sesion(objetivo: str = "", canal: str = "chat") -> str:
     """Crea una sesión nueva y la marca como activa."""
     d = _leer_sesiones_dict()
     sid = _nuevo_id_sesion(d)
@@ -376,6 +585,7 @@ def nueva_sesion(objetivo: str = "") -> str:
         "archivos": [],
         "resumen": "",
         "plan": {},
+        "ultimo_pensamiento": "",
         "rutas": {},
         "ts_inicio": time.time(),
         "ts_ultimo": time.time(),
@@ -384,6 +594,16 @@ def nueva_sesion(objetivo: str = "") -> str:
     _podar_sesiones(d)
     _escribir_json(ARCHIVO_SESIONES, d)
     _escribir_sesion_activa_id(sid)
+    if (objetivo or "").strip():
+        guardar_mensajes_sesion(sid, [{
+            "rol": "usuario",
+            "texto": (objetivo or "").strip(),
+            "tipo": "usuario",
+            "canal": canal or "chat",
+            "ts": time.time(),
+        }])
+    else:
+        guardar_mensajes_sesion(sid, [])
     return sid
 
 
@@ -449,6 +669,7 @@ def retomar_sesion(sid) -> dict:
         except Exception:
             pass
     marcar_continuacion()
+    s["mensajes"] = cargar_mensajes_sesion(str(sid))
     return s
 
 

@@ -20,6 +20,7 @@ una línea de código como ``texto = "hola"`` no corte el contenido.
 Tolerante a ':' o '=', comillas y mayúsculas. Nunca lanza excepciones.
 """
 
+import json
 import re
 
 _PATRON_BLOQUE = re.compile(
@@ -67,6 +68,8 @@ _CLAVES_CONTENIDO = frozenset((
     "contenido", "content", "texto", "text", "cuerpo", "body",
     "codigo", "code", "nuevo", "new", "anterior", "old",
     "valor", "value", "items", "pasos",
+    # JSON de acciones de UI / entorno: puede llevar |, comas y saltos.
+    "acciones", "entorno",
 ))
 
 # Red estática de claves conocidas (por si el registro aún no está cargado).
@@ -225,11 +228,131 @@ def _parsear_bloque(cuerpo: str):
     return nombre, params
 
 
+def _split_partes(cuerpo: str) -> list:
+    """Parte por '|' SOLO fuera de comillas y de estructuras JSON/código.
+
+    Así un `acciones` con JSON (que puede llevar '|' en un texto) no se corta.
+    """
+    partes, actual = [], []
+    profundidad = 0
+    comilla = None
+    escape = False
+    for ch in cuerpo or "":
+        if comilla:
+            actual.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == comilla:
+                comilla = None
+            continue
+        if ch in ("'", '"'):
+            comilla = ch
+            actual.append(ch)
+        elif ch in "[{(":
+            profundidad += 1
+            actual.append(ch)
+        elif ch in "]})":
+            profundidad = max(0, profundidad - 1)
+            actual.append(ch)
+        elif ch == "|" and profundidad == 0:
+            partes.append("".join(actual))
+            actual = []
+        else:
+            actual.append(ch)
+    partes.append("".join(actual))
+    return partes
+
+
+def _iter_llamadas_una_linea(texto: str):
+    """Encuentra [TOOL: ...] con corchetes/llaves/comillas anidados.
+
+    El patrón regex anterior cortaba en el PRIMER ']' (el cierre del JSON de
+    'acciones'), dejando el JSON inválido. Este scanner cuenta la profundidad
+    real y respeta las comillas.
+    """
+    buscador = re.compile(r"\[\s*TOOL\s*[:=]", re.IGNORECASE)
+    pos = 0
+    while pos < len(texto):
+        m = buscador.search(texto, pos)
+        if not m:
+            return
+        inicio = m.start()
+        i = m.end()
+        profundidad = 1
+        comilla = None
+        escape = False
+        fin = -1
+        while i < len(texto):
+            ch = texto[i]
+            if ch == "\n":
+                break
+            if comilla:
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == comilla:
+                    comilla = None
+            else:
+                if ch in ("'", '"'):
+                    comilla = ch
+                elif ch == "[":
+                    profundidad += 1
+                elif ch == "]":
+                    profundidad -= 1
+                    if profundidad == 0:
+                        fin = i
+                        break
+            i += 1
+        if fin != -1:
+            yield inicio, fin + 1, texto[m.end():fin]
+        pos = max(m.end(), i + 1)
+
+
+def parsear_acciones(valor):
+    """Convierte 'acciones' a lista aunque el modelo la mande como texto.
+
+    Tolera el caso de un JSON al que le falta el ']' final (modelos pequeños).
+    Devuelve (lista|None, error).
+    """
+    if valor is None:
+        return None, ""
+    if isinstance(valor, (list, dict)):
+        return valor, ""
+    if not isinstance(valor, str):
+        return None, "acciones debe ser una lista JSON"
+    s = valor.strip()
+    if not s:
+        return None, ""
+    intentos = [s]
+    if s.startswith("[") and not s.endswith("]"):
+        intentos.append(s + "]")
+    if s.startswith("{") and not s.endswith("}"):
+        intentos.append(s + "}")
+    # Quitar texto pegado después del último cierre evidente.
+    if "]" in s:
+        intentos.append(s[:s.rfind("]") + 1])
+    if "}" in s:
+        intentos.append(s[:s.rfind("}") + 1])
+    for intento in intentos:
+        try:
+            datos = json.loads(intento)
+            if isinstance(datos, dict):
+                datos = [datos]
+            if isinstance(datos, list):
+                return datos, ""
+        except Exception:
+            continue
+    return None, "acciones debe ser una lista JSON válida"
+
+
 def _parsear_una_linea(cuerpo: str):
     """Parsea el formato corto [TOOL: nombre | clave: valor | ...]."""
     nombre = ""
     params = {}
-    for parte in re.split(r"\|", cuerpo or ""):
+    for parte in _split_partes(cuerpo):
         parte = parte.strip()
         if not parte:
             continue
@@ -313,12 +436,11 @@ def extraer_llamadas(texto: str) -> list:
             nombre, params = _normalizar_nombre_fusionado(nombre, params)
             candidatos.append((m.start(), m.end(), 1, nombre, params,
                                m.group(0)))
-    for m in _PATRON_UNA_LINEA.finditer(texto):
-        nombre, params = _parsear_una_linea(m.group("cuerpo"))
+    for ini, fin, cuerpo in _iter_llamadas_una_linea(texto):
+        nombre, params = _parsear_una_linea(cuerpo)
         if nombre:
             nombre, params = _normalizar_nombre_fusionado(nombre, params)
-            candidatos.append((m.start(), m.end(), 2, nombre, params,
-                               m.group(0)))
+            candidatos.append((ini, fin, 2, nombre, params, texto[ini:fin]))
     # Prioridad: posición de inicio; a igual inicio gana el formato más
     # específico (menor prioridad numérica). Se descartan solapamientos.
     candidatos.sort(key=lambda c: (c[0], c[2]))

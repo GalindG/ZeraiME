@@ -18,6 +18,9 @@ AUTO = {
     "plan", "plan_marcar", "plan_leer", "verificar", "ejecutar_python",
     "notas_guardar", "notas_leer",
     "crear", "editar", "agregar", "mover", "renombrar", "mkdir",
+    # Nuevas tools de ejecución/entorno/UI. El riesgo real de 'ejecutar' y
+    # 'probar' se decide por comando en ``requiere_confirmacion``.
+    "ejecutar", "probar", "entorno", "procesos_agente", "ui_web",
 }
 
 # Únicas tools que SIEMPRE piden confirmación (destructivas).
@@ -40,8 +43,35 @@ def tool_requiere_confirmacion(nombre: str) -> bool:
     return nombre not in AUTO
 
 
+def requiere_confirmacion(nombre: str, params: dict | None = None) -> bool:
+    """Riesgo real de una llamada concreta (no solo del nombre de la tool).
+
+    ``ejecutar`` y ``probar`` pueden ser seguros (build/test/run) o riesgosos
+    (instalar, red, borrar). El comando decide; el resto usa el tier estático.
+    """
+    params = params or {}
+    if nombre in ("ejecutar", "probar"):
+        comando = (params.get("comando") or params.get("cmd")
+                   or params.get("command") or params.get("ejecutar") or "")
+        if not str(comando).strip():
+            return False
+        try:
+            from services.tools.ejecutar import comando_requiere_confirmacion
+            return comando_requiere_confirmacion(
+                str(comando), params.get("cwd") or params.get("ruta"))
+        except Exception:
+            return True
+    if nombre in ("instalar", "ui_escritorio"):
+        return True
+    return tool_requiere_confirmacion(nombre)
+
+
 def shell_requiere_confirmacion(comando: str) -> bool:
     cmd = (comando or "").strip().lower()
     if not cmd:
         return True
-    return not any(cmd.startswith(p) for p in ALLOWLIST_SHELL)
+    try:
+        from services.tools.ejecutar import comando_requiere_confirmacion
+        return comando_requiere_confirmacion(comando)
+    except Exception:
+        return True

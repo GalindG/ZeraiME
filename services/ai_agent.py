@@ -557,6 +557,37 @@ def reiniciar_memoria() -> None:
         _memoria_prefill_reciente.clear()
     _ultimo_turno_tecnico = False
 
+def restaurar_historial_sesion(mensajes) -> None:
+    """Reconstruye el historial del modelo al retomar una sesión guardada."""
+    global _ultimo_turno_tecnico
+    reiniciar_memoria()
+    ultimo_canal = "chat"
+    with _historial_lock:
+        for m in (mensajes or []):
+            if not isinstance(m, dict):
+                continue
+            rol = str(m.get("rol") or "")
+            texto = str(m.get("texto") or "")
+            if not texto:
+                continue
+            canal = str(m.get("canal") or "chat")
+            if rol in ("usuario", "user"):
+                if canal == "tecnico":
+                    _historial_tecnico.append(HumanMessage(content=texto))
+                else:
+                    _historial_chat.append(HumanMessage(content=texto))
+                ultimo_canal = canal
+            elif rol in ("ia", "assistant"):
+                if canal == "tecnico":
+                    _historial_tecnico.append(AIMessage(content=texto))
+                else:
+                    _historial_chat.append(AIMessage(content=texto))
+                ultimo_canal = canal
+        if len(_historial_chat) > 40:
+            del _historial_chat[:-40]
+    _ultimo_turno_tecnico = (ultimo_canal == "tecnico")
+
+
 def deshacer_ultimo_turno() -> bool:
     with _historial_lock:
         historial = _historial_tecnico if _ultimo_turno_tecnico else _historial_chat
@@ -1909,11 +1940,13 @@ def _prompt_tools(es_api: bool = False) -> str:
             "y hace lo suyo (se inicializa al cargar, se crean los objetos, se "
             "registran los handlers, corre el loop/render). Un archivo que "
             "'compila' pero nunca se ejecuta está roto.\n"
-            "5. VERIFICA EJECUTANDO, NO ASUMAS: usa 'verificar'/'ejecutar_python' "
-            "para probar la lógica y 'capturar_pagina' para CONFIRMAR que la "
-            "página se ve y responde (no una pantalla vacía). Reproduce el flujo "
-            "del usuario. NOTA: en tu caso (modelo API) SÍ debes verificar "
-            "ejecutando; ignora la regla 4 anterior de no llamar a 'verificar'.\n"
+            "5. VERIFICA EJECUTANDO, NO ASUMAS: primero 'entorno' para conocer "
+            "la receta; luego 'ejecutar' para build/run, 'probar' para tests "
+            "REALES y 'ui_web' para tocar botones/campos de la web (con asserts "
+            "y errores de consola). Para apps de escritorio usa 'ui_escritorio' "
+            "(abrir, clic, teclado, captura, assert). 'capturar_pagina' sirve "
+            "para una captura rápida, pero NO sustituye a probar la interacción. "
+            "NOTA: en tu caso (modelo API) SÍ debes verificar ejecutando.\n"
             "6. ITERA HASTA QUE FUNCIONE: verificación → corrección → "
             "verificación, hasta que no haya errores y el comportamiento sea el "
             "esperado. No entregues nada sin haber comprobado que funciona.\n"
@@ -1922,7 +1955,27 @@ def _prompt_tools(es_api: bool = False) -> str:
             "EDITA/CREA o RESPONDE el resultado; no te quedes leyendo "
             "indefinidamente. No te limites a ciertos archivos: puedes crear o "
             "corregir CUALQUIER lenguaje, formato, config o archivo sin "
-            "extensión.\n\n"
+            "extensión.\n"
+            "8. EVIDENCIA OBLIGATORIA: no digas 'listo' sin al menos una de "
+            "estas evidencias REALES: build con exit 0, tests con passed>0 y "
+            "failed=0, ejecución smoke sin error, o flujo de UI con asserts. "
+            "Si no puedes ejecutar, dilo y entrega con advertencia; nunca lo "
+            "presentes como verificado.\n"
+            "9. SI FALTA UN RUNTIME: usa [TOOL: instalar | lenguajes: go,rust] "
+            "(pide confirmación y espera) o [TOOL: ejecutar | comando: ...]. "
+            "Después vuelve a 'entorno' para confirmar que ya aparece.\n\n"
+            "VERIFICACIÓN POR TIPO DE PROYECTO (obligatoria):\n"
+            "- WEB (HTML/JS/React/Vue...): 'ui_web' con acciones explícitas: "
+            "carga, click en cada pestaña/botón, rellena formularios, "
+            "assert_text/assert_value y assert_no_console_errors. Un botón que "
+            "no responde o un error de consola es un fallo.\n"
+            "- CLI/script: 'probar' (tests) y 'ejecutar' el programa con una "
+            "entrada real; revisa exit code, stdout y stderr.\n"
+            "- ESCRITORIO (Tk/Qt/WinForms/consola con GUI): 'ui_escritorio' "
+            "para abrir la app, esperar la ventana, listar_controles, hacer "
+            "click/escribir, capturar y assert_title/assert_text.\n"
+            "- LIBRERÍA: 'probar' con los tests del proyecto; si no hay tests, "
+            "crea uno mínimo que importe y use la API pública.\n\n"
             "DIRECCIÓN DE ARTE (obligatoria si algo debe verse BONITO: juegos, "
             "escenas, avatares, UIs):\n"
             "- ANTES de escribir código, define un BRIEF: estilo (p. ej. \"anime "
@@ -1982,11 +2035,23 @@ def _prompt_tools(es_api: bool = False) -> str:
         "<html>...código completo aquí, línea por línea...</html>\n"
         "[/TOOL]\n\n"
         "MÉTODO DE TRABAJO (síguelo siempre en tareas de construcción):\n"
-        "1. PLANEA: [TOOL: plan | items: paso 1; paso 2; paso 3] (5-8 pasos "
-        "que cubran: estructura de archivos, lógica COMPLETA, diseño/estilos, "
-        "detalles de calidad y verificación).\n"
+        "1. PLANEA (solo si NO hay un plan pendiente en el contexto): "
+        "[TOOL: plan | items: paso 1; paso 2; paso 3] (5-8 pasos que cubran: "
+        "estructura de archivos, lógica COMPLETA, diseño/estilos, detalles de "
+        "calidad y verificación).\n"
         "2. EJECUTA paso a paso usando las herramientas (lee antes de editar).\n"
         "3. MARCA cada paso: [TOOL: plan_marcar | texto: paso].\n"
+        "3b. PLAN CONTINUO: si ya existe un plan con pendientes y el usuario "
+        "dice 'continúa', 'sigue', 'retoma' o similar, NO crees uno nuevo: "
+        "continúa ese plan y marca avances. Para modificarlo usa "
+        "[TOOL: plan | accion: actualizar | items: ...]; para reemplazarlo, "
+        "accion: reemplazar; para borrarlo, [TOOL: plan_eliminar].\n"
+        "3c. SERVIDOR: si editas main.py, dashboard.py, api_*.py o archivos "
+        "que sirve el dashboard, REINÍCIALO antes de validar: [TOOL: ejecutar | "
+        "comando: venv\\Scripts\\python.exe main.py --port 8000 | segundo_plano: "
+        "true | puerto: 8000 | reiniciar: true]. Verifica la raíz "
+        "http://127.0.0.1:8000/ con ui_web; nunca valides contra el proceso "
+        "viejo ni uses /api/status como si fuera la UI.\n"
         "4. NO llames a 'verificar' ni a 'ejecutar_python': Python revisa "
         "automáticamente cada archivo al guardarlo y te avisará si hay errores "
         "(entonces corrige con 'editar').\n"
@@ -2030,19 +2095,20 @@ def _prompt_tools(es_api: bool = False) -> str:
         "TODOTERRENO: puedes construir en cualquier lenguaje (Python, Java, "
         "C, C++, C#, SQL, Go, Rust, Ruby, PHP, Kotlin, TypeScript, HTML/CSS/"
         "JSON, Vue/Svelte, Dart, GLSL/shaders, config, Dockerfile/Makefile...), "
-        "sin limitarte a un tipo de archivo; Python verifica automáticamente lo "
-        "que puede (Node para "
-        "JS, compiladores reales para Java/C#/C/C++/Python/SQL cuando el "
-        "motor esté activo) y te dará los errores exactos: corrígelos; para "
-        "bases de datos usa 'sql_ejecutar' (SQLite real en la carpeta de "
-        "trabajo: crea tablas, inserta y consulta de verdad); para VER cómo "
-        "queda una página usa 'capturar_pagina' (captura REAL en el navegador "
-        "+ análisis de visión: te dice si un canvas/gráfica quedó vacío o si "
-        "hay errores visibles; con 'acciones' puedes reproducir el flujo: "
-        "click en una pestaña, escribir en un campo, click en un botón); si "
-        "necesitas ver la pantalla del equipo usa 'capturar_pantalla'. La "
-        "entrega final también se verifica con capturas reales: si algo se "
-        "ve vacío, no pasará el control de calidad. "
+        "sin limitarte a un tipo de archivo; el bucle detecta el entorno y "
+        "puede ejecutar build/tests reales (Node para JS, Python/Java/.NET/"
+        "Go/Rust locales, Piston para C/C++/otros) y te dará los errores "
+        "exactos: corrígelos. Si falta un runtime, usa 'instalar' (pide "
+        "confirmación) o 'ejecutar' el comando adecuado; para bases de datos "
+        "usa 'sql_ejecutar' (SQLite real en la carpeta de trabajo). Para "
+        "probar una página de verdad usa 'ui_web' con acciones y asserts "
+        "(click, fill, type, assert_text, assert_no_console_errors); "
+        "'capturar_pagina' es solo una captura rápida con visión. Para apps "
+        "de escritorio usa 'ui_escritorio' (abrir, clic, teclado, captura, "
+        "assert). Si necesitas ver la pantalla del equipo usa "
+        "'capturar_pantalla'. La entrega final también se verifica con "
+        "capturas reales: si algo se ve vacío o un botón no responde, no "
+        "pasará el control de calidad. "
         "organiza cada "
         "proyecto en la estructura estándar de su lenguaje, en subcarpeta "
         "propia si el usuario lo pide; si "
@@ -2207,11 +2273,24 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
         max_pasos = MAX_PASOS
     else:
         max_pasos = max(6, MAX_PASOS // 2)
-    res = ejecutar_tarea(
-        scratch, _generar, emitir=traza_cb, pedir_permiso=permiso_cb,
-        objetivo=objetivo, debe_detenerse=debe_detenerse, max_pasos=max_pasos,
-        generar_alterno=_generar_alterno, es_api=es_api,
-        revisar_visual_cb=revisar_visual_cb)
+    try:
+        res = ejecutar_tarea(
+            scratch, _generar, emitir=traza_cb, pedir_permiso=permiso_cb,
+            objetivo=objetivo, debe_detenerse=debe_detenerse,
+            max_pasos=max_pasos, generar_alterno=_generar_alterno,
+            es_api=es_api, revisar_visual_cb=revisar_visual_cb)
+    finally:
+        # No dejar servidores/procesos huérfanos al terminar el turno.
+        try:
+            from services.tools import ejecutar as _ejecutar_tools
+            _ejecutar_tools.detener_todos()
+        except Exception:
+            pass
+        try:
+            from services.tools import escritorio as _escritorio
+            _escritorio.cerrar_todos()
+        except Exception:
+            pass
     respuesta = protocolo.limpiar_bloques(res.get("respuesta", "") or "").strip()
 
     # AUTO-CONTINUACIÓN ILIMITADA: si el bloque ``` quedó abierto, sigue.

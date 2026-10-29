@@ -14,7 +14,7 @@ MODELO_VISION = "aha2025/llama-joycaption-beta-one-hf-llava:Q4_K_M"
 
 KEEP_ALIVE_VISION = 0
 
-TIMEOUT_SEGUNDOS = 400.0
+TIMEOUT_SEGUNDOS = 90.0
 
 TIMEOUT_DESCARGA_SEGUNDOS = (10, 1800)
 
@@ -294,6 +294,8 @@ def analizar_con_pregunta(ruta_imagen: str, pregunta: str,
                                      max_tokens=800)
         if texto:
             return texto
+        # En Modo API no bloquear la verificación con 400s de Ollama local.
+        return ""
     try:
         _asegurar_modelo_vision_descargado(callback_progreso)
         return analizar_imagen(ruta_imagen, prompt=pregunta,

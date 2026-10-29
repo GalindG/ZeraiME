@@ -1,6 +1,7 @@
 import os
 import queue
 import threading
+import time
 import tkinter as tk
 from datetime import datetime
 import re
@@ -97,6 +98,10 @@ class ChatTab(ctk.CTkFrame):
 
         self.transcript_lines: list[str] = []
         self._mensajes: list[dict] = []
+        # Historial estructurado de la sesión (se persiste y se restaura).
+        self._historial_sesion: list[dict] = []
+        self._canal_sesion = "chat"
+        self._cargando_sesion = False
         # Estado del streaming de respuesta (texto progresivo).
         self._cola_stream = queue.Queue()
         self._cola_reasoning = queue.Queue()
@@ -145,6 +150,7 @@ class ChatTab(ctk.CTkFrame):
         self.after(0, self._fijar_tamano_minimo_ventana)
         self._hero_widget = None
         self._mostrar_hero()
+        self.after(350, self._restaurar_sesion_activa)
 
     _PATRON_LENGUAJE_JAVA = re.compile(r"\b(public\s+class|System\.out|void\s+main|package\s+\w+)\b")
     _PATRON_LENGUAJE_PYTHON = re.compile(r"\b(def\s+\w+\s*\(|import\s+\w+|print\s*\()")
@@ -1326,12 +1332,123 @@ class ChatTab(ctk.CTkFrame):
         except Exception:
             pass
 
-    def _elegir_sesion(self, valor):
-        """Retoma una sesión pasada (inyecta su contexto en el próximo turno)."""
+    def _limpiar_chat_visual(self):
+        """Borra las burbujas actuales sin tocar la sesión ni el modelo."""
+        for widget in self.scroll_chat.winfo_children():
+            try:
+                widget.destroy()
+            except Exception:
+                pass
+        self._hero_widget = None
+        self.transcript_lines.clear()
+        self._bubble_labels.clear()
+        self._mensajes.clear()
+        self._tarjetas_archivo = set()
+        self._stream_item = None
+        try:
+            self.panel_agente.pack_forget()
+            self._panel_visible = False
+        except Exception:
+            pass
+
+    def _cargar_sesion_en_chat(self, s: dict):
+        """Re-renderiza los mensajes guardados y restaura el historial del modelo."""
+        from services.tools import cache_proyecto
+        mensajes = s.get("mensajes")
+        if not mensajes:
+            mensajes = cache_proyecto.cargar_mensajes_sesion(s.get("id"))
+        self._limpiar_chat_visual()
+        self._historial_sesion = []
+        self._cargando_sesion = True
+        try:
+            for m in mensajes or []:
+                if not isinstance(m, dict) or not str(m.get("texto") or ""):
+                    continue
+                rol = str(m.get("rol") or "ia")
+                tipo = str(m.get("tipo") or
+                           ("usuario" if rol == "usuario"
+                            else "sistema" if rol == "sistema" else "ia"))
+                autor = ("Tú" if tipo == "usuario"
+                         else "Sistema" if tipo == "sistema"
+                         else self.config.get("nombre_ia", "ZeraiME"))
+                self._agregar_burbuja(
+                    autor, str(m.get("texto") or ""), tipo=tipo,
+                    persistir=False)
+                self._historial_sesion.append(dict(m))
+                if tipo == "usuario":
+                    self.ultimo_mensaje_usuario = str(m.get("texto") or "")
+        finally:
+            self._cargando_sesion = False
+        if not mensajes:
+            self._cargando_sesion = True
+            try:
+                self._agregar_burbuja(
+                    "Sistema",
+                    "Esta sesión es anterior y no tiene mensajes guardados; "
+                    "solo se restauró el proyecto y sus archivos.",
+                    tipo="sistema", persistir=False)
+            finally:
+                self._cargando_sesion = False
+        try:
+            from services.ai_agent import restaurar_historial_sesion
+            restaurar_historial_sesion(self._historial_sesion)
+        except Exception:
+            pass
+        self._canal_sesion = (
+            "tecnico"
+            if any(str(m.get("canal") or "") == "tecnico" for m in mensajes)
+            else "chat")
+        self.ultimo_modo_codigo = (self._canal_sesion == "tecnico")
+        plan = s.get("plan") or {}
+        pensamiento = s.get("ultimo_pensamiento") or ""
+        if plan.get("items") or pensamiento:
+            try:
+                self.panel_agente.cargar_contexto(
+                    plan.get("items") or [], pensamiento)
+                self._mostrar_panel_agente()
+            except Exception:
+                pass
+
+    def _restaurar_sesion_activa(self):
+        """Al abrir la app, muestra los mensajes de la sesión activa."""
         try:
             from services.tools import cache_proyecto
+            sid = cache_proyecto.sesion_activa_id()
+            if not sid:
+                return
+            mensajes = cache_proyecto.cargar_mensajes_sesion(sid)
+            if not mensajes:
+                return
+            s = cache_proyecto.cargar_sesion_por_id(sid) or {}
+            s["id"] = sid
+            s["mensajes"] = mensajes
+            self._cargar_sesion_en_chat(s)
+            self._refrescar_sesiones()
+        except Exception:
+            pass
+
+    def _elegir_sesion(self, valor):
+        """Retoma una sesión pasada y restaura su conversación."""
+        try:
+            from services.tools import cache_proyecto
+            from services.ai_agent import reiniciar_memoria
             if valor == "＋ Nueva sesión":
-                cache_proyecto.nueva_sesion("")
+                cache_proyecto.nueva_sesion("", canal="chat")
+                reiniciar_memoria()
+                self._limpiar_chat_visual()
+                try:
+                    self.panel_agente.reiniciar()
+                    self.panel_agente.cargar_contexto([], "")
+                except Exception:
+                    pass
+                self._historial_sesion.clear()
+                self._canal_sesion = "chat"
+                self.ultimo_modo_codigo = False
+                self.ultimo_mensaje_usuario = ""
+                self._agregar_burbuja(
+                    "Sistema", "Sesión nueva iniciada.", tipo="sistema",
+                    persistir=False)
+                self._mostrar_hero()
                 try:
                     self.lbl_toast.configure(text="Sesión nueva iniciada.")
                 except Exception:
@@ -1341,7 +1458,8 @@ class ChatTab(ctk.CTkFrame):
             s = self._mapa_sesiones.get(valor)
             if not s:
                 return
-            cache_proyecto.retomar_sesion(s["id"])
+            s = cache_proyecto.retomar_sesion(s["id"]) or s
+            self._cargar_sesion_en_chat(s)
             archivos = s.get("archivos") or []
             detalle = (("\nArchivos: " + ", ".join(str(a) for a in archivos[:8]))
                        if archivos else "")
@@ -1351,7 +1469,8 @@ class ChatTab(ctk.CTkFrame):
                     text="🔁 Sesión retomada; escribe qué sigue.")
             except Exception:
                 pass
-            self._agregar_burbuja("Sistema", texto, tipo="sistema")
+            self._agregar_burbuja(
+                "Sistema", texto, tipo="sistema", persistir=False)
             self._refrescar_sesiones()
         except Exception as e:
             try:
@@ -1360,8 +1479,28 @@ class ChatTab(ctk.CTkFrame):
             except Exception:
                 pass
 
+    def _persistir_mensaje(self, rol: str, texto: str, tipo: str):
+        """Guarda el mensaje en la sesión activa (archivo por sesión)."""
+        if self._cargando_sesion or not str(texto or "").strip():
+            return
+        try:
+            from services.tools import cache_proyecto
+            sid = cache_proyecto.sesion_activa_id()
+            if not sid:
+                sid = cache_proyecto.nueva_sesion(
+                    "", canal=self._canal_sesion)
+            cache_proyecto.agregar_mensaje_sesion(
+                sid, rol, texto, tipo, self._canal_sesion)
+            self._historial_sesion.append({
+                "rol": rol, "texto": texto, "tipo": tipo,
+                "canal": self._canal_sesion, "ts": time.time(),
+            })
+        except Exception:
+            pass
+
     def _agregar_burbuja(self, autor: str, texto: str, tipo: str = "ia",
-                         registrar_transcript: bool = True):
+                         registrar_transcript: bool = True,
+                         persistir: bool = True):
         hora_str = datetime.now().strftime("%H:%M")
 
         # Con registrar_transcript=False la burbuja es un lienzo temporal
@@ -1461,6 +1600,9 @@ class ChatTab(ctk.CTkFrame):
             "_editando": False,
         }
         self._mensajes.append(item)
+        if persistir:
+            self._persistir_mensaje(
+                "usuario" if tipo == "usuario" else "ia", texto, tipo)
 
         # El botón copiar lee item["texto"] al pulsarlo (no el texto de
         # creación), así sigue copiando bien tras streaming o ediciones.
@@ -1694,6 +1836,13 @@ class ChatTab(ctk.CTkFrame):
                 ses, ev = self._traza_cola.get_nowait()
                 if ses == self._stream_sesion:
                     traza.agregar_evento(ev)
+                    if (ev or {}).get("tipo") == "pensamiento":
+                        try:
+                            from services.tools import cache_proyecto
+                            cache_proyecto.guardar_pensamiento_sesion(
+                                ev.get("texto") or "")
+                        except Exception:
+                            pass
                     # Tarjeta de archivo entregable DENTRO del chat.
                     if (ev or {}).get("tipo") == "archivo":
                         clave = (ev.get("nombre"), ev.get("accion"))
@@ -2000,6 +2149,7 @@ class ChatTab(ctk.CTkFrame):
                 self.transcript_lines.append(
                     f"[{hora_str}] {autor}: {texto_final}")
                 item["indice_transcript"] = len(self.transcript_lines) - 1
+                self._persistir_mensaje("ia", texto_final, "ia")
                 self._auto_scroll()
                 return
             except Exception:
@@ -2996,29 +3146,32 @@ class ChatTab(ctk.CTkFrame):
         self._abrir_menu_extra()
 
     def _nuevo_chat(self):
-        reiniciar_memoria()
-
-        for widget in self.scroll_chat.winfo_children():
-            widget.destroy()
-
-        self._hero_widget = None
-        self.transcript_lines.clear()
-        self._bubble_labels.clear()
-        self._mensajes.clear()
-        self._tarjetas_archivo = set()
         try:
-            self.panel_agente.pack_forget()
-            self._panel_visible = False
+            from services.tools import cache_proyecto
+            cache_proyecto.nueva_sesion("", canal="chat")
         except Exception:
             pass
-
+        reiniciar_memoria()
+        self._limpiar_chat_visual()
+        try:
+            self.panel_agente.reiniciar()
+            self.panel_agente.cargar_contexto([], "")
+        except Exception:
+            pass
+        self._historial_sesion.clear()
+        self._canal_sesion = "chat"
         self.ultimo_mensaje_usuario = ""
         self.ultimo_texto_adjunto = ""
         self.ultimo_modo_codigo = False
         self.ultimo_modo_investigacion = False
 
-        self._agregar_burbuja("Sistema", "Historial limpiado. Contexto en cero.", tipo="sistema")
+        self._agregar_burbuja("Sistema", "Historial limpiado. Contexto en cero.",
+                              tipo="sistema", persistir=False)
         self._mostrar_hero()
+        try:
+            self._refrescar_sesiones()
+        except Exception:
+            pass
 
     def solicitar_confirmacion_voz(self, resultado: dict):
         texto_completo = resultado.get("texto", "")
@@ -3175,6 +3328,7 @@ class ChatTab(ctk.CTkFrame):
                 nombres += f" … (+{len(adjuntos) - 5})"
             texto_burbuja += f"\n📎 Adjuntos: {nombres}"
 
+        self._canal_sesion = "tecnico" if modo_codigo else "chat"
         self._agregar_burbuja("Tú", texto_burbuja.strip(), tipo="usuario")
 
         self.entry_mensaje.delete(0, "end")
@@ -3247,6 +3401,7 @@ class ChatTab(ctk.CTkFrame):
                            modo_codigo: bool = False, de_voz: bool = False,
                            dictado_dudoso: bool = False):
         autor = self.config.get("nombre_ia", "ZeraiME")
+        self._canal_sesion = "tecnico" if modo_codigo else "chat"
 
         # Streaming: cada generación lleva su sesión para que un worker
         # viejo (abortado) nunca contamine la burbuja de uno nuevo. Solo se

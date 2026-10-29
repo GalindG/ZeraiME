@@ -206,6 +206,23 @@ class PanelAgente(ctk.CTkFrame):
             pass
         self._iniciar_tick()
 
+    def cargar_contexto(self, plan_items=None, pensamiento: str = ""):
+        """Repinta el plan/último pensamiento al retomar o continuar."""
+        try:
+            if plan_items:
+                self._pintar_etapas(list(plan_items))
+            if pensamiento:
+                texto = " ".join(str(pensamiento or "").split())
+                if texto:
+                    self.lbl_pensamiento.configure(
+                        text=("Contexto: " + texto)[:420])
+                    self.lbl_pensamiento_titulo.configure(
+                        text="Contexto de la sesión.")
+                    self._activo = True
+                    self._iniciar_tick()
+        except Exception:
+            pass
+
     def _iniciar_tick(self):
         if self._job is None:
             try:

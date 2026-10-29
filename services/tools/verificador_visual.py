@@ -471,20 +471,52 @@ def _analizar_captura(ruta_png: str, etiqueta: str, pregunta: str) -> dict:
     return _parsear_veredicto(texto)
 
 
+_ULTIMO_ERROR_CAPTURA = ""
+
+
+def _capturar_pantalla_pil(ruta: str) -> bool:
+    """Fallback con Pillow (incluye todos los monitores en Windows)."""
+    global _ULTIMO_ERROR_CAPTURA
+    try:
+        from PIL import ImageGrab
+        try:
+            imagen = ImageGrab.grab(all_screens=True)
+        except Exception:
+            imagen = ImageGrab.grab()
+        imagen.save(ruta, "PNG")
+        return True
+    except Exception as e:
+        detalle = f"Pillow/ImageGrab: {e}"
+        _ULTIMO_ERROR_CAPTURA = (
+            (_ULTIMO_ERROR_CAPTURA + " | " + detalle)
+            if _ULTIMO_ERROR_CAPTURA else detalle)
+        return False
+
+
 def capturar_pantalla_real(nombre: str = "") -> str:
     """Captura la pantalla completa (apps fuera del navegador). Devuelve la
-    ruta del PNG o ""."""
-    try:
-        import pyautogui
-    except Exception as e:
-        print(f"[VISUAL] pyautogui no disponible: {e}")
-        return ""
+    ruta del PNG o "" y deja el motivo real en ``_ULTIMO_ERROR_CAPTURA``."""
+    global _ULTIMO_ERROR_CAPTURA
+    _ULTIMO_ERROR_CAPTURA = ""
     try:
         ruta = os.path.join(
             _carpeta_capturas(),
             (nombre or f"pantalla_{int(time.time())}") + ".png")
-        pyautogui.screenshot(ruta)
-        return ruta
     except Exception as e:
-        print(f"[VISUAL] captura de pantalla falló: {e}")
+        _ULTIMO_ERROR_CAPTURA = f"no pude preparar la carpeta de capturas: {e}"
         return ""
+    try:
+        import pyautogui
+        pyautogui.screenshot(ruta)
+        if os.path.exists(ruta) and os.path.getsize(ruta) > 0:
+            return ruta
+        _ULTIMO_ERROR_CAPTURA = "pyautogui no generó una imagen válida"
+    except Exception as e:
+        _ULTIMO_ERROR_CAPTURA = f"pyautogui: {e}"
+    if _capturar_pantalla_pil(ruta) and \
+            os.path.exists(ruta) and os.path.getsize(ruta) > 0:
+        return ruta
+    if not _ULTIMO_ERROR_CAPTURA:
+        _ULTIMO_ERROR_CAPTURA = "no se pudo capturar la pantalla"
+    print(f"[VISUAL] captura de pantalla falló: {_ULTIMO_ERROR_CAPTURA}")
+    return ""

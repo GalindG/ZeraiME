@@ -8,6 +8,44 @@ class Plan:
         self.items: list = []   # [{"texto": str, "hecho": bool}]
 
     def crear(self, items) -> list:
+        self.items = self._parsear(items)
+        return self.items
+
+    def actualizar(self, items) -> list:
+        """Fusiona un plan nuevo con el actual sin borrar pendientes.
+
+        - Conserva los pasos existentes y su estado hecho/pendiente.
+        - Añade los pasos nuevos que no estaban.
+        - Si un paso existente llega con [x], lo marca hecho.
+        """
+        nuevos = self._parsear(items)
+        if not self.items:
+            self.items = nuevos
+            return self.items
+        existentes = {}
+        for it in self.items:
+            existentes[self._clave(it["texto"])] = it
+        for n in nuevos:
+            clave = self._clave(n["texto"])
+            if clave in existentes:
+                if n.get("hecho"):
+                    existentes[clave]["hecho"] = True
+            else:
+                self.items.append(n)
+        return self.items
+
+    def reemplazar(self, items) -> list:
+        return self.crear(items)
+
+    def eliminar(self) -> list:
+        self.items = []
+        return self.items
+
+    @staticmethod
+    def _clave(texto: str) -> str:
+        return str(texto or "").strip().lower()
+
+    def _parsear(self, items) -> list:
         if isinstance(items, str):
             items = [t for t in re.split(r"[\n;]+", items) if t.strip()]
         limpio = []
@@ -17,14 +55,12 @@ class Plan:
                 hecho = bool(it.get("hecho", False))
             else:
                 texto = str(it).strip()
-                # El modelo a veces re-propone el plan con marcas "[x]":
-                # se respetan para no obligarle a re-marcar todo.
                 hecho = bool(re.match(r"^[\-\*]?\s*\[[xX]\]", texto))
-                texto = texto.lstrip("-*[]xX ").strip()
+                texto = re.sub(r"^[\-\*]?\s*\[[ xX]\]\s*", "", texto)
+                texto = texto.lstrip("-* ").strip()
             if texto:
                 limpio.append({"texto": texto, "hecho": hecho})
-        self.items = limpio
-        return self.items
+        return limpio
 
     def marcar(self, objetivo, hecho: bool = True) -> bool:
         if isinstance(objetivo, int):

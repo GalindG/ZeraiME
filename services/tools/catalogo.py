@@ -669,6 +669,10 @@ def _h_plan_marcar(p):
     return f"OK marco como hecho: {p.get('texto', '')}"
 
 
+def _h_plan_eliminar(p):
+    return "OK plan eliminado."
+
+
 def _h_plan_leer(p):
     from services.tools import cache_proyecto
     plan = cache_proyecto.cargar_plan_dict()
@@ -871,24 +875,41 @@ def _h_capturar_pagina(p):
     El modelo puede verse a sí mismo: reproducir un flujo con acciones
     genéricas del DOM (click/fill/wait) y recibir qué se ve en la captura.
     """
-    import json as _json
     from services.tools import verificador_visual as vv
+    from services.tools.protocolo import parsear_acciones
     archivo = str(p.get("archivo") or p.get("nombre") or "").strip()
     if not archivo:
         return "ERROR: falta 'archivo' (el HTML a capturar, ej: index.html)."
-    acciones = p.get("acciones")
-    if isinstance(acciones, str) and acciones.strip():
-        try:
-            acciones = _json.loads(acciones)
-        except ValueError:
-            return ("ERROR: 'acciones' debe ser una lista JSON, ej: "
-                    "[{\"click\": \"#pestana\"}, {\"fill\": {\"selector\": "
-                    "\"#campo\", \"valor\": \"2\"}}, {\"click\": \"#boton\"}]")
-    elif acciones is not None and not isinstance(acciones, list):
-        return "ERROR: 'acciones' debe ser una lista JSON."
+    acciones, error_acciones = parsear_acciones(p.get("acciones"))
+    if error_acciones:
+        return ("ERROR: " + error_acciones + ". Ejemplo: "
+                "[{\"click\": \"#pestana\"}, {\"fill\": {\"selector\": "
+                "\"#campo\", \"valor\": \"2\"}}, {\"click\": \"#boton\"}]")
+    if isinstance(acciones, dict):
+        acciones = [acciones]
     pregunta = str(p.get("pregunta") or "").strip()
+    if not pregunta:
+        pregunta = ("Describe qué se ve en esta captura de pantalla de la "
+                    "página: contenido, estado de la UI y cualquier error o "
+                    "aviso visible.")
+    # Playwright primero: el motor viejo depende de Chrome/Edge y falla con
+    # Edge. Si Playwright no está, se usa el driver antiguo como fallback.
+    try:
+        from services.tools.navegador import _h_ui_web
+        salida = _h_ui_web({
+            "archivo": archivo,
+            "acciones": acciones,
+            "pregunta": pregunta,
+            "analizar": True,
+            "capturas": True,
+        })
+        if salida and not salida.startswith("ERROR de UI web"):
+            return salida
+    except Exception as e:
+        print(f"[CAPTURA] Playwright no disponible: {e}")
     if not vv.navegador_disponible():
-        return "ERROR: no hay navegador (Chrome/Edge) para tomar capturas."
+        return ("ERROR: no pude capturar con Playwright y no hay navegador "
+                "(Chrome/Edge) para el fallback.")
     capturas = vv.capturar_pagina(archivo, acciones=acciones,
                                   pregunta=pregunta)
     if not capturas:
@@ -929,7 +950,8 @@ def _h_capturar_pantalla(p):
     pregunta = str(p.get("pregunta") or p.get("consulta") or "").strip()
     ruta = vv.capturar_pantalla_real()
     if not ruta:
-        return "ERROR: no pude capturar la pantalla (pyautogui no disponible)."
+        detalle = getattr(vv, "_ULTIMO_ERROR_CAPTURA", "") or "motivo desconocido"
+        return f"ERROR: no pude capturar la pantalla: {detalle}"
     if not pregunta:
         pregunta = ("Describe qué se ve en esta captura de pantalla del "
                     "equipo: ventanas y programas abiertos, contenido, y "
@@ -1009,6 +1031,56 @@ def registrar_catalogo():
     registrar(Tool("ejecutar_python", "Ejecuta un snippet de Python en Piston.",
                    _h_ejecutar_python, {"codigo": E}, ("run_python",),
                    riesgo="auto"))
+    from services.tools.ejecutar import _h_ejecutar, _h_procesos_agente
+    registrar(Tool("ejecutar",
+                   "Ejecuta un comando REAL en la carpeta de trabajo (build, "
+                   "tests, instalar, levantar un servidor). 'cwd' debe estar "
+                   "dentro del workspace. Usa 'segundo_plano: true' para "
+                   "servidores; 'puerto: auto' elige uno libre y 'reusar' "
+                   "(por defecto) reutiliza el servidor del mismo proyecto si "
+                   "ya está escuchando. 'reiniciar: true' lo reinicia para "
+                   "cargar código nuevo. Los procesos de servidor son "
+                   "persistentes entre turnos. Los comandos seguros "
+                   "(build/test/run) se ejecutan solos; instalar, red o tocar "
+                   "el sistema piden confirmación.",
+                   _h_ejecutar,
+                   {"comando": E, "cwd": O, "timeout": O, "segundo_plano": B,
+                    "puerto": O, "esperar": O, "entorno": O, "reusar": B,
+                    "reiniciar": B, "persistente": B},
+                   ("run", "terminal", "shell", "cmd", "consola", "exec"),
+                   riesgo="auto"))
+    registrar(Tool("procesos_agente",
+                   "Lista los procesos/servidores que el agente dejó en "
+                   "segundo plano (PID, comando y log).",
+                   _h_procesos_agente, {},
+                   ("servidores", "background", "procesos_fondo"),
+                   riesgo="auto"))
+    from services.tools.entorno import _h_entorno, _h_instalar
+    registrar(Tool("entorno",
+                   "Detecta el lenguaje, manifiestos, runtimes instalados y "
+                   "devuelve la RECETA del proyecto: instalar, compilar, "
+                   "probar, ejecutar y si la UI es web/escritorio/CLI. Úsala "
+                   "antes de construir o verificar.",
+                   _h_entorno, {"proyecto": O, "detallado": B},
+                   ("detectar", "receta", "proyecto", "entorno_proyecto"),
+                   riesgo="auto"))
+    registrar(Tool("instalar",
+                   "Instala un runtime/toolchain que falte o ejecuta un "
+                   "comando de instalación. Acepta 'lenguajes' (go,rust,cpp) "
+                   "o 'comando' explícito. Pide confirmación (instala en el "
+                   "sistema o descarga de red).",
+                   _h_instalar, {"lenguajes": O, "comando": O, "proyecto": O},
+                   ("install", "instalar_toolchain", "dependencias"),
+                   riesgo="confirmar"))
+    from services.tools.pruebas import _h_probar
+    registrar(Tool("probar",
+                   "Ejecuta los tests REALES del proyecto (detecta pytest, "
+                   "unittest, npm test, dotnet test, go test, cargo test, "
+                   "etc.) y devuelve passed/failed y los fallos con su "
+                   "archivo. Úsala antes de entregar.",
+                   _h_probar, {"comando": O, "cwd": O, "timeout": O},
+                   ("test", "tests", "pytest", "run_tests",
+                    "verificar_tests"), riesgo="auto"))
     registrar(Tool("sql_ejecutar",
                    "Ejecuta SQL REAL (SQLite) en la carpeta de trabajo: crea "
                    "tablas, inserta y consulta. base: archivo .db (se crea "
@@ -1055,6 +1127,34 @@ def registrar_catalogo():
                    _h_capturar_pantalla, {"pregunta": O},
                    ("screenshot", "captura_pantalla", "ver_pantalla"),
                    riesgo="auto"))
+    from services.tools.navegador import _h_ui_web
+    registrar(Tool("ui_web",
+                   "Prueba una UI web REAL con Playwright: abre la página, "
+                   "hace click/rellena/teclea, ejecuta asserts, captura "
+                   "errores de consola/red y guarda screenshots. 'acciones' "
+                   "es una lista JSON: click, fill, type, press, wait, "
+                   "assert_text, assert_visible, assert_value, assert_url, "
+                   "assert_no_console_errors. Sin 'acciones' hace un smoke "
+                   "test automático de botones y campos.",
+                   _h_ui_web,
+                   {"archivo": O, "url": O, "acciones": O, "pregunta": O,
+                    "navegador": O, "headless": B, "analizar": B},
+                   ("playwright", "probar_web", "interactuar_web",
+                    "navegar", "ui_web"), riesgo="auto"))
+    from services.tools.escritorio import _h_ui_escritorio
+    registrar(Tool("ui_escritorio",
+                   "Abre y prueba una app de ESCRITORIO: enfoca su ventana, "
+                   "hace click por control o coordenadas, escribe, pulsa "
+                   "teclas, toma capturas y comprueba títulos/textos. Solo "
+                   "actúa sobre apps que abra el agente. 'acciones' es una "
+                   "lista JSON: abrir, focus, click, type, press, screenshot, "
+                   "assert_title, assert_text, listar_controles, close. "
+                   "Siempre pide confirmación.",
+                   _h_ui_escritorio,
+                   {"comando": O, "cwd": O, "titulo": O, "sesion": O,
+                    "acciones": O, "pregunta": O},
+                   ("escritorio", "gui", "pyautogui", "pywinauto",
+                    "interactuar_escritorio"), riesgo="confirmar"))
 
     registrar(Tool("memoria_leer", "Lee la memoria del usuario.",
                    _h_memoria_leer, {"clave": O}, (), riesgo="auto"))
@@ -1083,11 +1183,21 @@ def registrar_catalogo():
                    ("imagenes", "referencias", "image_search"),
                    riesgo="auto"))
 
-    registrar(Tool("plan", "Propone/actualiza el plan (checklist) de la tarea. "
-                           "Úsala ANTES de empezar a construir.",
-                   _h_plan, {"items": E}, ("todo",), riesgo="auto"))
-    registrar(Tool("plan_marcar", "Marca un paso del plan como hecho.",
-                   _h_plan_marcar, {"texto": E}, (), riesgo="auto"))
+    registrar(Tool("plan", "Crea/actualiza el plan (checklist). Por defecto "
+                           "FUSIONA con el plan existente; usa accion: "
+                           "reemplazar para uno nuevo o accion: eliminar para "
+                           "borrarlo. Úsala antes de construir y al cambiar "
+                           "el plan pedido por el usuario.",
+                   _h_plan, {"items": E, "accion": O}, ("todo",),
+                   riesgo="auto"))
+    registrar(Tool("plan_marcar", "Marca un paso del plan como hecho "
+                                  "(hecho: false lo vuelve a pendiente).",
+                   _h_plan_marcar, {"texto": E, "hecho": B}, (),
+                   riesgo="auto"))
+    registrar(Tool("plan_eliminar", "Elimina/borra el plan actual.",
+                   _h_plan_eliminar, {},
+                   ("borrar_plan", "eliminar_plan", "plan_borrar"),
+                   riesgo="auto"))
     registrar(Tool("plan_leer", "Lee el plan guardado en cache/plan.json.",
                    _h_plan_leer, {}, (), riesgo="auto"))
 
