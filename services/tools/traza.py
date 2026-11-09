@@ -8,6 +8,7 @@ import json
 import os
 import threading
 import time
+import uuid
 
 
 def _carpeta_trazas() -> str:
@@ -27,7 +28,7 @@ class Traza:
                 os.makedirs(_carpeta_trazas(), exist_ok=True)
                 self._ruta = os.path.join(
                     _carpeta_trazas(),
-                    time.strftime("%Y-%m-%d_%H%M%S") + ".jsonl")
+                    time.strftime("%Y-%m-%d_%H%M%S") + "_" + uuid.uuid4().hex[:10] + ".jsonl")
             except OSError:
                 self._ruta = None
 
@@ -42,6 +43,12 @@ class Traza:
                     f.write(json.dumps(ev, ensure_ascii=False) + "\n")
             except OSError:
                 pass
+        if tipo in ('plan', 'archivo', 'verificacion', 'fase'):
+            from services.session_checkpoint import actualizar
+            if tipo == 'plan':
+                actualizar(plan={'items': datos.get('items') or []})
+            elif tipo == 'verificacion':
+                actualizar(ultima_verificacion={'ok': datos.get('ok'), 'detalle': datos.get('detalle')})
         if self._emitir:
             try:
                 self._emitir(ev)

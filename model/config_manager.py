@@ -103,6 +103,9 @@ def establecer_perfil_activo(nombre: str) -> None:
 
 
 def cargar_configuracion(perfil: str = None) -> dict:
+    from services.run_context import actual
+    if perfil is None and actual():
+        return actual().config
     if perfil is None:
         perfil = obtener_perfil_activo()
 
@@ -138,7 +141,7 @@ def guardar_configuracion(nueva_configuracion: dict, perfil: str = None) -> None
         perfil = nueva_configuracion.get("_perfil") or obtener_perfil_activo()
 
     os.makedirs(PERFILES_DIR, exist_ok=True)
-    a_guardar = {clave: valor for clave, valor in nueva_configuracion.items() if clave != "_perfil"}
+    a_guardar = {clave: valor for clave, valor in nueva_configuracion.items() if not clave.startswith("_")}
     with open(_ruta_perfil(perfil), "w", encoding="utf-8") as archivo:
         json.dump(a_guardar, archivo, indent=4, ensure_ascii=False)
 

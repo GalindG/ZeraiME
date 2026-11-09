@@ -735,7 +735,10 @@ def _h_sql_ejecutar(p):
         carpeta = os.path.dirname(ruta)
         if carpeta:
             os.makedirs(carpeta, exist_ok=True)
+        from services.run_context import comprobar, cancelado
+        comprobar()
         con = sqlite3.connect(ruta, timeout=10)
+        con.set_progress_handler(lambda: 1 if cancelado() else 0, 1000)
         try:
             cur = con.cursor()
             if _re.match(r"^\s*(select|with|pragma)\b", sql, _re.IGNORECASE):
@@ -748,7 +751,9 @@ def _h_sql_ejecutar(p):
                 salida = "\n".join(lineas) if lineas else "(consulta sin filas)"
                 return (f"OK consulta en {base} ({len(filas)} filas):\n"
                         + salida[:2500])
+            comprobar()
             cur.executescript(sql)
+            comprobar()
             con.commit()
             afectadas = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
             return (f"OK SQL ejecutado en {base}"

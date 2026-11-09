@@ -1376,6 +1376,9 @@ class InterfazZerai(ctk.CTk):
         self._set_avatar_visible(not self._avatar_visible)
 
     def _cerrar_aplicacion(self):
+        if self.chat_tab_ref is not None:
+            self.chat_tab_ref._cancelar_actual()
+
         try:
             from services.websearch import fetcher as _fetcher
             _fetcher.cerrar_navegador()

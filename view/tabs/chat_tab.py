@@ -1,3 +1,5 @@
+from services.run_context import RunContext, actual, usar, cancelado
+from services.ui_dispatch import ColaUI, trabajo_ui
 import os
 import queue
 import threading
@@ -84,11 +86,17 @@ WRAPLENGTH_MINIMO_PX = 220
 
 class ChatTab(ctk.CTkFrame):
     def __init__(self, master, config: dict, on_voz_cambiada=None, on_hablar_ahora=None):
+        self._after_jobs = set()
+        self._cerrado = False
         super().__init__(master, fg_color="transparent")
         self.config = config
         self.archivo_adjunto = None
         self.archivos_adjuntos: list = []   # [{"ruta": str, "tipo": "doc"|"img"}]
         self._dnd_activo = False
+        self._run_actual = None
+        self._cola_ui_trabajo = ColaUI()
+        self._dialogos_tools = []
+        self.after(30, self._bombear_ui_trabajo)
         self.generacion_abortada = False
         self._bubble_labels: list = []
         self._resize_after_id = None
@@ -243,6 +251,7 @@ class ChatTab(ctk.CTkFrame):
 
             threading.Thread(
                 target=self._obtener_respuesta,
+                kwargs={"ejecucion": self._crear_ejecucion()},
                 args=(mensaje_final, False, "", True),
                 daemon=True,
             ).start()
@@ -561,10 +570,10 @@ class ChatTab(ctk.CTkFrame):
             self.btn_api_code, api_code,
             "Modo API — código (reemplaza Qwen por la API)")
 
-    def _puede_activar_api(self, mostrar_aviso: bool = True) -> bool:
+    def _puede_activar_api(self, mostrar_aviso: bool = True, rol=None) -> bool:
         from model.provider_config import api_disponible
         try:
-            available = api_disponible(obtener_config_api())
+            available = api_disponible(obtener_config_api(rol))
         except ValueError:
             available = False
         if not available and mostrar_aviso:
@@ -594,7 +603,7 @@ class ChatTab(ctk.CTkFrame):
 
     def _alternar_modo_api(self, clave: str, etiqueta: str) -> None:
         if not bool(self.config.get(clave, False)):
-            if not self._puede_activar_api():
+            if not self._puede_activar_api(rol="codigo" if clave == "modo_api_codigo" else "chat"):
                 return
             self._activar_modo_api(clave)
             self._mostrar_toast(f"Modo API ({etiqueta}) activado")
@@ -617,7 +626,7 @@ class ChatTab(ctk.CTkFrame):
     def _on_switch_api(self, clave: str, switch) -> None:
         deseado = bool(switch.get())
         if deseado and clave in ("modo_api_chat", "modo_api_codigo"):
-            if not self._puede_activar_api():
+            if not self._puede_activar_api(rol="codigo" if clave == "modo_api_codigo" else "chat"):
                 switch.deselect()
                 return
             self._activar_modo_api(clave)
@@ -695,6 +704,7 @@ class ChatTab(ctk.CTkFrame):
 
             threading.Thread(
                 target=self._obtener_respuesta,
+                kwargs={"ejecucion": self._crear_ejecucion()},
                 args=(mensaje_final, False, "", True),
                 daemon=True,
             ).start()
@@ -766,6 +776,7 @@ class ChatTab(ctk.CTkFrame):
 
         ctk.CTkButton(ventana_imagen, text="🚀 Enviar a Zerai", command=ensamblar_y_enviar).pack(pady=(0, 20))
 
+    @trabajo_ui
     def _hilo_procesar_imagen(self, ruta: str, instruccion: str):
         try:
             en_modo_codigo = bool(getattr(self, "ultimo_modo_codigo", False))
@@ -1283,6 +1294,13 @@ class ChatTab(ctk.CTkFrame):
             if any(str(m.get("canal") or "") == "tecnico" for m in mensajes)
             else "chat")
         self.ultimo_modo_codigo = (self._canal_sesion == "tecnico")
+        from services.session_checkpoint import cargar as cargar_checkpoint
+        from utils.workspace import ruta_base
+        checkpoint = s.get('checkpoint') or cargar_checkpoint(ruta_base(), s.get('id'))
+        if checkpoint.get('estado') not in (None, 'terminado'):
+            self._agregar_burbuja('Sistema', 'Sesión recuperada: ' + checkpoint.get('estado', 'pendiente') + '. Revisa los pendientes y continúa desde los archivos guardados.', tipo='sistema', persistir=False)
+            if checkpoint.get('respuesta_parcial'):
+                self._agregar_burbuja('Parcial recuperado', checkpoint['respuesta_parcial'], tipo='ia', persistir=False)
         plan = s.get("plan") or {}
         pensamiento = s.get("ultimo_pensamiento") or ""
         if plan.get("items") or pensamiento:
@@ -1295,14 +1313,15 @@ class ChatTab(ctk.CTkFrame):
 
     def _restaurar_sesion_activa(self):
         """Al abrir la app, muestra los mensajes de la sesión activa."""
+        if self._stream_generando:
+            return
         try:
             from services.tools import cache_proyecto
-            sid = cache_proyecto.sesion_activa_id()
+            run = getattr(self, "_run_actual", None)
+            sid = run.session_id if run else cache_proyecto.sesion_activa_id()
             if not sid:
                 return
             mensajes = cache_proyecto.cargar_mensajes_sesion(sid)
-            if not mensajes:
-                return
             s = cache_proyecto.cargar_sesion_por_id(sid) or {}
             s["id"] = sid
             s["mensajes"] = mensajes
@@ -1312,6 +1331,8 @@ class ChatTab(ctk.CTkFrame):
             pass
 
     def _elegir_sesion(self, valor):
+        self._cancelar_actual()
+
         """Retoma una sesión pasada y restaura su conversación."""
         try:
             from services.tools import cache_proyecto
@@ -1369,12 +1390,16 @@ class ChatTab(ctk.CTkFrame):
             return
         try:
             from services.tools import cache_proyecto
-            sid = cache_proyecto.sesion_activa_id()
+            run = getattr(self, '_run_actual', None)
+            sid = run.session_id if run else cache_proyecto.sesion_activa_id()
             if not sid:
                 sid = cache_proyecto.nueva_sesion(
                     "", canal=self._canal_sesion)
-            cache_proyecto.agregar_mensaje_sesion(
-                sid, rol, texto, tipo, self._canal_sesion)
+            if run and run.cancel_event.is_set() and rol == "ia":
+                tipo = "interrumpido"
+            if not cache_proyecto.agregar_mensaje_sesion(
+                    sid, rol, texto, tipo, self._canal_sesion):
+                self._mostrar_toast("No se pudo persistir el mensaje; conserva una copia del texto")
             self._historial_sesion.append({
                 "rol": rol, "texto": texto, "tipo": tipo,
                 "canal": self._canal_sesion, "ts": time.time(),
@@ -2166,6 +2191,7 @@ class ChatTab(ctk.CTkFrame):
         else:
             threading.Thread(
                 target=self._obtener_respuesta,
+                kwargs={"ejecucion": self._crear_ejecucion()},
                 args=(
                     self.ultimo_mensaje_usuario,
                     False,
@@ -2688,6 +2714,13 @@ class ChatTab(ctk.CTkFrame):
             "listo": ("🟢 Listo", COLOR_ROSA_SUAVE, COLOR_BTN_DESPERTAR),
             "pensando": ("Pensando", COLOR_ACCENT_SISTEMA, COLOR_ACCENT_SISTEMA),
             "investigando": ("Investigando", COLOR_MORADO_SUAVE, COLOR_MORADO_SUAVE),
+            "generando": ("Generando", COLOR_ACCENT_SISTEMA, COLOR_ACCENT_SISTEMA),
+            "ejecutando herramienta": ("Ejecutando herramienta", COLOR_ACCENT_SISTEMA, COLOR_ACCENT_SISTEMA),
+            "esperando permiso": ("Esperando tu decisión", COLOR_MORADO_SUAVE, COLOR_MORADO_SUAVE),
+            "reconectando": ("Reconectando", COLOR_ACCENT_SISTEMA, COLOR_ACCENT_SISTEMA),
+            "interrumpido": ("Interrumpido · guardado", "#A79BB8", COLOR_PILL_BORDE),
+            "terminado": ("Terminado", COLOR_ROSA_SUAVE, COLOR_BTN_DESPERTAR),
+            "pendiente": ("Pendiente · guardado", "#A79BB8", COLOR_PILL_BORDE),
         }
         texto, color, borde = mapa.get(estado, ("⚪ Dormido", "#A79BB8", COLOR_PILL_BORDE))
         self._estado_actual = estado
@@ -2814,14 +2847,12 @@ class ChatTab(ctk.CTkFrame):
 
     def _detener_generacion(self):
         self.generacion_abortada = True
+        self._cancelar_actual()
         self._detener_pensando()
         self._cerrar_traza(None)
-        threading.Thread(target=liberar_vram, daemon=True).start()
-
-        self._agregar_burbuja("Sistema", "Generación detenida por el usuario.", tipo="sistema")
-        self._set_estado_modelo("dormido")
+        self._agregar_burbuja('Sistema', 'Generación detenida; el trabajo quedó guardado.', tipo='sistema')
+        self._set_estado_modelo('interrumpido')
         self._desbloquear_ui()
-
         if self.caja_rapida_externa is not None:
             self.caja_rapida_externa._volver_a_modo_escritura()
 
@@ -3030,6 +3061,8 @@ class ChatTab(ctk.CTkFrame):
         self._abrir_menu_extra()
 
     def _nuevo_chat(self):
+        self._cancelar_actual()
+
         try:
             from services.tools import cache_proyecto
             cache_proyecto.nueva_sesion("", canal="chat")
@@ -3164,6 +3197,98 @@ class ChatTab(ctk.CTkFrame):
         self.entry_mensaje.insert(0, texto)
         self._enviar_mensaje()
 
+    def after(self, ms, func=None, *args):
+        if self._cerrado:
+            return None
+        if func is None:
+            return super().after(ms)
+        holder = {}
+        def call():
+            self._after_jobs.discard(holder.get('id'))
+            if not self._cerrado:
+                func(*args)
+        job = super().after(ms, call)
+        holder['id'] = job
+        self._after_jobs.add(job)
+        return job
+
+    def after_cancel(self, job):
+        self._after_jobs.discard(job)
+        return super().after_cancel(job)
+
+    def destroy(self):
+        if self._cerrado:
+            return
+        self._cancelar_actual()
+        self._cerrado = True
+        for job in list(self._after_jobs):
+            try:
+                super().after_cancel(job)
+            except Exception:
+                pass
+        self._after_jobs.clear()
+        if hasattr(self, 'monitor'):
+            self.monitor.corriendo = False
+        if hasattr(self, 'clipboard_watcher'):
+            self.clipboard_watcher.stop()
+        super().destroy()
+
+    def _encolar_ui(self, run_id, callback, *args):
+        self._cola_ui_trabajo.enviar(run_id, callback, *args)
+
+    def _bombear_ui_trabajo(self):
+        try:
+            self._cola_ui_trabajo.drenar(self._stream_sesion)
+        except Exception as exc:
+            print('[UI] Error de callback:', type(exc).__name__)
+        if self.winfo_exists():
+            self.after(30, self._bombear_ui_trabajo)
+
+    def _cancelar_actual(self):
+        run = getattr(self, '_run_actual', None)
+        if run:
+            run.cancel()
+            from services.session_checkpoint import actualizar
+            if self._stream_generando:
+                with usar(run):
+                    actualizar(estado="interrumpido")
+            if self._stream_generando:
+                self._drenar_cola_stream()
+                if self._stream_texto:
+                    self._finalizar_burbuja_stream(self.config.get('nombre_ia', 'Zerai'), self._stream_texto + '\n(interrumpido)')
+        for window in self._dialogos_tools:
+            try:
+                window.destroy()
+            except Exception:
+                pass
+        self._dialogos_tools.clear()
+        self._stream_generando = False
+        self._stream_sesion = None
+        self._run_actual = None
+
+    def _crear_ejecucion(self):
+        self._cancelar_actual()
+        from services.tools import cache_proyecto
+        from utils.workspace import ruta_base
+        sid = cache_proyecto.sesion_activa_id() or cache_proyecto.nueva_sesion()
+        run = RunContext.crear(sid, ruta_base(), self.config)
+        self._run_actual = run
+        self._stream_sesion = run.run_id
+        self._stream_generando = True
+        self._stream_texto = ''
+        self._stream_item = None
+        self._vaciar_cola_stream()
+        self._vaciar_cola_traza()
+        self._tarjetas_archivo = set()
+        return run
+
+    def _iniciar_trabajo(self, function, args, kwargs):
+        run = self._crear_ejecucion()
+        def worker():
+            with usar(run):
+                function(self, *args, **kwargs)
+        threading.Thread(target=worker, daemon=True).start()
+
     def _enviar_mensaje(self):
         if self.btn_enviar.cget("state") == "disabled":
             return
@@ -3213,6 +3338,7 @@ class ChatTab(ctk.CTkFrame):
             texto_burbuja += f"\n📎 Adjuntos: {nombres}"
 
         self._canal_sesion = "tecnico" if modo_codigo else "chat"
+        ejecucion = self._crear_ejecucion()
         self._agregar_burbuja("Tú", texto_burbuja.strip(), tipo="usuario")
 
         self.entry_mensaje.delete(0, "end")
@@ -3222,10 +3348,12 @@ class ChatTab(ctk.CTkFrame):
 
         threading.Thread(
             target=self._hilo_extraccion_e_inferencia,
+            kwargs={"ejecucion": ejecucion},
             args=(mensaje, adjuntos, modo_codigo, de_voz, dictado_dudoso),
             daemon=True,
         ).start()
 
+    @trabajo_ui
     def _hilo_extraccion_e_inferencia(self, mensaje: str, adjuntos, modo_codigo: bool,
                                       de_voz: bool = False, dictado_dudoso: bool = False):
         """Extrae texto de TODOS los documentos adjuntos y analiza TODAS las
@@ -3244,7 +3372,7 @@ class ChatTab(ctk.CTkFrame):
                         f"=== ARCHIVO ADJUNTO: {os.path.basename(a['ruta'])} ===\n"
                         f"{texto}")
             except Exception as e:
-                self.after(0, self._finalizar_respuesta, "⚠️ Error I/O",
+                self._encolar_ui(actual().run_id, self._finalizar_respuesta, "⚠️ Error I/O",
                            f"Fallo al procesar {os.path.basename(a['ruta'])}: {e}")
                 return
 
@@ -3252,7 +3380,7 @@ class ChatTab(ctk.CTkFrame):
             nombre = os.path.basename(a["ruta"])
             try:
                 if len(imagenes) > 1:
-                    self.after(0, self._mostrar_toast,
+                    self._encolar_ui(actual().run_id, self._mostrar_toast,
                                f"🖼 Analizando imagen {i + 1}/{len(imagenes)}…")
                 descripcion = generar_descripcion_visual(a["ruta"])
                 if descripcion and descripcion.strip():
@@ -3267,6 +3395,8 @@ class ChatTab(ctk.CTkFrame):
 
         texto_extraido = "\n\n".join(partes)
 
+        if cancelado():
+            return
         self.ultimo_mensaje_usuario = mensaje
         self.ultimo_texto_adjunto = texto_extraido
         self.ultimo_modo_codigo = modo_codigo
@@ -3281,28 +3411,13 @@ class ChatTab(ctk.CTkFrame):
             dictado_dudoso=dictado_dudoso,
         )
 
+    @trabajo_ui
     def _obtener_respuesta(self, mensaje: str, es_saludo_oculto: bool = False, texto_adjunto: str = "",
                            modo_codigo: bool = False, de_voz: bool = False,
                            dictado_dudoso: bool = False):
-        autor = self.config.get("nombre_ia", "ZeraiME")
-        self._canal_sesion = "tecnico" if modo_codigo else "chat"
-
-        # Streaming: cada generación lleva su sesión para que un worker
-        # viejo (abortado) nunca contamine la burbuja de uno nuevo. Solo se
-        # tocan atributos planos y la cola (thread-safe); Tkinter solo vía
-        # after, que corre en el hilo principal.
-        self._stream_sesion += 1
-        sesion = self._stream_sesion
-        self._stream_generando = True
-        self._stream_texto = ""
-        self._stream_item = None
-        self._vaciar_cola_stream()
-        self._tarjetas_archivo = set()
-        try:
-            self._vaciar_cola_traza()
-        except Exception:
-            pass
-
+        run = actual()
+        autor = run.config.get('nombre_ia', 'ZeraiME')
+        sesion = run.run_id
         _usar_tools = False
         try:
             _usar_tools = _debe_usar_tools(self.config, modo_codigo, mensaje)
@@ -3315,16 +3430,23 @@ class ChatTab(ctk.CTkFrame):
             _es_busqueda = False
         if _usar_tools or _es_busqueda:
             try:
-                self.after(0, self._crear_traza, sesion)
+                self._encolar_ui(actual().run_id, self._crear_traza, sesion)
             except Exception:
                 pass
 
         try:
-            self.after(0, self._preparar_burbuja_stream, autor, sesion)
+            self._encolar_ui(actual().run_id, self._preparar_burbuja_stream, autor, sesion)
         except Exception:
             pass
 
+        last_checkpoint = [0.0]
         def _al_token(fragmento: str):
+            if run.cancel_event.is_set():
+                return
+            if time.monotonic() - last_checkpoint[0] >= 1:
+                from services.session_checkpoint import actualizar
+                actualizar(respuesta_parcial=fragmento)
+                last_checkpoint[0] = time.monotonic()
             try:
                 self._cola_stream.put_nowait((sesion, fragmento))
             except Exception:
@@ -3336,7 +3458,18 @@ class ChatTab(ctk.CTkFrame):
             except Exception:
                 pass
 
+        trace_ready = [_usar_tools or _es_busqueda]
         def _al_evento(ev: dict):
+            if run.cancel_event.is_set():
+                return
+            if not trace_ready[0]:
+                self._encolar_ui(run.run_id, self._crear_traza, run.run_id)
+                trace_ready[0] = True
+            kind = ev.get('tipo')
+            state = 'ejecutando herramienta' if kind == 'tool_inicio' else 'generando'
+            if kind == 'fase' and 'reconectando' in ev.get('texto', ''):
+                state = 'reconectando'
+            self._encolar_ui(run.run_id, self._set_estado_modelo, state)
             try:
                 self._traza_cola.put_nowait((sesion, ev))
             except Exception:
@@ -3351,7 +3484,7 @@ class ChatTab(ctk.CTkFrame):
             except Exception:
                 pass
             try:
-                self.after(0, self._mostrar_fase_pill, texto)
+                self._encolar_ui(run.run_id, self._mostrar_fase_pill, texto)
             except Exception:
                 pass
 
@@ -3368,13 +3501,14 @@ class ChatTab(ctk.CTkFrame):
                 progreso_cb=_al_progreso,
                 revisar_visual_cb=self._revisar_visual,
                 on_reasoning_cb=_al_reasoning,
-                debe_detenerse=lambda: self.generacion_abortada,
+                debe_detenerse=run.cancel_event.is_set,
+                ejecucion=run,
             )
         except Exception as e:
             autor = "⚠️ Sistema"
             respuesta = f"Excepción en LLM: {str(e)}"
 
-        self.after(0, self._finalizar_respuesta, autor, respuesta, sesion)
+        self._encolar_ui(actual().run_id, self._finalizar_respuesta, autor, respuesta, sesion)
 
     def _finalizar_respuesta(self, autor: str, respuesta: str, sesion=None):
         # Respuesta de una generación vieja ya superada: se ignora para no
@@ -3429,6 +3563,10 @@ class ChatTab(ctk.CTkFrame):
             self._agregar_burbuja(autor, respuesta, tipo="ia")
         self._cerrar_traza(respuesta)
         self._desbloquear_ui()
+        from services.session_checkpoint import cargar as cargar_checkpoint
+        run = self._run_actual
+        status = cargar_checkpoint(run.workspace, run.session_id).get("estado") if run else None
+        self._set_estado_modelo(status if status in ("pendiente", "interrumpido") else "terminado")
         # Si el agente ya creó archivos (tarjetas entregadas), el diálogo
         # viejo de "guardar código" sobraría: crearía duplicados.
         if not self._tarjetas_archivo:
@@ -3554,32 +3692,27 @@ class ChatTab(ctk.CTkFrame):
                 command=_abrir_carpeta).pack(side="left")
         self._auto_scroll()
 
-    def _revisar_visual(self, ruta_png: str, critica: str):
-        """Puente worker→UI: muestra la captura del resultado y espera
-        Aprobar/Rechazar (+ motivo). Devuelve (aprobado, motivo)."""
-        ev = threading.Event()
-        holder = {"ok": True, "motivo": ""}
-
-        def _abrir():
+    def _revisar_visual(self, ruta_png, critica):
+        run = actual()
+        ev, holder = threading.Event(), {'ok': False, 'motivo': 'Revisión no confirmada'}
+        def open_dialog():
+            if run and run.cancel_event.is_set():
+                ev.set(); return
+            self._set_estado_modelo('esperando permiso')
             try:
                 self._confirmar_revision_visual(ruta_png, critica, ev, holder)
             except Exception:
-                holder["ok"] = True
                 ev.set()
+        self._encolar_ui(run.run_id if run else self._stream_sesion, open_dialog)
+        while not ev.wait(0.1):
+            if run and run.cancel_event.is_set():
+                return False, 'Revisión cancelada'
+        return bool(holder['ok']), holder['motivo']
 
-        try:
-            self.after(0, _abrir)
-        except Exception:
-            return True, ""
-        try:
-            if not ev.wait(timeout=900):
-                return True, ""   # sin respuesta → se entrega igual
-        except Exception:
-            return True, ""
-        return bool(holder["ok"]), holder.get("motivo", "")
 
     def _confirmar_revision_visual(self, ruta_png, critica, ev, holder):
         ventana = ctk.CTkToplevel(self)
+        self._dialogos_tools.append(ventana)
         ventana.title("¿Te gusta cómo quedó?")
         ventana.geometry("660x700")
         ventana.minsize(580, 600)
@@ -3685,37 +3818,34 @@ class ChatTab(ctk.CTkFrame):
         ).pack(side="left")
 
         entrada.bind("<Return>", lambda _e: _enviar())
-        ventana.protocol("WM_DELETE_WINDOW", _aprobar)
+        ventana.protocol("WM_DELETE_WINDOW", lambda: _cerrar(False, "Revisión cerrada sin aprobación"))
         try:
             entrada.focus_set()
         except Exception:
             pass
 
-    def _pedir_permiso_tool(self, nombre: str, params: dict) -> bool:
-        """Puente worker→UI: muestra el diálogo y espera la decisión."""
-        ev = threading.Event()
-        holder = {"ok": False}
-
-        def _abrir():
+    def _pedir_permiso_tool(self, nombre, params):
+        run = actual()
+        ev, holder = threading.Event(), {'ok': False}
+        def open_dialog():
+            if run and run.cancel_event.is_set():
+                ev.set(); return
+            self._set_estado_modelo('esperando permiso')
             try:
                 self._confirmar_permiso_tool(nombre, params, ev, holder)
             except Exception:
-                holder["ok"] = False
                 ev.set()
-
-        try:
-            self.after(0, _abrir)
-        except Exception:
-            return False
-        try:
-            if not ev.wait(timeout=90):
+        self._encolar_ui(run.run_id if run else self._stream_sesion, open_dialog)
+        end = time.monotonic() + 90
+        while not ev.wait(0.1):
+            if (run and run.cancel_event.is_set()) or time.monotonic() >= end:
                 return False
-        except Exception:
-            return False
-        return bool(holder["ok"])
+        return bool(holder['ok']) and not (run and run.cancel_event.is_set())
+
 
     def _confirmar_permiso_tool(self, nombre, params, ev, holder):
         ventana = ctk.CTkToplevel(self)
+        self._dialogos_tools.append(ventana)
         ventana.title("Permiso de herramienta")
         ventana.geometry("480x300")
         ventana.minsize(440, 260)

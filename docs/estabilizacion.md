@@ -89,3 +89,25 @@ verificar una captura. Capturar y analizar son resultados independientes.
 
 Verificación: 10 regresiones nuevas aprobadas; suite 714 pruebas, 705 aprobadas,
 0 fallos/errores y 9 omisiones; 74,42 segundos.
+
+## Fase 5 — interfaz y recuperación
+
+Cada ejecución captura UUID, sesión, workspace, configuración y proveedores.
+La cancelación es permanente para ese UUID. La UI drena callbacks en el hilo
+de Tk y descarta eventos de ejecuciones anteriores. Stop conserva el parcial,
+cierra diálogos y no descarga modelos de una generación nueva. El cierre
+elimina callbacks pendientes, monitor y watcher. Revisión visual opcional,
+sin aprobación implícita por timeout o por cerrar el diálogo.
+
+Checkpoints v2 atómicos antes/después de tools, con plan, archivos, verificación,
+estado y parcial. Operaciones sin resultado confirmado quedan por revisar y
+no se repiten automáticamente. No se guardan credenciales ni cuerpos de código
+en el journal de operaciones. Lectura/modificación/escritura de mensajes y
+metadatos protegidas por una misma transacción. Respaldo al migrar JSON.
+Un worker viejo no puede reemplazar el checkpoint de uno más reciente ni
+cambiar los archivos de una ejecución cancelada. Se restaura el parcial en UI,
+sin tratar el protocolo incompleto como respuesta concluida en el prompt.
+
+Verificación: 730 pruebas, 721 aprobadas, 0 fallos/errores y 9 omisiones;
+72,05 segundos. Incluye 13 pruebas de sesiones/concurrencia y 3 pruebas con
+widgets Tk reales (enviar, parar/reenviar, retomar y configuración de proveedor).

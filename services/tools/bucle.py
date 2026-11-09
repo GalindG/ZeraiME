@@ -27,6 +27,8 @@ from services.tools.catalogo import registrar_catalogo
 from services.tools.plan import Plan
 from services.tools.traza import Traza
 from services.generation import ResultadoGeneracion
+from services.run_context import actual
+from services import session_checkpoint as checkpoint
 
 MAX_PASOS = 64
 # Modo API código: el modelo grande sí aprovecha más pasos para leer varios
@@ -2434,6 +2436,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     p = plan
 
     scratch = list(mensajes)
+    recovery = checkpoint.contexto_recuperacion()
+    if recovery:
+        scratch.append({"role": "system", "content": recovery})
 
     # Modo API: reconocer el entorno ANTES de escribir. La receta evita que el
     # modelo invente comandos o entregue sin compilar/probar.
@@ -2489,7 +2494,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         # Proyecto NUEVO: se crea una sesión nueva en el historial (se guarda
         # automáticamente al terminar el turno) y el plan anterior NO se hereda.
         try:
-            cache_proyecto.nueva_sesion(objetivo, canal="tecnico")
+            if actual() is None:
+                cache_proyecto.nueva_sesion(objetivo, canal="tecnico")
         except Exception:
             pass
         if not plan_proporcionado:
@@ -3249,6 +3255,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
 
             resultados.append(f"[{nombre}] {res_str}")
 
+        checkpoint.actualizar(plan=p.to_dict(), archivos=archivos_tocados, paso=paso)
+
         # Si el modelo NARRÓ su intención ("voy a revisar...") y este paso solo
         # hizo LECTURAS (no tocó ningún archivo), se le exige pasar a la acción.
         nombres_paso = {autocorrector.autocorregir(ll).get("nombre")
@@ -3536,6 +3544,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         "resumen": protocolo.limpiar_bloques(ultima_respuesta)[:400],
         "agotado": not convergido,
     })
+    checkpoint.actualizar(estado="interrumpido" if _cumple(debe_detenerse) else "terminado" if convergido else "pendiente",
+                          plan=p.to_dict(), archivos=archivos_tocados, paso=paso_actual, respuesta_parcial=str(ultima_respuesta))
     tr.fin(ultima_respuesta, paso_actual)
     return {"respuesta": protocolo.limpiar_bloques(ultima_respuesta),
             "pasos": paso_actual, "plan": p, "eventos": tr.eventos,

@@ -75,6 +75,10 @@ def listar_perfiles_api():
 
 
 def obtener_config_api(rol=None):
+    from services.run_context import actual
+    run = actual()
+    if run and run.config.get("_proveedores"):
+        return dict(run.config["_proveedores"].get(rol or "chat") or {})
     from model import constantes as c
     with c._lock_config:
         _, profiles, active, roles = _estado()

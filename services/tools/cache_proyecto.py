@@ -12,6 +12,10 @@ import json
 import os
 import threading
 import time
+import functools
+import re
+from services.run_context import actual
+from utils.atomic_store import escribir_json, escribir_texto
 
 CARPETA_CACHE = "cache"
 
@@ -23,7 +27,7 @@ MAX_NOTAS = 60
 MAX_VALOR_NOTA = 2000
 MAX_CLAVE_NOTA = 80
 
-_lock = threading.Lock()
+_lock = threading.RLock()
 
 
 def ruta_cache(crear: bool = True) -> str:
@@ -50,17 +54,18 @@ def _leer_json(nombre: str):
         return None
 
 
-def _escribir_json(nombre: str, datos) -> bool:
+def _escribir_json(nombre, datos):
     with _lock:
         try:
-            ruta_cache()
-            temporal = _ruta_archivo(nombre) + ".tmp"
-            with open(temporal, "w", encoding="utf-8") as f:
-                json.dump(datos, f, ensure_ascii=False, indent=2)
-            os.replace(temporal, _ruta_archivo(nombre))
+            if actual() and nombre in (ARCHIVO_PLAN, ARCHIVO_SESION) and actual().session_id != _leer_sesion_activa_id_archivo():
+                return True
+            if nombre in (ARCHIVO_PLAN, ARCHIVO_SESION) and isinstance(datos, dict):
+                datos = {**datos, 'version': 2}
+            escribir_json(_ruta_archivo(nombre), datos, backup=True)
             return True
-        except Exception:
+        except (OSError, ValueError, TypeError):
             return False
+
 
 
 # --------------------------------------------------------------------- plan
@@ -237,8 +242,11 @@ def guardar_sesion(resumen: dict) -> bool:
 
 
 def cargar_sesion():
+    if actual() and actual().session_id != _leer_sesion_activa_id_archivo():
+        return (_leer_sesiones_dict().get(actual().session_id) or {})
     datos = _leer_json(ARCHIVO_SESION)
-    return datos if isinstance(datos, dict) else None
+    return datos if isinstance(datos, dict) else {}
+
 
 
 # ------------------------------------------------ historial de sesiones
@@ -295,7 +303,7 @@ def _migrar_sesion_actual_si_hace_falta() -> dict:
     return d
 
 
-def _leer_sesion_activa_id() -> str:
+def _leer_sesion_activa_id_archivo() -> str:
     try:
         ruta = _ruta_archivo(ARCHIVO_SESION_ACTIVA)
         if os.path.exists(ruta):
@@ -306,15 +314,15 @@ def _leer_sesion_activa_id() -> str:
     return ""
 
 
-def _escribir_sesion_activa_id(sid: str) -> bool:
+def _escribir_sesion_activa_id(sid):
     try:
-        ruta_cache()
-        with open(_ruta_archivo(ARCHIVO_SESION_ACTIVA), "w",
-                  encoding="utf-8") as f:
-            f.write(str(sid or ""))
+        if actual() and str(sid) != actual().session_id:
+            return False
+        escribir_texto(_ruta_archivo(ARCHIVO_SESION_ACTIVA), str(sid or ''))
         return True
-    except Exception:
+    except OSError:
         return False
+
 
 
 def _workspace_actual() -> str:
@@ -350,7 +358,7 @@ def _registrar_en_sesiones(datos: dict) -> str:
     d = _migrar_sesion_actual_si_hace_falta()
     sid = _leer_sesion_activa_id()
     if not sid or sid not in d:
-        sid = _nuevo_id_sesion(d)
+        sid = sid or _nuevo_id_sesion(d)
         d[sid] = {"ts_inicio": time.time(), "workspace": _workspace_actual()}
         _escribir_sesion_activa_id(sid)
     reg = d[sid]
@@ -410,6 +418,8 @@ def _ruta_mensajes(sid: str) -> str:
         os.makedirs(carpeta, exist_ok=True)
     except OSError:
         pass
+    if not re.fullmatch(r"[\w-]{1,80}", str(sid)):
+        raise ValueError("Identificador de sesión inválido")
     return os.path.join(carpeta, f"{sid}.json")
 
 
@@ -435,10 +445,7 @@ def guardar_mensajes_sesion(sid, mensajes: list) -> bool:
         try:
             ruta_cache()
             ruta = _ruta_mensajes(str(sid))
-            temporal = ruta + ".tmp"
-            with open(temporal, "w", encoding="utf-8") as f:
-                json.dump(limpios, f, ensure_ascii=False, indent=2)
-            os.replace(temporal, ruta)
+            escribir_json(ruta, limpios, backup=True)
             return True
         except Exception:
             return False
@@ -594,6 +601,8 @@ def nueva_sesion(objetivo: str = "", canal: str = "chat") -> str:
     _podar_sesiones(d)
     _escribir_json(ARCHIVO_SESIONES, d)
     _escribir_sesion_activa_id(sid)
+    _escribir_json(ARCHIVO_SESION, {'objetivo': objetivo, 'archivos': [], 'plan': {}, 'resumen': ''})
+    borrar_plan()
     if (objetivo or "").strip():
         guardar_mensajes_sesion(sid, [{
             "rol": "usuario",
@@ -669,6 +678,8 @@ def retomar_sesion(sid) -> dict:
         except Exception:
             pass
     marcar_continuacion()
+    from services.session_checkpoint import cargar as cargar_checkpoint
+    s["checkpoint"] = cargar_checkpoint(_workspace_actual(), str(sid))
     s["mensajes"] = cargar_mensajes_sesion(str(sid))
     return s
 
@@ -745,3 +756,25 @@ def resumen_para_prompt(max_chars: int = 1800) -> str:
     if len(texto) > max_chars:
         texto = texto[:max_chars] + "\n[...resumen recortado...]"
     return texto
+
+
+def _leer_sesion_activa_id():
+    return actual().session_id if actual() else _leer_sesion_activa_id_archivo()
+
+
+def _transaccion(function):
+    @functools.wraps(function)
+    def wrapped(*args, **kwargs):
+        with _lock:
+            from services.session_checkpoint import es_vigente
+            if actual() and not es_vigente():
+                return False
+            return function(*args, **kwargs)
+    return wrapped
+
+
+for _name in ('guardar_nota', 'eliminar_nota', 'guardar_sesion', '_registrar_en_sesiones',
+              'guardar_mensajes_sesion', 'agregar_mensaje_sesion', 'actualizar_ultimo_mensaje_sesion',
+              'registrar_archivo_sesion', 'actualizar_plan_sesion', 'guardar_pensamiento_sesion',
+              'nueva_sesion', 'retomar_sesion'):
+    globals()[_name] = _transaccion(globals()[_name])

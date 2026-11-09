@@ -18,11 +18,16 @@ class RunContext:
     workspace: str
     config_json: str = '{}'
     run_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    started: float = field(default_factory=time.time)
     cancel_event: threading.Event = field(default_factory=threading.Event, compare=False)
 
     @classmethod
     def crear(cls, session_id, workspace, config):
-        return cls(str(session_id), str(Path(workspace).resolve()), json.dumps(config, ensure_ascii=False))
+        snapshot = dict(config)
+        if '_proveedores' not in snapshot:
+            from model.provider_config import obtener_config_api
+            snapshot['_proveedores'] = {role: obtener_config_api(role) for role in ('chat', 'codigo', 'vision')}
+        return cls(str(session_id), str(Path(workspace).resolve()), json.dumps(snapshot, ensure_ascii=False))
 
     @property
     def config(self):
@@ -73,3 +78,44 @@ def comunicar(proc, timeout, matar):
             return proc.communicate(timeout=min(0.1, left))
         except subprocess.TimeoutExpired:
             continue
+
+
+def con_ejecucion(function):
+    import functools
+    @functools.wraps(function)
+    def wrapped(*args, ejecucion=None, **kwargs):
+        from model.config_manager import cargar_configuracion
+        from services.tools import cache_proyecto
+        from utils.workspace import ruta_base
+        from services import session_checkpoint as checkpoint
+        own = ejecucion is None and actual() is None
+        run = ejecucion or actual()
+        if run is None:
+            cfg = cargar_configuracion()
+            sid = cache_proyecto.sesion_activa_id() or cache_proyecto.nueva_sesion()
+            run = RunContext.crear(sid, ruta_base(), cfg)
+        external_stop = kwargs.get('debe_detenerse')
+        kwargs['debe_detenerse'] = lambda: run.cancel_event.is_set() or bool(external_stop and external_stop())
+        with usar(run):
+            if kwargs['debe_detenerse']():
+                return ''
+            objective = str(args[0] if args else kwargs.get('mensaje_usuario', ''))
+            if own:
+                cache_proyecto.agregar_mensaje_sesion(run.session_id, 'usuario', objective, 'usuario', 'tecnico' if kwargs.get('modo_codigo') else 'chat')
+            checkpoint.actualizar(estado='generando', objetivo=objective,
+                backend={role: {'perfil': value.get('perfil'), 'modelo': value.get('modelo_codigo' if role == 'codigo' else 'modelo_chat')}
+                         for role, value in run.config.get('_proveedores', {}).items()})
+            try:
+                response = function(*args, **kwargs)
+                data = checkpoint.cargar()
+                state = 'interrumpido' if kwargs['debe_detenerse']() else data.get('estado')
+                if state in ('generando', 'ejecutando herramienta', None):
+                    state = 'terminado'
+                checkpoint.actualizar(estado=state, **({"respuesta_parcial": str(response)} if response else {}))
+                if own and response:
+                    cache_proyecto.agregar_mensaje_sesion(run.session_id, "ia", str(response), "ia", "tecnico" if kwargs.get("modo_codigo") else "chat")
+                return response
+            except Exception as exc:
+                checkpoint.actualizar(estado='interrumpido' if kwargs['debe_detenerse']() else 'error', error=type(exc).__name__)
+                raise
+    return wrapped

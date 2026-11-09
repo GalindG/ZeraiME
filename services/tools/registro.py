@@ -45,7 +45,16 @@ class Tool:
                          else isinstance(value, (int, float)))
                 if not valid:
                     return ResultadoHerramienta(False, f'ERROR: tipo inválido para {name}', 'invalido')
-            return ResultadoHerramienta.de_legacy(self.handler(params))
+            from services.session_checkpoint import antes_tool, despues_tool
+            antes_tool(self.nombre, params)
+            try:
+                result = ResultadoHerramienta.de_legacy(self.handler(params))
+            except OperacionCancelada:
+                result = ResultadoHerramienta(False, 'CANCELADO: ejecución detenida', 'cancelado')
+            except Exception as exc:
+                result = ResultadoHerramienta(False, f'ERROR: {type(exc).__name__}: {exc}', 'error')
+            despues_tool(result)
+            return result
         except OperacionCancelada:
             return ResultadoHerramienta(False, 'CANCELADO: ejecución detenida', 'cancelado')
         except Exception as exc:
@@ -61,8 +70,12 @@ class Tool:
                 "type": "string" if tipo == "range" else tipo,
                 "description": meta.get("descripcion", ""),
             }
-            if nombre in ("acciones", "items", "entorno"):
-                props[nombre]["type"] = ["string", "array", "object"]
+            if nombre == 'acciones':
+                props[nombre].update(type=['string', 'array', 'object'], items={'type': 'object'})
+            elif nombre == 'items':
+                props[nombre].update(type=['string', 'array'], items={'type': 'string'})
+            elif nombre == 'entorno':
+                props[nombre]['type'] = ['string', 'object']
             if tipo == "range":
                 props[nombre]["pattern"] = r"^\d+\s*-\s*\d+$"
             if meta.get("requerido"):

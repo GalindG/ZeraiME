@@ -30,6 +30,9 @@ EXTENSIONES_DOCUMENTO = (".pdf", ".docx")
 
 def ruta_base() -> str:
     """Carpeta de trabajo absoluta (configurada o ``~/Downloads``)."""
+    from services.run_context import actual
+    if actual():
+        return actual().workspace
     try:
         cfg = cargar_configuracion()
         ruta = (cfg.get("ruta_archivos") or "").strip()
@@ -178,6 +181,8 @@ def crear_archivo_ws(nombre: str, contenido: str, sobrescribir: bool = False) ->
 
     Si el archivo ya existe y ``sobrescribir`` es False, no lo toca y avisa.
     """
+    from services.run_context import comprobar
+    comprobar()
     ruta, base = resolver_seguro(nombre)
     if ruta is None:
         return {"ok": False, "error": "Ruta fuera de la carpeta de trabajo."}
@@ -221,6 +226,8 @@ def crear_archivo_ws(nombre: str, contenido: str, sobrescribir: bool = False) ->
 
 def crear_carpeta_ws(nombre: str) -> dict:
     """Crea una carpeta (y sus padres) dentro de la carpeta de trabajo."""
+    from services.run_context import comprobar
+    comprobar()
     ruta, base = resolver_seguro(nombre)
     if ruta is None:
         return {"ok": False, "error": "Ruta fuera de la carpeta de trabajo."}
@@ -240,6 +247,8 @@ def crear_carpeta_ws(nombre: str) -> dict:
 def modificar_archivo_ws(nombre: str, buscar: str = None,
                          reemplazo: str = None, agregar: str = None) -> dict:
     """Modifica un archivo de texto: reemplaza texto o agrega al final."""
+    from services.run_context import comprobar
+    comprobar()
     ruta, base = resolver_seguro(nombre)
     if ruta is None:
         return {"ok": False, "error": "Ruta fuera de la carpeta de trabajo."}
@@ -285,6 +294,8 @@ def modificar_archivo_ws(nombre: str, buscar: str = None,
 def editar_archivo_ws(nombre: str, anterior: str, nuevo: str,
                       unico: bool = True) -> dict:
     """Reemplazo EXACTO estilo opencode: error si no existe o es ambiguo."""
+    from services.run_context import comprobar
+    comprobar()
     ruta, base = resolver_seguro(nombre)
     if ruta is None:
         return {"ok": False, "error": "Ruta fuera de la carpeta de trabajo."}
@@ -320,6 +331,8 @@ def editar_archivo_ws(nombre: str, anterior: str, nuevo: str,
 
 def renombrar_ws(origen: str, destino: str) -> dict:
     """Renombra/mueve un archivo dentro de la carpeta de trabajo."""
+    from services.run_context import comprobar
+    comprobar()
     ruta_o, base = resolver_seguro(origen)
     ruta_d, _ = resolver_seguro(destino)
     if ruta_o is None or ruta_d is None:
@@ -343,6 +356,8 @@ def renombrar_ws(origen: str, destino: str) -> dict:
 
 def eliminar_archivo_ws(nombre: str) -> dict:
     """Elimina un archivo (no carpetas) dentro de la carpeta de trabajo."""
+    from services.run_context import comprobar
+    comprobar()
     ruta, base = resolver_seguro(nombre)
     if ruta is None:
         return {"ok": False, "error": "Ruta fuera de la carpeta de trabajo."}
@@ -462,6 +477,8 @@ def buscar_regex_ws(patron: str, subcarpeta: str = "",
 
 def crear_pdf_ws(nombre: str, titulo: str = "", cuerpo: str = "") -> dict:
     """Crea un PDF de texto simple (título + cuerpo paginado) con PyMuPDF."""
+    from services.run_context import comprobar
+    comprobar()
     ruta, base = resolver_seguro(nombre)
     if ruta is None:
         return {"ok": False, "error": "Ruta fuera de la carpeta de trabajo."}

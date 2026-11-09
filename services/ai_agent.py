@@ -30,6 +30,7 @@ from model.provider_config import api_disponible
 from model.runtime_settings import obtener_ajustes
 from services.context_budget import preparar_contexto
 from services.intent import detectar as detectar_intencion
+from services.run_context import con_ejecucion, actual, cancelado
 from utils.workspace import (
     detectar_peticion_workspace, listar_ws, leer_archivo_ws,
     formatear_listado, formatear_contenido,
@@ -571,6 +572,8 @@ def restaurar_historial_sesion(mensajes) -> None:
     with _historial_lock:
         for m in (mensajes or []):
             if not isinstance(m, dict):
+                continue
+            if m.get('tipo') == 'interrumpido':
                 continue
             rol = str(m.get("rol") or "")
             texto = str(m.get("texto") or "")
@@ -1935,7 +1938,8 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             scratch, _generar, emitir=traza_cb, pedir_permiso=permiso_cb,
             objetivo=objetivo, debe_detenerse=debe_detenerse,
             max_pasos=max_pasos, generar_alterno=_generar_alterno,
-            es_api=es_api, es_codigo=es_tecnico, revisar_visual_cb=revisar_visual_cb)
+            es_api=es_api, es_codigo=es_tecnico,
+            revisar_visual_cb=revisar_visual_cb if ajustes["revision_visual"] else None)
     finally:
         # No dejar servidores/procesos huérfanos al terminar el turno.
         try:
@@ -2050,6 +2054,7 @@ def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None,
     return completar_generacion(once, mensajes, stopped)
 
 
+@con_ejecucion
 def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool = False,
                de_voz: bool = False, dictado_dudoso: bool = False,
                on_token=None, permiso_cb=None, traza_cb=None,
@@ -2068,6 +2073,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
         if not modo_codigo:
             respuesta_imagen = _responder_descripcion_imagen(mensaje_usuario, nombre, nombre_usuario, personalidad, tono)
             with _historial_lock:
+                if cancelado():
+                    return ""
                 _historial_chat.append(HumanMessage(content=mensaje_usuario))
                 _historial_chat.append(AIMessage(content=respuesta_imagen))
                 _marcar_ultimo_turno(False)
@@ -2102,6 +2109,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
             res_ws = listar_ws(accion_ws.get("subcarpeta") or "")
             respuesta_ws = formatear_listado(res_ws)
             with _historial_lock:
+                if cancelado():
+                    return ""
                 _historial_chat.append(HumanMessage(content=mensaje_usuario))
                 _historial_chat.append(AIMessage(content=respuesta_ws))
                 _marcar_ultimo_turno(False)
@@ -2120,6 +2129,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                         f"No encontré '{accion_ws['nombre']}' en tu carpeta "
                         f"de trabajo.")
                     with _historial_lock:
+                        if cancelado():
+                            return ""
                         _historial_chat.append(HumanMessage(content=mensaje_usuario))
                         _historial_chat.append(AIMessage(content=respuesta_ws))
                         _marcar_ultimo_turno(False)
@@ -2135,6 +2146,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                 else:
                     respuesta_ws = formatear_contenido(res_ws)
                     with _historial_lock:
+                        if cancelado():
+                            return ""
                         _historial_chat.append(HumanMessage(content=mensaje_usuario))
                         _historial_chat.append(AIMessage(content=respuesta_ws))
                         _marcar_ultimo_turno(False)
@@ -2146,6 +2159,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     if alias_detectado:
         respuesta = abrir_programa.invoke({"nombre": alias_detectado})
         with _historial_lock:
+            if cancelado():
+                return ""
             _historial_chat.append(HumanMessage(content=mensaje_usuario))
             _historial_chat.append(AIMessage(content=respuesta))
             _marcar_ultimo_turno(False)
@@ -2207,6 +2222,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
         respuesta_multi = " ".join(partes)
         print(f"[DEBUG] Multi-instrucción detectada: {intenciones_multi}")
         with _historial_lock:
+            if cancelado():
+                return ""
             _historial_chat.append(HumanMessage(content=mensaje_usuario))
             _historial_chat.append(AIMessage(content=respuesta_multi))
             _marcar_ultimo_turno(False)
@@ -2238,6 +2255,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                            else _respuesta_fecha_directa())
 
         with _historial_lock:
+            if cancelado():
+                return ""
             _historial_chat.append(HumanMessage(content=mensaje_usuario))
             _historial_chat.append(AIMessage(content=respuesta_fecha))
             _marcar_ultimo_turno(False)
@@ -2248,6 +2267,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     if not es_tecnico and not contexto_archivo and _es_consulta_bateria(texto_lower):
         respuesta_bateria = leer_bateria()
         with _historial_lock:
+            if cancelado():
+                return ""
             _historial_chat.append(HumanMessage(content=mensaje_usuario))
             _historial_chat.append(AIMessage(content=respuesta_bateria))
             _marcar_ultimo_turno(False)
@@ -2258,6 +2279,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     if not es_tecnico and not contexto_archivo and _es_consulta_ubicacion(texto_lower):
         respuesta_ubicacion = leer_ubicacion()
         with _historial_lock:
+            if cancelado():
+                return ""
             _historial_chat.append(HumanMessage(content=mensaje_usuario))
             _historial_chat.append(AIMessage(content=respuesta_ubicacion))
             _marcar_ultimo_turno(False)
@@ -2296,6 +2319,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                     if mensaje_sistema_oculto.startswith("DIRECT_RESPONSE:"):
                         respuesta_directa = mensaje_sistema_oculto.replace("DIRECT_RESPONSE:", "", 1).strip()
                         with _historial_lock:
+                            if cancelado():
+                                return ""
                             _historial_chat.append(HumanMessage(content=mensaje_usuario))
                             _historial_chat.append(AIMessage(content=respuesta_directa))
                             _marcar_ultimo_turno(False)
@@ -2325,6 +2350,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
         if not receta:
             respuesta_sin_receta = "No encontré una receta confiable de eso ahora mismo. ¿Busco algo parecido?"
             with _historial_lock:
+                if cancelado():
+                    return ""
                 _historial_chat.append(HumanMessage(content=mensaje_usuario))
                 _historial_chat.append(AIMessage(content=respuesta_sin_receta))
                 _marcar_ultimo_turno(False)
@@ -2359,6 +2386,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
         respuesta_receta_final = f"{intro}\n\n{bloque_receta}" if intro else bloque_receta
 
         with _historial_lock:
+            if cancelado():
+                return ""
             _historial_chat.append(HumanMessage(content=mensaje_usuario))
             _historial_chat.append(AIMessage(content=respuesta_receta_final))
             _marcar_ultimo_turno(False)
@@ -2473,6 +2502,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
             if mensaje_sistema_oculto.startswith("DIRECT_RESPONSE:"):
                 respuesta_directa = mensaje_sistema_oculto.replace("DIRECT_RESPONSE:", "").strip()
                 with _historial_lock:
+                    if cancelado():
+                        return ""
                     _historial_chat.append(HumanMessage(content=mensaje_usuario))
                     _historial_chat.append(AIMessage(content=respuesta_directa))
                     _marcar_ultimo_turno(False)
@@ -2537,6 +2568,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
             print("[HERRAMIENTAS] turno -> pedir_repetir")
             respuesta_duda = "No te entendí bien, ¿me lo repites por favor?"
             with _historial_lock:
+                if cancelado():
+                    return ""
                 _historial_chat.append(HumanMessage(content=mensaje_usuario))
                 _historial_chat.append(AIMessage(content=respuesta_duda))
                 _marcar_ultimo_turno(False)
@@ -2557,6 +2590,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
         texto_clima = (obtener_clima_actual()
                        or "No pude obtener el clima ahora mismo.")
         with _historial_lock:
+            if cancelado():
+                return ""
             _historial_chat.append(HumanMessage(content=mensaje_usuario))
             _historial_chat.append(AIMessage(content=texto_clima))
             _marcar_ultimo_turno(False)
@@ -2619,12 +2654,14 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
         else:
             max_tokens_respuesta = CHAT_MAX_TOKENS_API_CORTO
     if rol_api:
-        api = obtener_config_api()
+        api = obtener_config_api(rol_api)
         if not api_disponible(api):
             print("[HERRAMIENTAS] turno -> api_sin_key")
             respuesta_api = ("Configura tu API en el menú de configuración (⚙) "
                              "para usar el Modo API.")
             with _historial_lock:
+                if cancelado():
+                    return ""
                 _historial_chat.append(HumanMessage(content=mensaje_usuario))
                 _historial_chat.append(AIMessage(content=respuesta_api))
                 _marcar_ultimo_turno(False)
@@ -2664,6 +2701,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
         )
 
     with _historial_lock:
+        if cancelado():
+            return ""
         historial_completo = list(historial)
     historial_previo = historial_completo
 
@@ -2918,8 +2957,12 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
         print(f"[ERROR LLM] Falló la generación: {type(e).__name__}: {e}")
         if isinstance(llm, ClienteAPIOnline):
             print(f"[API] Error de generación: {e}")
-        respuesta = f"[Aviso del Verificador: El modelo no respondió a tiempo. Detalle: {str(e)}]" if es_tecnico else "Perdón... se me trabaron los pensamientos por un momento y no pude responder a tiempo. ¿Me lo repites?"
+        respuesta = f"No se pudo generar: {type(e).__name__}: {e}. El trabajo quedó guardado."
+        from services.session_checkpoint import actualizar
+        actualizar(estado="error", error=type(e).__name__)
         with _historial_lock:
+            if cancelado():
+                return ""
             historial.append(HumanMessage(content=mensaje_usuario))
             historial.append(AIMessage(content=respuesta))
         return respuesta
@@ -2927,6 +2970,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     respuesta = str(texto_generado or '').strip()
     if isinstance(texto_generado, ResultadoGeneracion) and texto_generado.incompleto:
         respuesta += f"\n[Generación {texto_generado.estado}; se conservó el parcial. Puedes continuar.]"
+        from services.session_checkpoint import actualizar
+        actualizar(estado="pendiente")
 
     if not es_tecnico and not _usar_tools:
         respuesta = limpiar_formato_chat(respuesta, nombre)
@@ -2961,6 +3006,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
             _turno_ligero_pendiente = False
 
     with _historial_lock:
+        if cancelado():
+            return ""
         if es_modo_documento:
             print("[CACHE-KV][Gemma] Turno de documento NO se guarda en el historial (efímero).")
         else:
