@@ -2674,28 +2674,22 @@ class VerificadorVisualTests(TestCase):
         with patch.object(self.vv, "_ruta_navegador", return_value=""):
             self.assertEqual(self.vv.capturar_pagina("x.html"), [])
 
-    def test_capturar_pagina_inyecta_y_analiza(self):
-        with open(os.path.join(self.tmp.name, "index.html"), "w",
-                  encoding="utf-8") as fh:
-            fh.write("<html><body><button id='b'>Ir</button></body></html>")
-        pngs = []
+    def test_capturar_pagina_usa_runner_unico_sin_modificar_fuente(self):
+        from PIL import Image
+        path = os.path.join(self.tmp.name, 'screen.png')
+        Image.new('RGB', (8, 8), 'red').save(path)
+        source = os.path.join(self.tmp.name, 'index.html')
+        with open(source, 'w', encoding='utf-8') as stream:
+            stream.write('<h1>Original</h1>')
+        with patch('services.tools.navegador.ejecutar_ui', return_value={'ok': True, 'capturas': [path]}) as runner, \
+             patch.object(self.vv, 'vision_disponible', return_value=False):
+            capturas = self.vv.capturar_pagina('index.html', max_estados=2)
+        self.assertEqual(len(capturas), 1)
+        self.assertEqual(capturas[0]['analisis'], {})
+        self.assertEqual(runner.call_args.kwargs['archivo'], 'index.html')
+        with open(source, encoding='utf-8') as stream:
+            self.assertEqual(stream.read(), '<h1>Original</h1>')
 
-        def fake_captura(nav, url, ruta_png, perfil):
-            import base64
-            from PIL import Image
-            Image.new("RGB", (10, 10), (7, 7, 7)).save(ruta_png)
-            pngs.append(ruta_png)
-            return True
-
-        with patch.object(self.vv, "_ruta_navegador",
-                          return_value="C:/falso/chrome.exe"), \
-             patch.object(self.vv, "_ejecutar_captura",
-                          side_effect=fake_captura), \
-             patch.object(self.vv, "vision_disponible", return_value=False):
-            capturas = self.vv.capturar_pagina("index.html", max_estados=2)
-        self.assertEqual(len(capturas), 2)
-        self.assertTrue(all(os.path.exists(c["png"]) for c in capturas))
-        self.assertEqual(capturas[0]["analisis"], {})
 
     def test_puerta_visual_bloquea_canvas_vacio(self):
         with open(os.path.join(self.tmp.name, "index.html"), "w",

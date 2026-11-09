@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import traceback
+import uuid
 
 from playwright.sync_api import sync_playwright
 
@@ -66,7 +67,7 @@ def _screenshot(page, cfg, etiqueta, pasos):
         return ""
     carpeta = cfg.get("screenshot_dir") or os.getcwd()
     os.makedirs(carpeta, exist_ok=True)
-    ruta = os.path.join(carpeta, _nombre(etiqueta) + ".png")
+    ruta = os.path.join(carpeta, _nombre(etiqueta) + "_" + uuid.uuid4().hex[:12] + ".png")
     try:
         page.screenshot(path=ruta, full_page=True)
         pasos.append({"accion": "screenshot", "ok": True, "captura": ruta})

@@ -973,10 +973,14 @@ def _h_capturar_pantalla(p):
             + (analisis[:700] if analisis else "sin visión disponible"))
 
 
+from services.tools.registro import catalogo_atomico
+
+
+@catalogo_atomico
 def registrar_catalogo():
     """Registra todas las tools (idempotente)."""
     from services.tools import registro
-    if registro.todos():
+    if registro.obtener("notas_leer"):
         return
 
     E = {"tipo": "string", "requerido": True}

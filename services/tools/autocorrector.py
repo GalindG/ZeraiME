@@ -129,7 +129,7 @@ def coaccionar(valor: str, tipo: str):
             return True
         if v.lower() in ("false", "0", "no", "off"):
             return False
-        return bool(v)
+        return valor
     if tipo == "integer":
         try:
             return int(float(v))
@@ -159,6 +159,8 @@ def autocorregir(llamada: dict):
     crudo = llamada.get("nombre", "")
     params_in = dict(llamada.get("params") or {})
     canon, ratio, motivo = resolver_tool(crudo)
+    if motivo == "fuzzy":
+        return {"ok": False, "nombre": None, "params": {}, "ratio": ratio, "error": f"Nombre ambiguo «{crudo}». ¿Querías usar «{canon}»? Reenvía el nombre exacto.", "sugerencia": canon}
     if not canon:
         return {
             "ok": False,

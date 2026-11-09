@@ -19,6 +19,9 @@ import shutil
 import subprocess
 import tempfile
 import time
+import sys
+import uuid
+from services.run_context import comunicar, comprobar, OperacionCancelada
 
 # --- Presupuesto de verificación visual (ÚNICO lugar donde se ajusta) ------
 VISUAL_MAX_ESTADOS = 4         # capturas por pasada (estado 0 + botones)
@@ -109,7 +112,8 @@ def vision_disponible() -> bool:
         pass
     try:
         from services.image_vision import _modelo_vision_existe
-        return bool(_modelo_vision_existe())
+        from model.runtime_settings import obtener_ajustes
+        return obtener_ajustes()["vision_local"] and bool(_modelo_vision_existe())
     except Exception:
         return False
 
@@ -381,70 +385,17 @@ def _parsear_veredicto(texto: str) -> dict:
 
 # ------------------------------------------------------------------- API
 
-def capturar_pagina(html_rel: str, acciones=None, pregunta: str = "",
-                    max_estados: int = None, analizar: bool = True) -> list:
-    """Capturas REALES de una página del workspace y su análisis de visión.
-
-    ``acciones``: [{"click": "<selector CSS|índice>"} |
-                   {"fill": {"selector": "...", "valor": "..."}} |
-                   {"wait": ms}]  (None = modo automático genérico).
-    Devuelve [{"estado", "etiqueta", "acciones", "png", "analisis"}].
-    """
-    from utils.workspace import leer_archivo_ws, resolver_seguro
-
-    navegador = _ruta_navegador()
-    if not navegador:
-        return []
-    ruta_html, _base = resolver_seguro(str(html_rel or ""))
-    if not ruta_html or not os.path.exists(ruta_html):
-        return []
-    lec = leer_archivo_ws(str(html_rel))
-    if not lec.get("ok"):
-        return []
-    html = lec.get("texto", "")
-
-    if acciones is not None:
-        estados = [{"etiqueta": "acciones indicadas",
-                    "acciones": list(acciones), "rellenar": False}]
-    else:
-        estados = _estados_automaticos(
-            html, max_estados or VISUAL_MAX_ESTADOS)
-
-    carpeta = _carpeta_capturas()
-    carpeta_html = os.path.dirname(ruta_html)
-    marca = f"{int(time.time())}"
-    resultados = []
-    for numero, estado in enumerate(estados):
-        probe = os.path.join(carpeta_html, f"_zerai_probe_{marca}.html")
-        perfil = os.path.join(tempfile.gettempdir(),
-                              f"zerai_nav_{marca}_{numero}")
-        ruta_png = os.path.join(carpeta, f"captura_{marca}_{numero}.png")
-        try:
-            with open(probe, "w", encoding="utf-8", newline="") as fh:
-                fh.write(_inyectar_driver(html, estado["acciones"],
-                                          estado["rellenar"]))
-            ok = _ejecutar_captura(navegador, _url_archivo(probe), ruta_png,
-                                   perfil)
-        finally:
-            try:
-                os.remove(probe)
-            except OSError:
-                pass
-            shutil.rmtree(perfil, ignore_errors=True)
-        if not ok:
+def capturar_pagina(html_rel, acciones=None, pregunta='', max_estados=None, analizar=True):
+    from services.tools.navegador import ejecutar_ui
+    result = ejecutar_ui(archivo=html_rel, acciones=acciones, capturas=True, analizar=False, timeout=60)
+    output = []
+    for index, path in enumerate((result.get('capturas') or [])[:max_estados or VISUAL_MAX_ESTADOS]):
+        if not imagen_valida(path):
             continue
-        analisis = {}
-        if analizar and vision_disponible():
-            analisis = _analizar_captura(ruta_png, estado["etiqueta"],
-                                         pregunta)
-        resultados.append({
-            "estado": numero,
-            "etiqueta": estado["etiqueta"],
-            "acciones": estado["acciones"],
-            "png": ruta_png,
-            "analisis": analisis,
-        })
-    return resultados
+        analysis = _analizar_captura(path, 'estado ' + str(index), pregunta) if analizar and vision_disponible() else {}
+        output.append({'estado': index, 'etiqueta': 'navegador real', 'acciones': acciones or [], 'png': path, 'analisis': analysis})
+    return output
+
 
 
 def _url_archivo(ruta: str) -> str:
@@ -493,30 +444,59 @@ def _capturar_pantalla_pil(ruta: str) -> bool:
         return False
 
 
-def capturar_pantalla_real(nombre: str = "") -> str:
+def _capturar_pantalla_local(ruta):
     """Captura la pantalla completa (apps fuera del navegador). Devuelve la
     ruta del PNG o "" y deja el motivo real en ``_ULTIMO_ERROR_CAPTURA``."""
     global _ULTIMO_ERROR_CAPTURA
     _ULTIMO_ERROR_CAPTURA = ""
     try:
-        ruta = os.path.join(
-            _carpeta_capturas(),
-            (nombre or f"pantalla_{int(time.time())}") + ".png")
-    except Exception as e:
-        _ULTIMO_ERROR_CAPTURA = f"no pude preparar la carpeta de capturas: {e}"
-        return ""
-    try:
         import pyautogui
         pyautogui.screenshot(ruta)
-        if os.path.exists(ruta) and os.path.getsize(ruta) > 0:
-            return ruta
+        if imagen_valida(ruta):
+            return True
         _ULTIMO_ERROR_CAPTURA = "pyautogui no generó una imagen válida"
     except Exception as e:
         _ULTIMO_ERROR_CAPTURA = f"pyautogui: {e}"
-    if _capturar_pantalla_pil(ruta) and \
-            os.path.exists(ruta) and os.path.getsize(ruta) > 0:
-        return ruta
+    if _capturar_pantalla_pil(ruta) and imagen_valida(ruta):
+        return True
     if not _ULTIMO_ERROR_CAPTURA:
         _ULTIMO_ERROR_CAPTURA = "no se pudo capturar la pantalla"
-    print(f"[VISUAL] captura de pantalla falló: {_ULTIMO_ERROR_CAPTURA}")
-    return ""
+    return False
+
+
+def imagen_valida(path):
+    try:
+        from PIL import Image
+        with Image.open(path) as image:
+            if image.width <= 0 or image.height <= 0:
+                return False
+            image.verify()
+        return True
+    except Exception:
+        return False
+
+
+def capturar_pantalla_real(nombre=''):
+    global _ULTIMO_ERROR_CAPTURA
+    _ULTIMO_ERROR_CAPTURA = ''
+    comprobar()
+    clean = re.sub(r'[^\w-]', '_', nombre or 'pantalla')[:60]
+    path = os.path.join(_carpeta_capturas(), clean + '_' + uuid.uuid4().hex + '.png')
+    proc = None
+    try:
+        proc = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(__file__), '_screen_runner.py'), path],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        out, err = comunicar(proc, 15, _matar_arbol)
+        if proc.returncode == 0 and imagen_valida(path):
+            return path
+        try:
+            _ULTIMO_ERROR_CAPTURA = json.loads(out.decode('utf-8').splitlines()[-1]).get('error', '')
+        except Exception:
+            _ULTIMO_ERROR_CAPTURA = err.decode('utf-8', 'replace')[-400:] or 'Captura inválida'
+    except (subprocess.TimeoutExpired, OperacionCancelada):
+        _matar_arbol(proc)
+        _ULTIMO_ERROR_CAPTURA = 'Captura cancelada o timeout del capturador'
+    except Exception as exc:
+        _ULTIMO_ERROR_CAPTURA = str(exc)
+    return ''

@@ -71,3 +71,21 @@ modelo de texto al cambiar de rol y cierra streams asíncronos cancelados.
 Verificación: 704 pruebas, 695 aprobadas, 0 fallos/errores y 9 omisiones;
 96,28 segundos. Incluye límites de contexto, símbolos, ausencia de cambios
 semánticos automáticos y cancelación de un servidor local silencioso.
+
+## Fase 4 — herramientas y capturas
+
+Las 42 herramientas comparten validación de argumentos y resultado estructurado.
+Un nombre aproximado devuelve sugerencia, no ejecuta otra herramienta. Los esquemas
+se verifican con JSON Schema (`requirements-dev.txt`). Registro de catálogo atómico.
+PowerShell propaga fallos de ejecutables y cmdlets; Python se resuelve desde el
+venv del proyecto o el intérprete de la app. Procesos y Playwright observan
+cancelación; limpieza por ejecución y sin asumir propiedad por el nombre de carpeta.
+
+Capturas web mediante el mismo runner Playwright, con archivos únicos. La pantalla
+se captura en un proceso con timeout y alternativas pyautogui/Pillow. Se comprueba
+que la imagen sea decodificable. El MIME de visión coincide con los bytes JPEG.
+La visión requiere capacidad explícita; no descarga modelos automáticamente para
+verificar una captura. Capturar y analizar son resultados independientes.
+
+Verificación: 10 regresiones nuevas aprobadas; suite 714 pruebas, 705 aprobadas,
+0 fallos/errores y 9 omisiones; 74,42 segundos.

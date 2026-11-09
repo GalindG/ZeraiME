@@ -55,7 +55,7 @@ def _codificar_imagen_base64(ruta_imagen: str,
 def _forzar_descarga_modelo_vision():
     try:
         requests.post(
-            OLLAMA_URL,
+            _endpoint("generate"),
             json={"model": MODELO_VISION, "keep_alive": 0},
             timeout=5,
         )
@@ -65,11 +65,11 @@ def _forzar_descarga_modelo_vision():
 
 def _modelo_vision_existe() -> bool:
     try:
-        respuesta = requests.get(OLLAMA_TAGS_URL, timeout=5)
+        respuesta = requests.get(_endpoint("tags"), timeout=5)
         respuesta.raise_for_status()
         modelos = respuesta.json().get("models", [])
     except Exception:
-        return True
+        return False
 
     nombre_base = MODELO_VISION.split(":")[0]
     return any(m.get("name", "").split(":")[0] == nombre_base for m in modelos)
@@ -79,7 +79,7 @@ def _descargar_modelo_vision(callback_progreso=None) -> None:
     payload = {"model": MODELO_VISION, "stream": True}
     ultimo_porcentaje_impreso = -1
 
-    with requests.post(OLLAMA_PULL_URL, json=payload, stream=True,
+    with requests.post(_endpoint("pull"), json=payload, stream=True,
                        timeout=TIMEOUT_DESCARGA_SEGUNDOS) as respuesta:
         respuesta.raise_for_status()
         for linea in respuesta.iter_lines():
@@ -131,7 +131,7 @@ INTERVALO_POLL_VRAM_SEGUNDOS = 0.5
 
 
 def _modelos_cargados_ajenos_a_vision() -> list:
-    respuesta_ps = requests.get(OLLAMA_PS_URL, timeout=5)
+    respuesta_ps = requests.get(_endpoint("ps"), timeout=5)
     respuesta_ps.raise_for_status()
     cargados = respuesta_ps.json().get("models", [])
     nombre_base_vision = MODELO_VISION.split(":")[0]
@@ -143,7 +143,7 @@ def _modelos_cargados_ajenos_a_vision() -> list:
 
 def _liberar_modelos_texto():
     try:
-        respuesta = requests.get(OLLAMA_TAGS_URL, timeout=5)
+        respuesta = requests.get(_endpoint("tags"), timeout=5)
         respuesta.raise_for_status()
 
         ajenos = _modelos_cargados_ajenos_a_vision()
@@ -205,78 +205,31 @@ def analizar_imagen(ruta_imagen: str,
     return texto
 
 
-def _api_vision_activa() -> bool:
-    """True si ALGÚN modo API (chat o código) está activo con key: se prefiere
-    enviar la imagen REAL a la API (visión OpenAI-compatible) antes que el
-    modelo local de visión."""
-    try:
-        from model.config_manager import cargar_configuracion
-        from model.constantes import obtener_config_api, api_key_configurada
-        config = cargar_configuracion()
-        if not (config.get("modo_api_chat", False)
-                or config.get("modo_api_codigo", False)):
-            return False
-        api = obtener_config_api()
-        return bool(api_key_configurada(api.get("api_key", "")))
-    except Exception:
-        return False
+def _api_vision_activa():
+    from model.constantes import obtener_config_api
+    from model.provider_config import api_disponible
+    cfg = obtener_config_api('vision')
+    return bool(cfg.get('vision') and api_disponible(cfg))
 
 
-def _descripcion_via_api(ruta_imagen: str,
-                         prompt: str = PROMPT_DESCRIPCION,
-                         tamano_maximo: int = TAMANO_MAXIMO_IMAGEN,
-                         max_tokens: int = 400) -> str:
-    """Envía la imagen real (base64) a la API configurada con formato de
-    visión OpenAI-compatible. Devuelve "" si la API no acepta imágenes
-    (p. ej. DeepSeek es solo texto) o falla → el llamador usa el modelo local.
-    """
+
+def _descripcion_via_api(ruta_imagen, prompt=PROMPT_DESCRIPCION, tamano_maximo=TAMANO_MAXIMO_IMAGEN, max_tokens=400):
+    from model.constantes import obtener_config_api
+    from services.api_client import ClienteAPIOnline
+    cfg = obtener_config_api('vision')
+    if not cfg.get('vision'):
+        return ''
+    image = _codificar_imagen_base64(ruta_imagen, tamano_maximo)
+    client = ClienteAPIOnline(cfg.get('api_key', ''), cfg['base_url'], cfg.get('modelo_vision') or cfg['modelo_chat'],
+        max_tokens=max_tokens, timeout=cfg.get('timeout', 90), parametros=cfg.get('parametros'), token_param=cfg.get('token_param', 'max_tokens'))
     try:
-        from model.config_manager import cargar_configuracion
-        from model.constantes import obtener_config_api
-        config = cargar_configuracion()
-        api = obtener_config_api()
-        base = (api.get("base_url") or "").rstrip("/")
-        clave = api.get("api_key") or ""
-        modelo = (api.get("modelo_chat") if config.get("modo_api_chat")
-                  else api.get("modelo_codigo")) or api.get("modelo_chat") or ""
-        if not base or not clave or not modelo:
-            return ""
-        imagen_b64 = _codificar_imagen_base64(ruta_imagen, tamano_maximo)
-        ext = os.path.splitext(ruta_imagen)[1].lower().lstrip(".")
-        mime = {"jpg": "jpeg", "jpeg": "jpeg", "png": "png", "gif": "gif",
-                "webp": "webp", "bmp": "bmp"}.get(ext, "png")
-        payload = {
-            "model": modelo,
-            "messages": [{
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": {
-                        "url": f"data:image/{mime};base64,{imagen_b64}"}},
-                ],
-            }],
-            "max_tokens": max_tokens,
-            "stream": False,
-        }
-        resp = requests.post(
-            base + "/chat/completions",
-            headers={"Authorization": f"Bearer {clave}",
-                     "Content-Type": "application/json"},
-            json=payload, timeout=90)
-        if resp.status_code >= 400:
-            print(f"[VISION-API] Rechazada ({resp.status_code}): "
-                  f"{resp.text[:200]} → se usará el modelo de visión local")
-            return ""
-        datos = resp.json()
-        texto = str(((datos.get("choices") or [{}])[0]
-                     .get("message", {}).get("content") or "")).strip()
-        if texto:
-            print(f"[VISION-API] Descripción obtenida vía API "
-                  f"({len(texto)} chars)")
-        return texto
-    except Exception as e:
-        print(f"[VISION-API] Falló ({e}); se usará el modelo local")
-        return ""
+        from services.run_context import cancelado
+        return client.stream([{'role': 'user', 'content': [{'type': 'text', 'text': prompt},
+            {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + image}}]}], None, debe_detenerse=cancelado).content
+    except Exception as exc:
+        print('[VISION-API] análisis no disponible:', type(exc).__name__)
+        return '' 
+
 
 
 def analizar_con_pregunta(ruta_imagen: str, pregunta: str,
@@ -297,7 +250,9 @@ def analizar_con_pregunta(ruta_imagen: str, pregunta: str,
         # En Modo API no bloquear la verificación con 400s de Ollama local.
         return ""
     try:
-        _asegurar_modelo_vision_descargado(callback_progreso)
+        from model.runtime_settings import obtener_ajustes
+        if not obtener_ajustes()['vision_local'] or not _modelo_vision_existe():
+            return ''
         return analizar_imagen(ruta_imagen, prompt=pregunta,
                                tamano_maximo=tamano_maximo)
     except Exception as e:
@@ -320,7 +275,9 @@ def generar_descripcion_visual(ruta_imagen: str, callback_progreso=None,
     #    texto (DeepSeek) o rechaza la imagen.
     if not descripcion:
         try:
-            _asegurar_modelo_vision_descargado(callback_progreso)
+            from model.runtime_settings import obtener_ajustes
+            if not obtener_ajustes()['vision_local'] or not _modelo_vision_existe():
+                return '**[Análisis visual no disponible: configura un proveedor con visión o activa un modelo local ya descargado en Recursos del agente.]**' 
         except Exception as e:
             return (
                 f"**[No se pudo analizar la imagen: el modelo de vision '{MODELO_VISION}' no "
@@ -359,3 +316,7 @@ if __name__ == "__main__":
         print("Uso: python image_vision.py <ruta_de_imagen>")
     else:
         print(generar_descripcion_visual(sys.argv[1]))
+
+def _endpoint(name):
+    from model.runtime_settings import obtener_ajustes
+    return obtener_ajustes()['ollama_url'] + '/api/' + name

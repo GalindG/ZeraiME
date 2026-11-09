@@ -22,16 +22,17 @@ class CapturaPantallaTests(TestCase):
 
     def test_fallback_pillow_si_pyautogui_falla(self):
         def fake_pil(ruta):
-            with open(ruta, "wb") as f:
-                f.write(b"PNG")
+            from PIL import Image
+            Image.new("RGB", (4, 4), "red").save(ruta)
             return True
 
         with patch("pyautogui.screenshot",
                    side_effect=RuntimeError("sin pantalla")), \
              patch.object(self.vv, "_capturar_pantalla_pil",
                           side_effect=fake_pil):
-            ruta = self.vv.capturar_pantalla_real("prueba")
-        self.assertTrue(ruta)
+            ruta = os.path.join(self.tmp.name, "prueba.png")
+            ok = self.vv._capturar_pantalla_local(ruta)
+        self.assertTrue(ok)
         self.assertTrue(os.path.exists(ruta))
         self.assertGreater(os.path.getsize(ruta), 0)
 
@@ -40,8 +41,8 @@ class CapturaPantallaTests(TestCase):
                    side_effect=RuntimeError("sin pantalla")), \
              patch.object(self.vv, "_capturar_pantalla_pil",
                           return_value=False):
-            ruta = self.vv.capturar_pantalla_real("prueba")
-        self.assertEqual(ruta, "")
+            ok = self.vv._capturar_pantalla_local(os.path.join(self.tmp.name, "prueba.png"))
+        self.assertFalse(ok)
         self.assertIn("pyautogui", self.vv._ULTIMO_ERROR_CAPTURA)
 
     def test_handler_muestra_motivo_real(self):

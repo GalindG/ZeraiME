@@ -2983,11 +2983,11 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             tool = registro.obtener(nombre)
             t0 = time.monotonic()
             try:
-                res = tool.handler(params) if tool else "ERROR: tool inexistente"
+                res = tool.ejecutar(params) if tool else "ERROR: tool inexistente"
             except Exception as e:
                 res = f"ERROR: {e}"
             res_str = str(res)
-            ok = _tool_resultado_ok(nombre, res_str)
+            ok = res.ok if hasattr(res, "ok") else _tool_resultado_ok(nombre, res_str)
             tr.tool_fin(nombre, ok, res_str, time.monotonic() - t0, paso)
             if (ok and es_api and nombre in (
                     "crear", "editar", "agregar", "eliminar", "mover")

@@ -1,0 +1,2 @@
+# Validación formal de los esquemas enviados a proveedores API.
+jsonschema>=4,<5

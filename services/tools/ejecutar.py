@@ -23,6 +23,8 @@ import signal
 import socket
 import subprocess
 import sys
+from services.run_context import actual, cancelado, comprobar, comunicar, OperacionCancelada
+import sys
 import time
 import uuid
 
@@ -150,7 +152,9 @@ def _argv(comando: str) -> list[str]:
                 comando = "& " + comando
             # Propaga el código de salida real del proceso nativo (sin esto,
             # PowerShell devuelve 1 para cualquier fallo y se pierde el detalle).
-            guion = f"{comando}\n; exit $LASTEXITCODE"
+            guion = ("$ErrorActionPreference = 'Stop'\n$global:LASTEXITCODE = 0\ntry {\n" + comando
+                     + "\n$zerai_ok = $?\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
+                     + "if (-not $zerai_ok) { exit 1 }\nexit 0\n} catch {\nWrite-Error $_ -ErrorAction Continue\nexit 1\n}")
             return [powershell, "-NoProfile", "-NonInteractive",
                     "-ExecutionPolicy", "Bypass", "-Command", guion]
         return [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/s", "/c", comando]
@@ -264,6 +268,7 @@ def ejecutar_sync(comando: str, cwd: str | None = None,
                   timeout: int | float = TIMEOUT_DEFAULT,
                   entorno: dict | None = None) -> dict:
     """Ejecuta y espera. Devuelve dict con ok/exit/stdout/stderr/tiempo."""
+    comprobar()
     ruta, base, error = _resolver_cwd(cwd)
     if not ruta:
         return {"ok": False, "exit": None, "stdout": "", "stderr": "",
@@ -275,6 +280,7 @@ def ejecutar_sync(comando: str, cwd: str | None = None,
         timeout = TIMEOUT_DEFAULT
     timeout = max(1.0, min(timeout, TIMEOUT_MAX))
 
+    comando = resolver_python(comando, ruta)
     inicio = time.monotonic()
     proc = None
     try:
@@ -295,10 +301,12 @@ def ejecutar_sync(comando: str, cwd: str | None = None,
                 "cwd": ruta, "error": f"no pude iniciar el comando: {e}"}
 
     timed_out = False
+    cancelled = False
     try:
-        salida, errores = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
+        salida, errores = comunicar(proc, timeout, _matar_arbol)
+    except (subprocess.TimeoutExpired, OperacionCancelada) as exc:
+        cancelled = isinstance(exc, OperacionCancelada)
+        timed_out = not cancelled
         _matar_arbol(proc)
         try:
             salida, errores = proc.communicate(timeout=2)
@@ -312,7 +320,8 @@ def ejecutar_sync(comando: str, cwd: str | None = None,
     duracion = time.monotonic() - inicio
     codigo = proc.returncode
     return {
-        "ok": (codigo == 0 and not timed_out),
+        "ok": (codigo == 0 and not timed_out and not cancelled),
+        "cancelled": cancelled,
         "exit": codigo,
         "stdout": _decodificar(salida),
         "stderr": _decodificar(errores),
@@ -327,7 +336,7 @@ def ejecutar_sync(comando: str, cwd: str | None = None,
 def _formatear_resultado(res: dict, limite: int = MAX_SALIDA) -> str:
     if res.get("error"):
         return f"ERROR: {res['error']}"
-    estado = "TIMEOUT" if res.get("timed_out") else f"exit {res.get('exit')}"
+    estado = "CANCELADO" if res.get("cancelled") else "TIMEOUT" if res.get("timed_out") else f"exit {res.get('exit')}"
     cabecera = (f"{estado} · {res.get('duracion', 0):.2f}s · "
                 f"cwd: {res.get('cwd')}")
     partes = [cabecera]
@@ -415,10 +424,7 @@ def _mismo_proyecto(pid, ruta: str) -> bool:
     cwd = str(info.get("cwd") or "").lower()
     if objetivo and (objetivo in cmd or objetivo in cwd):
         return True
-    # Fallback: main.py/app.py del mismo nombre de carpeta.
-    base = os.path.basename(objetivo)
-    return bool(base and base in cmd and re.search(
-        r"\b(main|app|server|dashboard)\.py\b", cmd))
+    return False
 
 
 def _puerto_libre(preferido=None) -> int:
@@ -474,6 +480,7 @@ def iniciar_segundo_plano(comando: str, cwd: str | None = None,
                           puerto=None, reusar: bool = True,
                           reiniciar: bool = False,
                           persistente: bool = True) -> dict:
+    comprobar()
     ruta, base, error = _resolver_cwd(cwd)
     if not ruta:
         return {"ok": False, "error": error}
@@ -534,6 +541,7 @@ def iniciar_segundo_plano(comando: str, cwd: str | None = None,
         os.makedirs(carpeta, exist_ok=True)
     except OSError as e:
         return {"ok": False, "error": f"no pude crear cache/procesos: {e}"}
+    comando = resolver_python(comando, ruta)
     marca = uuid.uuid4().hex[:8]
     log = os.path.join(carpeta, f"proc_{marca}.log")
     try:
@@ -555,11 +563,15 @@ def iniciar_segundo_plano(comando: str, cwd: str | None = None,
         "pid": proc.pid, "proc": proc, "comando": comando, "cwd": ruta,
         "log": log, "inicio": time.time(), "puerto": puerto,
         "persistente": bool(persistente),
+        "run_id": actual().run_id if actual() else None,
     }
     esperar = _flotante(esperar, 0.6, 0.0, ESPERA_MAX)
     limite = time.monotonic() + max(esperar, 0.1)
     listo = False
     while time.monotonic() < limite:
+        if cancelado():
+            _matar_arbol(proc)
+            raise OperacionCancelada("Proceso cancelado")
         if proc.poll() is not None:
             break
         if puerto and _puerto_abierto("127.0.0.1", int(puerto)):
@@ -752,6 +764,8 @@ def listar_procesos() -> list[dict]:
 def detener_todos(incluir_persistentes: bool = False) -> None:
     """Cierra procesos temporales; los servidores persistentes se conservan."""
     for pid, datos in list(_PROCESOS.items()):
+        if actual() and datos.get("run_id") != actual().run_id:
+            continue
         if datos.get("persistente") and not incluir_persistentes:
             continue
         proc = datos.get("proc")
@@ -765,3 +779,12 @@ def detener_todos(incluir_persistentes: bool = False) -> None:
         except Exception:
             pass
         _PROCESOS.pop(pid, None)
+
+
+def resolver_python(comando, raiz):
+    match = re.match(r'^\s*python(?:3|\.exe)?(?=\s|$)', comando, re.IGNORECASE)
+    if not match:
+        return comando
+    candidates = [os.path.join(raiz, rel) for rel in ('.venv/Scripts/python.exe', 'venv/Scripts/python.exe', '.venv/bin/python', 'venv/bin/python')]
+    interpreter = next((p for p in candidates if os.path.isfile(p)), sys.executable)
+    return '"' + interpreter + '"' + comando[match.end():]

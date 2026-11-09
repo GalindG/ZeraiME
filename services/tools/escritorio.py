@@ -16,6 +16,7 @@ import time
 import uuid
 
 from utils import workspace
+from services.run_context import actual, comprobar, cancelado
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _SESIONES: dict[str, dict] = {}
@@ -91,6 +92,7 @@ def _ventana_por_titulo(titulo: str, timeout: float = 8.0):
         return None
     limite = time.monotonic() + max(0.8, min(float(timeout or 8), _ESPERA_MAX))
     while time.monotonic() < limite:
+        comprobar()
         candidatas = []
         try:
             candidatas = gw.getWindowsWithTitle(titulo)
@@ -276,7 +278,7 @@ def _abrir(accion: dict) -> dict:
     _SESIONES[sid] = {
         "id": sid, "proc": proc, "pid": proc.pid, "comando": comando,
         "titulo": titulo, "ventana_gw": ventana, "app": None,
-        "inicio": time.time(),
+        "inicio": time.time(), "run_id": actual().run_id if actual() else None,
     }
     return {"sesion": sid, "pid": proc.pid, "titulo": titulo,
             "ventana": _datos_ventana(ventana)}
@@ -447,6 +449,7 @@ def _h_ui_escritorio(p: dict) -> str:
     try:
         for i, accion in enumerate(acciones, 1):
             try:
+                comprobar()
                 datos = _ejecutar_accion(accion)
                 datos["ok"] = True
                 resultados.append(datos)
@@ -483,6 +486,8 @@ def _h_ui_escritorio(p: dict) -> str:
 
 def cerrar_todos() -> None:
     for sesion in list(_SESIONES.values()):
+        if actual() and sesion.get("run_id") != actual().run_id:
+            continue
         try:
             _cerrar_sesion(sesion, espera=0.8)
         except Exception:

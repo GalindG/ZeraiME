@@ -17,6 +17,7 @@ import urllib.parse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 from services.tools.ejecutar import _matar_arbol
+from services.run_context import comunicar, comprobar, OperacionCancelada
 from utils import workspace
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -49,6 +50,7 @@ def _runner() -> str:
 
 
 def _ejecutar_runner(cfg: dict, base: str, timeout: int) -> dict:
+    comprobar()
     ruta_cfg = ""
     proc = None
     try:
@@ -61,8 +63,8 @@ def _ejecutar_runner(cfg: dict, base: str, timeout: int) -> dict:
             cwd=base, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             creationflags=_CREATE_NO_WINDOW)
-        salida, errores = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
+        salida, errores = comunicar(proc, timeout, _matar_arbol)
+    except (subprocess.TimeoutExpired, OperacionCancelada):
         _matar_arbol(proc)
         return {"ok": False, "error": "Playwright excedió el tiempo límite"}
     except Exception as e:

@@ -7,6 +7,12 @@ se apoya en este mismo registro.
 """
 
 from dataclasses import dataclass, field
+import json
+import functools
+import threading
+
+from services.run_context import comprobar, OperacionCancelada
+from services.tools.result import ResultadoHerramienta
 
 
 @dataclass
@@ -19,6 +25,32 @@ class Tool:
     riesgo: str = "auto"                  # "auto" | "confirmar"
     umbral: float = 0.62                  # umbral fuzzy propio (desempate)
 
+    def ejecutar(self, params):
+        """Un punto de validación para llamadas textuales y nativas."""
+        try:
+            comprobar()
+            unknown = set(params) - set(self.params)
+            if any(not key.startswith("_") for key in unknown):
+                return ResultadoHerramienta(False, "ERROR: parámetros desconocidos: " + ", ".join(sorted(unknown)), "invalido")
+            for name, meta in self.params.items():
+                value = params.get(name)
+                if meta.get('requerido') and (value is None or value == ''):
+                    return ResultadoHerramienta(False, f'ERROR: falta {name}', 'invalido')
+                if value is None:
+                    continue
+                tipo = meta.get('tipo', 'string')
+                valid = ((isinstance(value, str) or name in ('acciones', 'entorno', 'items')) if tipo == 'string'
+                         else isinstance(value, bool) if tipo == 'boolean'
+                         else isinstance(value, (tuple, list)) and len(value) == 2 if tipo == 'range'
+                         else isinstance(value, (int, float)))
+                if not valid:
+                    return ResultadoHerramienta(False, f'ERROR: tipo inválido para {name}', 'invalido')
+            return ResultadoHerramienta.de_legacy(self.handler(params))
+        except OperacionCancelada:
+            return ResultadoHerramienta(False, 'CANCELADO: ejecución detenida', 'cancelado')
+        except Exception as exc:
+            return ResultadoHerramienta(False, f'ERROR: {type(exc).__name__}: {exc}', 'error')
+
     def esquema_json(self) -> dict:
         """JSON-schema formal (formato OpenAI tools.function)."""
         props = {}
@@ -29,6 +61,8 @@ class Tool:
                 "type": "string" if tipo == "range" else tipo,
                 "description": meta.get("descripcion", ""),
             }
+            if nombre in ("acciones", "items", "entorno"):
+                props[nombre]["type"] = ["string", "array", "object"]
             if tipo == "range":
                 props[nombre]["pattern"] = r"^\d+\s*-\s*\d+$"
             if meta.get("requerido"):
@@ -82,3 +116,20 @@ def catalogo_texto() -> str:
 
 def esquemas_nativos() -> list:
     return [t.esquema_json() for t in _REGISTRO.values()]
+
+
+_catalog_lock = threading.RLock()
+
+
+def catalogo_atomico(function):
+    @functools.wraps(function)
+    def wrapped(*args, **kwargs):
+        with _catalog_lock:
+            before, aliases = dict(_REGISTRO), dict(CANONICO_POR_ALIAS)
+            try:
+                return function(*args, **kwargs)
+            except Exception:
+                _REGISTRO.clear(); _REGISTRO.update(before)
+                CANONICO_POR_ALIAS.clear(); CANONICO_POR_ALIAS.update(aliases)
+                raise
+    return wrapped
