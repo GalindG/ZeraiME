@@ -28,7 +28,7 @@ from services.tools.plan import Plan
 from services.tools.traza import Traza
 from services.generation import ResultadoGeneracion
 
-MAX_PASOS = 14
+MAX_PASOS = 64
 # Modo API código: el modelo grande sí aprovecha más pasos para leer varios
 # archivos, diagnosticar, reescribir y verificar sin quedarse a medias.
 MAX_PASOS_API = 200
@@ -153,18 +153,6 @@ def _extension_desde_lenguaje(lenguaje: str) -> str:
     return ""
 
 
-_SEÑALES_CONSTRUCCION = (
-    "crea", "crear", "genera", "generar", "haz", "hacer", "hazme",
-    "construye", "construir", "desarrolla", "escribe", "escribir",
-    "programa", "implementa", "archivo", "página", "pagina", "web",
-    "juego", "código", "codigo", "script", "app", "aplicación", "aplicacion",
-    "html", "javascript", "python", "tetris", "edita", "editar", "corrige",
-    "modifica", "agrega", "mueve", "proyecto",
-    # Continuaciones de una tarea ya empezada (follow-ups que antes se
-    # clasificaban como charla y desactivaban las guardas de cierre).
-    "termina", "terminar", "terminalo", "completa", "completar", "continua",
-    "continúa", "sigue", "arregla", "arreglar",
-)
 
 
 def _cumple(detener) -> bool:
@@ -205,9 +193,9 @@ def _es_error_de_conexion(e) -> bool:
     return any(m in msg for m in transitorios)
 
 
-def _es_tarea_construccion(objetivo: str) -> bool:
-    low = _sin_acentos(objetivo).lower()
-    return any(_sin_acentos(s) in low for s in _SEÑALES_CONSTRUCCION)
+def _es_tarea_construccion(objetivo):
+    from services.intent import detectar
+    return detectar(objetivo, sesion=cache_proyecto.cargar_sesion() or {}).capacidad == 'codigo'
 
 
 _CONTRA_NEGATIVA = (
@@ -1110,333 +1098,10 @@ def _rescatar_codigo(texto: str, objetivo: str, tr, paso: int,
     return guardados
 
 
-def _auto_corregir_consistencia(archivos: list, tr, paso) -> list:
-    """Correcciones MECÁNICAS HTML↔JS aplicadas por Python directamente.
-
-    El modelo pequeño tarda pasos enteros (minutos) en corregir cosas que son
-    deterministas, y a veces ni las corrige. Python las aplica solo:
-      - JS llama ``X.getContext(...)`` sobre ``getElementById('id')`` y en el
-        HTML ese id es un <div> (u otra etiqueta) → se cambia a <canvas>
-        (incluida su etiqueta de cierre).
-    Devuelve los nombres de archivo corregidos.
-    """
-    corregidos = []
-    try:
-        from utils.workspace import crear_archivo_ws
-        htmls, jss = {}, {}
-        for nombre in archivos or []:
-            nombre = str(nombre)
-            ext = os.path.splitext(nombre)[1].lower()
-            texto = _leer_texto_ws(nombre)
-            if not texto:
-                continue
-            if ext in (".html", ".htm"):
-                htmls[nombre] = texto
-            elif ext == ".js":
-                jss[nombre] = texto
-        # también JS referenciado desde los HTML aunque no se haya tocado
-        for html_texto in htmls.values():
-            for src in re.findall(r"<script[^>]+src\s*=\s*[\"']([^\"']+)[\"']",
-                                  html_texto, re.IGNORECASE):
-                if src.startswith(("http://", "https://", "//")) or src in jss:
-                    continue
-                texto_js = _leer_texto_ws(src)
-                if texto_js:
-                    jss[src] = texto_js
-        if not htmls or not jss:
-            return corregidos
-        # SOLO los ids sobre los que de verdad se llama getContext(): así no
-        # se convierten en canvas los <span>/<div> de marcadores o botones.
-        ids_contexto = set()
-        for js_texto in jss.values():
-            ids_contexto |= _ids_que_usan_contexto(js_texto)
-        if not ids_contexto:
-            return corregidos
-        for html_nombre, html_texto in htmls.items():
-            nuevo_html = html_texto
-            for id_ref in ids_contexto:
-                m = re.search(
-                    r"<\s*(\w+)((?:[^>]*\bid\s*=\s*[\"']"
-                    + re.escape(id_ref) + r"[\"'])[^>]*)>",
-                    nuevo_html, re.IGNORECASE)
-                if not m:
-                    continue
-                etiqueta = m.group(1).lower()
-                if etiqueta == "canvas":
-                    continue
-                attrs = m.group(2)
-                apertura = f"<canvas{attrs}>"
-                nuevo_html = (nuevo_html[:m.start()] + apertura
-                              + nuevo_html[m.end():])
-                # primera etiqueta de cierre de la etiqueta original → </canvas>
-                mc = re.compile(r"</\s*" + etiqueta + r"\s*>",
-                                re.IGNORECASE).search(
-                                    nuevo_html, m.start() + len(apertura))
-                if mc:
-                    nuevo_html = (nuevo_html[:mc.start()] + "</canvas>"
-                                  + nuevo_html[mc.end():])
-            if nuevo_html != html_texto:
-                res = crear_archivo_ws(html_nombre, nuevo_html,
-                                       sobrescribir=True)
-                if res.get("ok"):
-                    rel = res.get("rel") or html_nombre
-                    corregidos.append(rel)
-                    tr.aviso(f"Python corrigió {rel} automáticamente "
-                             f"(etiqueta → <canvas> para getContext)", paso)
-    except Exception:
-        return corregidos
-    return corregidos
 
 
-def _reparar_referencias_colgantes(htmls: dict, csss: dict, jss: dict,
-                                   tr, paso) -> dict:
-    """Repara <script src>/<link href> que apuntan a archivos inexistentes.
-
-    El modelo pequeño escribe en el HTML un nombre distinto del que terminó
-    guardado (p. ej. "juego.js" cuando el archivo es "tetris.js"). Si hay UN
-    ÚNICO candidato del tipo correcto sin referenciar, Python redirige la
-    referencia (asistencia mecánica, sin adivinar). Devuelve los HTML
-    actualizados.
-    """
-    from utils.workspace import crear_archivo_ws, resolver_seguro
-
-    def _base(ruta):
-        return str(ruta).replace("\\", "/").split("/")[-1]
-
-    referenciados = set()
-    for texto in htmls.values():
-        for ref in re.findall(r"(?:src|href)\s*=\s*[\"']([^\"']+)[\"']",
-                              texto, re.IGNORECASE):
-            referenciados.add(_base(ref).lower())
-
-    actualizados = dict(htmls)
-    for html_nombre, html_texto in htmls.items():
-        nuevo = html_texto
-        refs = re.findall(r"<(?:script[^>]+src|link[^>]+href)\s*=\s*"
-                          r"[\"']([^\"']+)[\"']", nuevo, re.IGNORECASE)
-        for ref in refs:
-            if ref.lower().startswith(("http://", "https://", "//", "data:")):
-                continue
-            # La referencia puede ser relativa al HTML (subcarpeta de proyecto).
-            carpeta_html = os.path.dirname(html_nombre)
-            if carpeta_html:
-                ruta_rel, _b2 = resolver_seguro(os.path.join(carpeta_html,
-                                                               ref))
-                if ruta_rel and os.path.exists(ruta_rel):
-                    continue
-            ruta, _b = resolver_seguro(ref)
-            if ruta and os.path.exists(ruta):
-                continue
-            ext_ref = os.path.splitext(ref)[1].lower()
-            pool = {".js": jss, ".css": csss}.get(ext_ref, {})
-            candidatos = [n for n in pool
-                          if _base(n).lower() not in referenciados]
-            if len(candidatos) == 1:
-                reemplazo = _base(candidatos[0])
-                nuevo = nuevo.replace(f'"{ref}"', f'"{reemplazo}"')
-                nuevo = nuevo.replace(f"'{ref}'", f"'{reemplazo}'")
-                referenciados.add(reemplazo.lower())
-                tr.aviso(f"Python reparó la referencia colgante {ref} → "
-                         f"{reemplazo} en {html_nombre}", paso)
-        if nuevo != html_texto:
-            res = crear_archivo_ws(html_nombre, nuevo, sobrescribir=True)
-            if res.get("ok"):
-                actualizados[html_nombre] = nuevo
-    return actualizados
 
 
-def _auto_ensamblar_proyecto(archivos: list, tr, paso) -> list:
-    """UNE los archivos del proyecto mecánicamente (asistencia Python).
-
-    El modelo pequeño suele crear HTML, CSS y JS por separado y olvida
-    referenciarlos. Python ensambla solo:
-      - inserta <link rel="stylesheet"> de cada .css del proyecto no citado;
-      - inserta <script src> de cada .js del proyecto no citado;
-      - inserta <canvas id="X"> cuando el JS hace getContext sobre un id que
-        no existe en ningún HTML (otra causa de "rectángulo negro": no hay
-        nada que dibujar).
-    Devuelve los nombres de los HTML modificados.
-    """
-    modificados = []
-    try:
-        from utils.workspace import crear_archivo_ws
-        htmls, csss, jss = {}, {}, {}
-        for nombre in archivos or []:
-            nombre = str(nombre)
-            ext = os.path.splitext(nombre)[1].lower()
-            texto = _leer_texto_ws(nombre)
-            if not texto:
-                continue
-            if ext in (".html", ".htm"):
-                htmls[nombre] = texto
-            elif ext == ".css":
-                csss[nombre] = texto
-            elif ext == ".js":
-                jss[nombre] = texto
-        if not htmls:
-            return modificados
-
-        # 0) referencias colgantes: el HTML apunta a un nombre distinto del
-        #    guardado; con candidato único Python lo redirige solo.
-        htmls = _reparar_referencias_colgantes(htmls, csss, jss, tr, paso)
-
-        todo_js = "\n".join(jss.values())
-        todo_css = "\n".join(csss.values())
-        todo_html = "\n".join(htmls.values())
-
-        def _existe_id(id_ref):
-            return bool(re.search(r"\bid\s*=\s*[\"']" + re.escape(id_ref)
-                                  + r"[\"']", todo_html))
-
-        # Ids que el JS referencia pero NO existen en ningún HTML: Python
-        # CREA el elemento que falta con la etiqueta que su USO implica
-        # (semántica DOM genérica, no conocimiento de la tarea):
-        #   .getContext → canvas | .value → input | click → button | resto → div
-        ids_contexto, ids_value, ids_click, ids_todos = set(), set(), set(), set()
-        for js_texto in jss.values():
-            ids_contexto |= _ids_que_usan_contexto(js_texto)
-            ids_value |= _ids_que_usan_value(js_texto)
-            ids_click |= _ids_que_usan_click(js_texto)
-            ids_todos |= set(re.findall(
-                r"getElementById\(\s*[\"']([^\"']+)[\"']\s*\)", js_texto))
-        elementos_faltantes = {}
-        for id_ref in sorted(ids_todos):
-            if _existe_id(id_ref):
-                continue
-            if id_ref in ids_contexto:
-                elementos_faltantes[id_ref] = "canvas"
-            elif id_ref in ids_value:
-                elementos_faltantes[id_ref] = "input"
-            elif id_ref in ids_click:
-                elementos_faltantes[id_ref] = "button"
-            else:
-                elementos_faltantes[id_ref] = "div"
-
-        for html_nombre, html_texto in htmls.items():
-            nuevo = html_texto
-            # Auto-cierre de etiquetas cortadas (HTML truncado por EOS):
-            # sin </body>/</html> el navegador igual renderiza, pero las
-            # inserciones posteriores necesitan los anclajes.
-            bajo = nuevo.lower()
-            if "<body" in bajo and "</body>" not in bajo:
-                nuevo = nuevo.rstrip() + "\n</body>"
-                bajo = nuevo.lower()
-            if "<html" in bajo and "</html>" not in bajo:
-                nuevo = nuevo.rstrip() + "\n</html>"
-            cerro_etiquetas = nuevo != html_texto
-            referencias_css = set(
-                s.replace("\\", "/").split("/")[-1].lower() for s in
-                re.findall(r"<link[^>]+href\s*=\s*[\"']([^\"']+)[\"']",
-                           nuevo, re.IGNORECASE))
-            referencias_js = set(
-                s.replace("\\", "/").split("/")[-1].lower() for s in
-                re.findall(r"<script[^>]+src\s*=\s*[\"']([^\"']+)[\"']",
-                           nuevo, re.IGNORECASE))
-
-            def _base(ruta):
-                return str(ruta).replace("\\", "/").split("/")[-1]
-
-            lineas_css = [f'<link rel="stylesheet" href="{_base(n)}">'
-                          for n in csss if _base(n).lower() not in referencias_css]
-            bloques_js = [f'<script src="{_base(n)}"></script>'
-                          for n in jss if _base(n).lower() not in referencias_js]
-            bloques_elementos = []
-            for i, etiqueta in elementos_faltantes.items():
-                if etiqueta == "input":
-                    bloques_elementos.append(f'<input id="{i}" />')
-                else:
-                    bloques_elementos.append(f'<{etiqueta} id="{i}"></{etiqueta}>')
-
-            # CSS: antes de </head> (o al final).
-            if lineas_css:
-                insercion = "\n".join(lineas_css)
-                m = re.search(r"</\s*head\s*>", nuevo, re.IGNORECASE)
-                if m:
-                    nuevo = nuevo[:m.start()] + insercion + "\n" + nuevo[m.start():]
-                else:
-                    nuevo = insercion + "\n" + nuevo
-
-            # Elementos faltantes y JS: ANTES del primer <script> existente
-            # (el DOM debe existir cuando el JS corre); si no, antes de
-            # </body>; si no, al final.
-            cuerpo = bloques_elementos + bloques_js
-            if cuerpo:
-                insercion = "\n".join(cuerpo)
-                m_script = re.search(r"<\s*script\b", nuevo, re.IGNORECASE)
-                m_body = re.search(r"</\s*body\s*>", nuevo, re.IGNORECASE)
-                if m_script:
-                    nuevo = (nuevo[:m_script.start()] + insercion + "\n"
-                             + nuevo[m_script.start():])
-                elif m_body:
-                    nuevo = (nuevo[:m_body.start()] + insercion + "\n"
-                             + nuevo[m_body.start():])
-                else:
-                    nuevo = nuevo.rstrip() + "\n" + insercion + "\n"
-
-            # Canvas sin dimensiones: si el CSS define tamaño en px para su
-            # id, se copia a los atributos width/height. El canvas DIBUJA con
-            # sus atributos (300x150 por defecto) y el CSS solo lo estira:
-            # sin esto el juego sale deformado o recortado.
-            def _dims_css(id_canvas):
-                for fuente in (nuevo, todo_css):
-                    mc = re.search(
-                        r"#" + re.escape(id_canvas) + r"\s*\{([^}]*)\}",
-                        fuente, re.IGNORECASE)
-                    if not mc:
-                        continue
-                    w = re.search(r"\bwidth\s*:\s*(\d+)\s*px", mc.group(1),
-                                  re.IGNORECASE)
-                    h = re.search(r"\bheight\s*:\s*(\d+)\s*px", mc.group(1),
-                                  re.IGNORECASE)
-                    if w and h:
-                        return w.group(1), h.group(1)
-                return None
-
-            reemplazos_canvas = []
-            for mc in re.finditer(r"<\s*canvas\b([^>]*)>", nuevo,
-                                  re.IGNORECASE):
-                attrs = mc.group(1)
-                if re.search(r"\bwidth\s*=", attrs, re.IGNORECASE):
-                    continue
-                mid = re.search(r"\bid\s*=\s*[\"']([^\"']+)[\"']", attrs)
-                if not mid:
-                    continue
-                dims = _dims_css(mid.group(1))
-                if dims:
-                    reemplazos_canvas.append(
-                        (mc.start(), mc.end(),
-                         f'<canvas{attrs} width="{dims[0]}" '
-                         f'height="{dims[1]}">'))
-            for ini, fin, tag in reversed(reemplazos_canvas):
-                nuevo = nuevo[:ini] + tag + nuevo[fin:]
-
-            if nuevo == html_texto:
-                continue
-
-            res = crear_archivo_ws(html_nombre, nuevo, sobrescribir=True)
-            if res.get("ok"):
-                rel = res.get("rel") or html_nombre
-                modificados.append(rel)
-                hechos = []
-                if lineas_css:
-                    hechos.append(f"{len(lineas_css)} CSS enlazado(s)")
-                if bloques_js:
-                    hechos.append(f"{len(bloques_js)} JS referenciado(s)")
-                if bloques_elementos:
-                    hechos.append("elemento(s) que el JS necesita creado(s) "
-                                  "en el HTML: "
-                                  + ", ".join(f"<{t} id='{i}'>" for i, t in
-                                              sorted(elementos_faltantes.items())))
-                if reemplazos_canvas:
-                    hechos.append(f"{len(reemplazos_canvas)} canvas "
-                                  f"dimensionado(s) desde el CSS")
-                if cerro_etiquetas and not hechos:
-                    hechos.append("HTML truncado cerrado (</body></html>)")
-                tr.aviso(f"Python unió los archivos del proyecto en {rel}: "
-                         f"{'; '.join(hechos)}", paso)
-    except Exception:
-        return modificados
-    return modificados
 
 
 _MAX_CORRECCIONES_CALIDAD = 6
@@ -1645,22 +1310,6 @@ def _verificacion_final_archivos(archivos: list, tr, paso, generar=None,
                     ok, detalle = resultado
             if not ok:
                 m = re.search(r"l[íi]nea (\d+)", detalle)
-                # 1) recursión infinita del patrón bucle-de-juego: arreglo
-                #    mecánico (sin LLM), probado y revertible.
-                if m and "call stack" in detalle.lower():
-                    if _reparar_recursion_de_reinicio(nombre,
-                                                      int(m.group(1)),
-                                                      tr, paso):
-                        ok = True
-                        detalle = ("recursión infinita reparada por Python "
-                                   "y verificada con Node")
-                # 1b) lectura de propiedad sobre null/undefined: guardas
-                #     defensivas mecánicas en cadena (probadas y revertibles).
-                if not ok and m and _es_error_nulo(detalle):
-                    if _reparar_nulos_en_cadena(nombre, detalle, tr, paso):
-                        ok = True
-                        detalle = ("crash de null reparado por Python "
-                                   "(guardas defensivas) y verificado con Node")
                 # 2) cirugía menor: el modelo propone solo las líneas de
                 #    reemplazo; Python las aplica y reverifica con Node.
                 if not ok and m and generar is not None:
@@ -1758,77 +1407,6 @@ def _parsear_variantes_reemplazo(respuesta: str, numero: int,
     return variantes
 
 
-def _reparar_recursion_de_reinicio(nombre, numero, tr, paso) -> bool:
-    """Arreglo MECÁNICO del patrón de recursión infinita de bucle de juego.
-
-    Patrón genérico (tetris, snake, pong... todo juego con bucle):
-        function F() {
-            if (!V) { V = ...; ... }   // guardia de inicio diferido
-            ...
-            } else { ...; F(); }       // re-entrada SÍNCRONA sin resetear V
-        }
-    La re-entrada síncrona sin resetear V revienta el stack (el navegador se
-    congela). Arreglo: ``V = null;`` antes de cada auto-llamada síncrona que
-    no lo tenga. SOLO se aplica cuando Node ya PROBÓ el crash (RangeError en
-    esa línea) y el resultado se reverifica con Node; si no pasa, se revierte.
-    """
-    from utils.workspace import crear_archivo_ws, leer_archivo_ws
-    lec = leer_archivo_ws(nombre)
-    if not lec.get("ok"):
-        return False
-    texto = lec.get("texto", "")
-    lineas = texto.splitlines()
-    rango = _rango_funcion_contenedora(lineas, numero)
-    if not rango:
-        return False
-    ini, fin = rango
-    cuerpo = lineas[ini - 1:fin]
-    if not cuerpo:
-        return False
-    m_fn = re.search(r"function\s+([A-Za-z_$][\w$]*)", cuerpo[0])
-    if not m_fn:
-        return False
-    fn = m_fn.group(1)
-    # Variable de estado de la guardia inicial: if (!V) / if (V === null)
-    variable = None
-    for ln in cuerpo[:8]:
-        m_g = (re.search(r"if\s*\(\s*!\s*([A-Za-z_$][\w$]*)\s*\)", ln)
-               or re.search(r"if\s*\(\s*([A-Za-z_$][\w$]*)\s*===?\s*null\s*\)",
-                            ln))
-        if m_g:
-            variable = m_g.group(1)
-            break
-    if not variable:
-        return False
-    patron_llamada = re.compile(
-        r"^(\s*)" + re.escape(fn) + r"\s*\(\s*\)\s*;\s*$")
-    nuevas = list(lineas)
-    cambiadas = 0
-    for idx in range(ini, fin):  # sin la línea de la definición
-        m_ll = patron_llamada.match(lineas[idx])
-        if not m_ll:
-            continue
-        previa = lineas[idx - 1] if idx > 0 else ""
-        if variable in previa and "=" in previa:
-            continue  # ya resetea antes de llamar
-        nuevas[idx] = f"{m_ll.group(1)}{variable} = null;\n{lineas[idx]}"
-        cambiadas += 1
-    if not cambiadas:
-        return False
-    candidato = "\n".join(nuevas) + ("\n" if texto.endswith("\n") else "")
-    res = crear_archivo_ws(nombre, candidato, sobrescribir=True)
-    if not res.get("ok"):
-        return False
-    ver = _verificar_silencioso(nombre)
-    if ver and ver[0]:
-        tr.aviso(f"Python reparó la recursión infinita en {nombre}: resetea "
-                 f"'{variable} = null' antes de reinvocar {fn}() "
-                 f"({cambiadas} sitio(s))", paso)
-        tr.verificacion(True, f"{nombre}: recursión reparada por Python y "
-                        f"verificada con Node", paso)
-        return True
-    crear_archivo_ws(nombre, texto, sobrescribir=True)  # revertir
-    return False
 
 
 _FIRMAS_NULO = (
@@ -1842,119 +1420,8 @@ def _es_error_nulo(detalle: str) -> bool:
     return any(f in bajo for f in _FIRMAS_NULO)
 
 
-def _reparar_acceso_a_nulo(nombre, numero, error, tr, paso) -> bool:
-    """Arreglo MECÁNICO del crash más común del modelo pequeño en JS:
-    leer una propiedad de null/undefined (``Cannot read properties of null
-    (reading 'X')``).
-
-    Genérico (idioma del lenguaje, no de la tarea): localiza la variable base
-    en la línea del error y añade una guarda defensiva ``if (!VAR) return;``
-    al inicio de la función contenedora. SOLO se aplica con el crash ya
-    probado por Node; el resultado se reverifica y se revierte si no pasa.
-    """
-    from utils.workspace import crear_archivo_ws, leer_archivo_ws
-    m_prop = (re.search(r"reading '([^']+)'", error or "")
-              or re.search(r"Cannot read property '([^']+)'", error or ""))
-    if not m_prop:
-        return False
-    prop = m_prop.group(1)
-    lec = leer_archivo_ws(nombre)
-    if not lec.get("ok"):
-        return False
-    texto = lec.get("texto", "")
-    lineas = texto.splitlines()
-    if not (1 <= numero <= len(lineas)):
-        return False
-    linea_error = lineas[numero - 1]
-    m_var = re.search(
-        r"([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\.\s*"
-        + re.escape(prop) + r"\b", linea_error)
-    if not m_var:
-        return False
-    var = re.match(r"[A-Za-z_$][\w$]*", m_var.group(1)).group(0)
-    if var in ("this", "window", "document", "console", "Math", "JSON",
-               "Object", "Array", "String", "Number", "Boolean"):
-        return False
-    rango = _rango_funcion_contenedora(lineas, numero)
-    if not rango:
-        return False
-    idx_def = rango[0] - 1
-    if "{" not in lineas[idx_def]:
-        idx_def = next((k for k in range(idx_def, min(len(lineas),
-                                                       idx_def + 3))
-                        if "{" in lineas[k]), None)
-        if idx_def is None:
-            return False
-    guarda = f"if (!{var}) {{ return; }}"
-    linea_def = lineas[idx_def]
-    if f"if (!{var})" in linea_def or any(
-            f"if (!{var})" in lineas[k]
-            for k in range(idx_def + 1, min(len(lineas), idx_def + 3))):
-        return False  # la guarda ya existe
-    # ¿La función abre Y cierra en la misma línea? (function f() { ... })
-    pos_llave = linea_def.find("{")
-    profundidad = 0
-    cierra_en_def = False
-    for ch in linea_def[pos_llave:]:
-        if ch == "{":
-            profundidad += 1
-        elif ch == "}":
-            profundidad -= 1
-        if profundidad == 0:
-            cierra_en_def = True
-            break
-    if cierra_en_def:
-        # Guarda DENTRO de las llaves, en la misma línea.
-        nueva_linea = (linea_def[:pos_llave + 1] + " " + guarda + " "
-                       + linea_def[pos_llave + 1:])
-        nuevas = (lineas[:idx_def] + [nueva_linea] + lineas[idx_def + 1:])
-    else:
-        nuevas = (lineas[:idx_def + 1] + ["    " + guarda]
-                  + lineas[idx_def + 1:])
-    candidato = "\n".join(nuevas) + ("\n" if texto.endswith("\n") else "")
-    res = crear_archivo_ws(nombre, candidato, sobrescribir=True)
-    if not res.get("ok"):
-        return False
-    ver = _verificar_silencioso(nombre)
-    if ver and ver[0]:
-        tr.aviso(f"Python añadió una guarda defensiva en {nombre}: "
-                 f"'if (!{var}) return;' (crash al leer '{prop}' de null)",
-                 paso)
-        tr.verificacion(True, f"{nombre}: crash de null reparado por Python "
-                        f"y verificado con Node", paso)
-        return True
-    if ver and ver[1][:80] != (error or "")[:80]:
-        # Este crash concreto YA se resolvió; queda otro error distinto.
-        # La guarda es progreso real: se CONSERVA (nunca empeora el archivo)
-        # y la cadena/puerta se ocupa del siguiente error.
-        tr.aviso(f"Python añadió una guarda en {nombre} ('if (!{var}) "
-                 f"return;'): ese crash quedó resuelto. Queda: "
-                 f"{ver[1][:110]}", paso)
-        return False
-    crear_archivo_ws(nombre, texto, sobrescribir=True)  # sin progreso: revertir
-    return False
 
 
-def _reparar_nulos_en_cadena(nombre, error, tr, paso, maximo: int = 3) -> bool:
-    """Encadena varias guardas defensivas en la misma pasada: los juegos del
-    modelo pequeño suelen leer null en 2-3 funciones seguidas (la pieza no
-    existe todavía). Devuelve True si el archivo termina verificado OK."""
-    actual = error or ""
-    for _intento in range(maximo):
-        m = re.search(r"l[íi]nea (\d+)", actual)
-        if not m or not _es_error_nulo(actual):
-            break
-        previo = actual
-        if _reparar_acceso_a_nulo(nombre, int(m.group(1)), actual, tr, paso):
-            return True
-        ver = _verificar_silencioso(nombre)
-        if not ver:
-            break
-        actual = ver[1]
-        if actual == previo:
-            break  # sin progreso: detener la cadena
-    ver = _verificar_silencioso(nombre)
-    return bool(ver and ver[0])
 
 
 def _variante_tramposa(cuerpo: str, lineas: list, r_ini: int, r_fin: int) -> str:
@@ -2230,8 +1697,6 @@ def _puerta_de_calidad(archivos: list, tr, paso, generar=None,
 
     ``es_api``: en Modo API código se añade la verificación de entrega extra
     (contrato de clases CSS↔JS y de handlers realmente definidos)."""
-    _auto_ensamblar_proyecto(archivos, tr, paso)
-    _auto_corregir_consistencia(archivos, tr, paso)
     problemas = _chequear_consistencia_proyecto(archivos)
     problemas += _chequear_completitud(archivos)
     if es_api:
@@ -2242,7 +1707,7 @@ def _puerta_de_calidad(archivos: list, tr, paso, generar=None,
                                               debe_detenerse,
                                               generar_alterno, presupuesto,
                                               objetivo)
-    if not problemas and es_api:
+    if not problemas:
         # Verificación REAL del proyecto: build, tests y smoke run con la
         # receta detectada. Si no hay evidencia, no se entrega.
         problemas += _verificacion_ejecutable(archivos, tr, paso)
@@ -2832,29 +2297,10 @@ _STOP_SEGUIMIENTO = frozenset((
 
 # Un follow-up exige verbo de edición O referencia explícita al proyecto;
 # si no, "hazme un juego de snake" parecería continuación del tetris anterior.
-_VERBOS_EDICION_SEGUIMIENTO = (
-    "agrega", "agregale", "agrégale", "añade", "anade", "edita", "modifica",
-    "cambia", "quita", "ponle", "mejora", "corrige", "arregla", "actualiza",
-    "agregar", "editar", "modificar", "cambiar", "quitar", "poner",
-    "mejorar", "corregir", "arreglar", "actualizar", "completa", "termina",
-    "continua", "continúa", "sigue ",
-)
 
 # Quejas/fallos: si el usuario dice que algo NO funciona, es una corrección
 # del proyecto existente aunque no use un verbo de edición explícito.
-_SEÑALES_PROBLEMA = (
-    "no funciona", "no funcina", "no sirve", "no corre", "no carga",
-    "no se ve", "no aparece", "no anda", "no va", "esta mal", "está mal",
-    "falla", "falló", "fallo", "se rompió", "se rompio", "rompiste",
-    "se ve mal", "se ve raro", "está roto", "esta roto", "no responde",
-    "no hace nada", "cuadrado negro", "pantalla negra", "broken",
-)
 
-_REFERENCIAS_PROYECTO = (
-    "hiciste", "creaste", "generaste", "anterior", "existentes", "existente",
-    "que hice", "que hicimos", "del proyecto", "al proyecto", "el juego que",
-    "mi juego", "mismo juego",
-)
 
 
 def _palabras_significativas(texto: str) -> set:
@@ -2862,68 +2308,15 @@ def _palabras_significativas(texto: str) -> set:
             if w not in _STOP_SEGUIMIENTO}
 
 
-def _es_seguimiento_de(objetivo: str, sesion: dict) -> bool:
-    """True si la petición actual edita el proyecto de la sesión previa.
-
-    El llamante ya comprobó que hay archivos en la sesión previa. Antes se
-    exigía solapamiento de palabras, así que "corrígelo" o "no funciona" NO se
-    trataban como corrección del proyecto y el modelo trabajaba a ciegas (sin
-    el contenido actual de los archivos). Ahora cualquier verbo de edición,
-    queja de fallo o referencia al proyecto cuenta como continuación.
-    """
-    low = _sin_acentos(objetivo).lower()
-    señales = (_VERBOS_EDICION_SEGUIMIENTO + _SEÑALES_PROBLEMA
-               + _REFERENCIAS_PROYECTO)
-    return any(_sin_acentos(s) in low for s in señales)
+def _es_seguimiento_de(objetivo, sesion):
+    from services.intent import detectar
+    return detectar(objetivo, sesion=sesion).seguimiento
 
 
-def _inyeccion_archivos_proyecto(archivos: list, max_por_archivo: int = 40000,
-                                 max_total: int = 150000) -> str:
-    """Contenido actual de los archivos del proyecto, con líneas numeradas.
-
-    Los números de línea permiten que el modelo edite con
-    ``[TOOL: editar | archivo: X | lineas: 10-20 | nuevo: ...]`` sin tener
-    que citar texto exacto (mucho más fácil para un modelo pequeño).
-    """
-    partes = []
-    total = 0
-    for nombre in archivos[:12]:
-        texto = _leer_texto_ws(str(nombre))
-        if not texto:
-            continue
-        lineas = texto.splitlines()
-        if len(texto) > max_por_archivo:
-            # conservar cabeza y cola (los edits típicos están en ambos extremos)
-            cabeza = lineas[:max(10, len(lineas) // 2)]
-            cola = lineas[-max(10, len(lineas) // 4):]
-            numeradas = [(i + 1, l) for i, l in enumerate(cabeza)]
-            numeradas.append((-1, "[...líneas intermedias omitidas; si las "
-                                   "NECESITAS usa leer con lineas: X-Y ...]"))
-            numeradas += [(len(lineas) - len(cola) + k + 1, l)
-                          for k, l in enumerate(cola)]
-        else:
-            numeradas = list(enumerate(lineas, start=1))
-        fragmento = "\n".join(
-            (f"{n:4d}| {l}" if n > 0 else f"     {l}") for n, l in numeradas)
-        if total + len(fragmento) > max_total:
-            break
-        total += len(fragmento)
-        partes.append(f"--- {nombre} (contenido ACTUAL, líneas numeradas) ---\n"
-                      f"{fragmento}")
-    if not partes:
-        return ""
-    return ("ARCHIVOS DEL PROYECTO EN TU CARPETA DE TRABAJO. La petición del "
-            "usuario es sobre ESTOS archivos: modifícalos con la tool editar "
-            "(ya tienes su contenido aquí; puedes releerlos si lo necesitas). "
-            "Dos formas de editar:\n"
-            "  a) POR LÍNEAS (preferida): [TOOL: editar | archivo: juego.js | "
-            "lineas: 45-50 | nuevo: ...] usando los números de la izquierda "
-            "(NO incluyas los números ni la barra en el texto nuevo).\n"
-            "  b) Por texto exacto: anterior: ... | nuevo: ...\n"
-            "Puedes leer completo o por rangos (lineas: X-Y) las veces que "
-            "haga falta; nada te impide releer.\n"
-            "NO crees archivos nuevos para lo mismo.\n\n"
-            + "\n\n".join(partes))
+def _inyeccion_archivos_proyecto(archivos, max_por_archivo=3000, max_total=8000, objetivo=""):
+    from services.context_budget import contexto_archivos
+    header = "ARCHIVOS DEL PROYECTO: usa editar para cambios; ejemplo lineas: 45-50.\n"
+    return header + contexto_archivos(archivos, _leer_texto_ws, objetivo, max(0, max_total - len(header)), max_por_archivo)
 
 
 _CLAVES_ARCHIVO_PARAM = ("nombre", "archivo", "file", "ruta", "path",
@@ -2999,7 +2392,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                    debe_detenerse=None, pedir_permiso=None, plan: Plan = None,
                    objetivo: str = "", generar_alterno=None,
                    presupuesto=None, es_api: bool = False,
-                   revisar_visual_cb=None) -> dict:
+                   revisar_visual_cb=None, es_codigo=None) -> dict:
     """Ejecuta el bucle. Devuelve {respuesta, pasos, plan, eventos, agotado, archivos}.
 
     ``generar_alterno``: canal opcional con OTRA temperatura para los reintentos
@@ -3064,7 +2457,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         except Exception as e:
             print(f"[ENTORNO] no pude detectar el proyecto: {e}")
 
-    es_construccion = _es_tarea_construccion(objetivo)
+    es_construccion = bool(es_codigo) if es_codigo is not None else _es_tarea_construccion(objetivo)
 
     # Follow-up sobre el proyecto existente: se inyecta el contenido ACTUAL de
     # sus archivos para que el modelo edite sin ir a ciegas (menos pasos, menos
@@ -3146,7 +2539,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
               "nuevo si de verdad falta.")
         scratch.append({"role": "system", "content": retomar})
         tr.contexto("Retomando proyecto existente", 0)
-        inyeccion = _inyeccion_archivos_proyecto(sesion_previa["archivos"])
+        inyeccion = _inyeccion_archivos_proyecto(sesion_previa["archivos"], objetivo=objetivo)
         if inyeccion:
             scratch.append({"role": "system", "content": inyeccion})
             tr.contexto("Archivos del proyecto inyectados (edición directa)", 0)
@@ -3769,33 +3162,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                             # el típico "getContext is not a function" se cura
                             # aquí mismo, sin gastar pasos del modelo.
                             arreglado = False
-                            if es_construccion:
-                                _auto_ensamblar_proyecto(list(archivos_tocados),
-                                                         tr, paso)
-                                _auto_corregir_consistencia(
-                                    list(archivos_tocados), tr, paso)
-                                m_rec = re.search(r"l[íi]nea (\d+)", ver[1])
-                                if ("call stack" in ver[1].lower() and m_rec):
-                                    _reparar_recursion_de_reinicio(
-                                        rel_real, int(m_rec.group(1)),
-                                        tr, paso)
-                                elif _es_error_nulo(ver[1]) and m_rec:
-                                    _reparar_nulos_en_cadena(
-                                        rel_real, ver[1], tr, paso)
-                                ver2 = _verificar_silencioso(rel_real)
-                                if ver2 and ver2[0]:
-                                    arreglado = True
-                                    tr.verificacion(
-                                        True, f"{rel_real}: OK tras el arreglo "
-                                        f"mecánico del HTML por Python", paso)
-                                    resultados.append(
-                                        f"[sistema] El error de {rel_real} "
-                                        f"venía del HTML (etiquetas/"
-                                        f"referencias): Python YA lo corrigió "
-                                        f"y {rel_real} verifica OK. NO "
-                                        f"reescribas estos archivos; continúa "
-                                        f"con lo pendiente o responde al "
-                                        f"usuario si terminaste.")
+                            # La detección no modifica la lógica: el modelo recibe el error.
                             if arreglado:
                                 archivos_rotos.pop(rel_real, None)
                             else:

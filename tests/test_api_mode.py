@@ -336,9 +336,9 @@ class RuteoAPITests(TestCase):
         with patch.object(self.mod, "obtener_chiste") as chiste_mock:
             texto, _ = self._capturar_llm("cuéntame un chiste")
         self.assertFalse(chiste_mock.called)
-        self.assertIn("pidió un chiste", texto)
+        self.assertIn("cuéntame un chiste", texto)
 
-    def test_chiste_con_api_no_arrastra_historial(self):
+    def test_chat_creativo_conserva_contexto_de_la_conversacion(self):
         from langchain_core.messages import HumanMessage as HM, AIMessage as AM
         self.mod.reiniciar_memoria()
         with self.mod._historial_lock:
@@ -346,8 +346,8 @@ class RuteoAPITests(TestCase):
             self.mod._historial_chat.append(AM(content="Lilligant es un Pokémon de tipo Planta."))
         try:
             texto, _ = self._capturar_llm("cuéntame un chiste")
-            self.assertNotIn("Lilligant", texto)
-            self.assertIn("pidió un chiste", texto)
+            self.assertIn("Lilligant", texto)
+            self.assertIn("cuéntame un chiste", texto)
         finally:
             self.mod.reiniciar_memoria()
 
@@ -520,6 +520,7 @@ class RuteoAPITests(TestCase):
         def cfg(*a, **k):
             c = dict(real_config(*a, **k))
             c["modo_api_chat"] = False
+            c["corregir_gramatica"] = True
             return c
 
         with patch.object(self.mod, "cargar_configuracion", side_effect=cfg), \
@@ -862,8 +863,7 @@ class RuteoAPITests(TestCase):
         texto = self._prompt_con_config(
             "¿qué es esporre el juego de galaxias?", api=True,
             vocab=["Spore", "Lilligant"])
-        self.assertIn("ENTENDER EL DICTADO", texto)
-        self.assertIn("PREGUNTAS EXPLICATIVAS", texto)
+        self.assertIn("¿qué es esporre el juego de galaxias?", texto)
         self.assertNotIn("TÉRMINOS QUE EL USUARIO SUELE USAR", texto)
 
     def test_local_prompt_sin_reglas_api(self):

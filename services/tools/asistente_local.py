@@ -185,7 +185,7 @@ def lineas_nuevas(previo: str, continuacion: str) -> int:
 
 
 def completar_codigo(texto: str, generar_continuacion, debe_detenerse=None,
-                     emitir=None, max_rondas=None) -> str:
+                     emitir=None, max_rondas=3) -> str:
     """Auto-continuación ILIMITADA hasta cerrar la cerca o que el usuario pare.
 
     ``generar_continuacion(ancla) -> str`` produce la continuación. El único

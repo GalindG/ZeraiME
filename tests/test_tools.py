@@ -521,10 +521,10 @@ class BucleTests(TestCase):
         self.assertIn("dos", out2)
         self.assertNotIn("uno", out2)
 
-    def test_followup_continuacion_es_construccion(self):
-        self.assertTrue(self.mod._es_tarea_construccion(
-            "pero terminalo, continua"))
-        self.assertTrue(self.mod._es_tarea_construccion("corrige los autos"))
+    def test_followup_requiere_evidencia_de_un_proyecto(self):
+        self.assertFalse(self.mod._es_tarea_construccion("corrige los autos"))
+        self.mod.cache_proyecto.guardar_sesion({"objetivo": "crea programa", "archivos": ["app.js"]})
+        self.assertTrue(self.mod._es_tarea_construccion("pero terminalo, continua"))
 
     def _escribir_proyecto_roto(self):
         with open(os.path.join(self.tmp.name, "index.html"), "w",
@@ -666,7 +666,8 @@ class BucleTests(TestCase):
         self.assertFalse(self.mod._es_error_de_conexion(
             api.ErrorAPI("La API respondió 401: invalid api key")))
 
-    def test_construccion_reconoce_acentos(self):
+    def test_construccion_reconoce_acentos_con_contexto(self):
+        self.mod.cache_proyecto.guardar_sesion({"objetivo": "crea programa", "archivos": ["app.js"]})
         self.assertTrue(self.mod._es_tarea_construccion("corrígelo"))
         self.assertTrue(self.mod._es_tarea_construccion("arréglalo porfa"))
 
@@ -1138,47 +1139,7 @@ class AutoCorreccionConsistenciaTests(TestCase):
         self._patch.start()
         self.addCleanup(self._patch.stop)
 
-    def test_div_a_canvas_automatico(self):
-        html = ('<!DOCTYPE html>\n<html><body>\n'
-                '<div id="game-board"></div>\n'
-                '<script src="juego.js"></script>\n</body></html>')
-        js = ("let board = document.getElementById('game-board');\n"
-              "let ctx = board.getContext('2d');\n")
-        with open(os.path.join(self.tmp.name, "index.html"), "w",
-                  encoding="utf-8") as fh:
-            fh.write(html)
-        with open(os.path.join(self.tmp.name, "juego.js"), "w",
-                  encoding="utf-8") as fh:
-            fh.write(js)
-        tr = self.traza.Traza(guardar_log=False)
-        corregidos = self.mod._auto_corregir_consistencia(
-            ["index.html", "juego.js"], tr, 1)
-        self.assertEqual(corregidos, ["index.html"])
-        nuevo = open(os.path.join(self.tmp.name, "index.html"),
-                     encoding="utf-8").read()
-        self.assertIn('<canvas id="game-board">', nuevo)
-        self.assertIn("</canvas>", nuevo)
-        self.assertNotIn("<div", nuevo)
-        # y el chequeo ya no reporta problemas
-        self.assertEqual(
-            self.mod._chequear_consistencia_proyecto(["index.html", "juego.js"]),
-            [])
 
-    def test_canvas_intacto_no_se_toca(self):
-        html = ('<html><body><canvas id="c" width="300" height="600"></canvas>'
-                '<script src="g.js"></script></body></html>')
-        js = "document.getElementById('c').getContext('2d');"
-        with open(os.path.join(self.tmp.name, "a.html"), "w",
-                  encoding="utf-8") as fh:
-            fh.write(html)
-        with open(os.path.join(self.tmp.name, "g.js"), "w",
-                  encoding="utf-8") as fh:
-            fh.write(js)
-        tr = self.traza.Traza(guardar_log=False)
-        self.assertEqual(
-            self.mod._auto_corregir_consistencia(["a.html", "g.js"], tr, 1), [])
-        self.assertEqual(open(os.path.join(self.tmp.name, "a.html"),
-                              encoding="utf-8").read(), html)
 
     def test_similitud_contenido(self):
         f = self.cat._similitud_contenido
@@ -1399,44 +1360,9 @@ class PuertaCalidadTests(TestCase):
             f("let i = document.getElementById('edad'); i.value = 3;"),
             {"edad"})
 
-    def test_ensamblar_inserta_link_script_canvas(self):
-        self._escribir("index.html",
-                       "<!DOCTYPE html><html><head><title>t</title></head>"
-                       "<body><script src=\"juego.js\"></script></body></html>")
-        self._escribir("estilos.css", "body { margin: 0; }")
-        self._escribir("juego.js",
-                       "let c = document.getElementById('tablero');\n"
-                       "let ctx = c.getContext('2d');\n")
-        modificados = self.mod._auto_ensamblar_proyecto(
-            ["index.html", "estilos.css", "juego.js"], self.tr, 1)
-        self.assertEqual(modificados, ["index.html"])
-        nuevo = self._leer("index.html")
-        self.assertIn('<link rel="stylesheet" href="estilos.css">', nuevo)
-        self.assertIn('<canvas id="tablero"></canvas>', nuevo)
-        # el canvas DEBE ir antes del script (el DOM existe cuando JS corre)
-        self.assertLess(nuevo.index('<canvas id="tablero">'),
-                        nuevo.index('<script src="juego.js">'))
-        # idempotente: segunda pasada no vuelve a modificar
-        self.assertEqual(self.mod._auto_ensamblar_proyecto(
-            ["index.html", "estilos.css", "juego.js"], self.tr, 2), [])
 
-    def test_auto_corregir_no_toca_span_de_marcador(self):
-        self._escribir("h.html",
-                       '<html><body><span id="score">0</span>'
-                       '<div id="board"></div>'
-                       '<script src="g.js"></script></body></html>')
-        self._escribir("g.js",
-                       "let s = document.getElementById('score');\n"
-                       "s.textContent = '1';\n"
-                       "let b = document.getElementById('board');\n"
-                       "let ctx = b.getContext('2d');\n")
-        self.mod._auto_corregir_consistencia(["h.html", "g.js"], self.tr, 1)
-        nuevo = self._leer("h.html")
-        self.assertIn('<span id="score">', nuevo)
-        self.assertIn('<canvas id="board">', nuevo)
-        self.assertNotIn('<div id="board">', nuevo)
 
-    def test_puerta_autocorrige_div_y_queda_limpia(self):
+    def test_puerta_reporta_contrato_incorrecto_sin_inventar_etiquetas(self):
         self._escribir("i.html",
                        '<html><body><div id="c"></div>'
                        '<script src="j.js"></script></body></html>')
@@ -1446,8 +1372,8 @@ class PuertaCalidadTests(TestCase):
                        "ctx.fillRect(0, 0, 10, 10);\n")
         problemas = self.mod._puerta_de_calidad(["i.html", "j.js"],
                                                 self.tr, 1)
-        self.assertEqual(problemas, [])
-        self.assertIn('<canvas id="c">', self._leer("i.html"))
+        self.assertTrue(any("getContext" in p for p in problemas))
+        self.assertIn('<div id="c">', self._leer("i.html"))
 
     def test_puerta_detecta_js_roto_con_node(self):
         if not self.vjs.node_disponible():
@@ -1676,25 +1602,7 @@ class ReferenciasColgantesTests(TestCase):
                   encoding="utf-8") as fh:
             fh.write(texto)
 
-    def test_script_colgante_se_redirige_al_unico_candidato(self):
-        html = ('<html><body><canvas id="c"></canvas>'
-                '<script src="juego.js"></script></body></html>')
-        self._escribir("i.html", html)
-        self._escribir("tetris.js", "let x = 1;")
-        nuevos = self.mod._reparar_referencias_colgantes(
-            {"i.html": html}, {}, {"tetris.js": "let x = 1;"}, self.tr, 1)
-        self.assertIn('src="tetris.js"', nuevos["i.html"])
-        self.assertNotIn("juego.js", nuevos["i.html"])
 
-    def test_sin_candidato_unico_no_toca(self):
-        html = '<html><body><script src="faltan.js"></script></body></html>'
-        self._escribir("i.html", html)
-        self._escribir("a.js", "let x = 1;")
-        self._escribir("b.js", "let y = 2;")
-        nuevos = self.mod._reparar_referencias_colgantes(
-            {"i.html": html}, {},
-            {"a.js": "let x = 1;", "b.js": "let y = 2;"}, self.tr, 1)
-        self.assertIn("faltan.js", nuevos["i.html"])
 
     def test_mensaje_correccion_incluye_contexto_y_plantilla(self):
         self._escribir("app.js", "let a = 1;\nlet b = 2;\nlet c = 3;\n"
@@ -1742,22 +1650,6 @@ class ParserYCanvasDimsTests(TestCase):
         limpio = self.proto.limpiar_bloques(texto)
         self.assertNotIn("[/TOOL", limpio)
 
-    def test_canvas_dimensionado_desde_css(self):
-        html = ('<html><head><style>#tetris { width: 200px; height: 400px; '
-                'border: 1px solid black; }</style></head>'
-                '<body><canvas id="tetris"></canvas>'
-                '<script src="t.js"></script></body></html>')
-        with open(os.path.join(self.tmp.name, "g.html"), "w",
-                  encoding="utf-8") as fh:
-            fh.write(html)
-        with open(os.path.join(self.tmp.name, "t.js"), "w",
-                  encoding="utf-8") as fh:
-            fh.write("let x = 1;")
-        self.mod._auto_ensamblar_proyecto(["g.html", "t.js"], self.tr, 1)
-        nuevo = open(os.path.join(self.tmp.name, "g.html"),
-                     encoding="utf-8").read()
-        self.assertIn('width="200"', nuevo)
-        self.assertIn('height="400"', nuevo)
 
     def test_arnes_reporta_recursion_infinita(self):
         if not self.vjs.node_disponible():
@@ -1831,7 +1723,7 @@ class CorreccionQuirurgicaTests(TestCase):
 
         problemas = self.mod._puerta_de_calidad(["g.js"], self.tr, 1,
                                                 generar=generar)
-        self.assertEqual(problemas, [])
+        self.assertTrue(all("No pude verificar ejecutando" in p for p in problemas), problemas)
         nuevo = open(os.path.join(self.tmp.name, "g.js"),
                      encoding="utf-8").read()
         self.assertIn("console.log", nuevo)
@@ -1925,7 +1817,7 @@ class ArregloMecanicoEnEscrituraTests(TestCase):
         self.assertEqual(f("[3-9]", "range"), (3, 9))
         self.assertEqual(f("7:12", "range"), (7, 12))
 
-    def test_div_se_convierte_en_canvas_al_escribir_el_js(self):
+    def test_diagnostico_no_cambia_etiquetas_por_su_cuenta(self):
         if not self.vjs.node_disponible():
             self.skipTest("node no disponible")
         html = ('<html><body><div id="board"></div>'
@@ -1946,9 +1838,9 @@ class ArregloMecanicoEnEscrituraTests(TestCase):
             emitir=eventos.append, objetivo="hazme un juego", max_pasos=6)
         nuevo_html = open(os.path.join(self.tmp.name, "a.html"),
                           encoding="utf-8").read()
-        self.assertIn('<canvas id="board">', nuevo_html)
-        self.assertNotIn("<div", nuevo_html)
-        self.assertNotIn("AVISO IMPORTANTE", res["respuesta"])
+        self.assertIn('<div id="board">', nuevo_html)
+        self.assertNotIn("<canvas", nuevo_html)
+        self.assertTrue(any(e.get("tipo") == "verificacion" and not e.get("ok") for e in eventos))
 
 class RangoFuncionTests(TestCase):
     @classmethod
@@ -1976,74 +1868,6 @@ class RangoFuncionTests(TestCase):
         self.assertEqual(v[0][0], 2)
         self.assertEqual(v[0][1], 8)
 
-class RecursionMecanicaTests(TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.mod = importar("services.tools.bucle", cls)
-        cls.vjs = importar("services.tools.verificador_js", cls)
-        cls.traza = importar("services.tools.traza", cls)
-        cls.ws = importar("utils.workspace", cls)
-        cls.cat = importar("services.tools.catalogo", cls)
-        cls.cat.registrar_catalogo()
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self._patch = patch.object(
-            self.ws, "cargar_configuracion",
-            return_value={"ruta_archivos": self.tmp.name})
-        self._patch.start()
-        self.addCleanup(self._patch.stop)
-        self.tr = self.traza.Traza(guardar_log=False)
-
-    def test_repara_bucle_de_juego_con_guarda(self):
-        if not self.vjs.node_disponible():
-            self.skipTest("node no disponible")
-        js = (
-            "let pieza = null;\n"
-            "let tablero = [0, 0, 0, 0];\n"
-            "function nueva() { return 1; }\n"
-            "function puede() { return pieza !== null && pieza < 3; }\n"
-            "function bucle() {\n"
-            "    if (!pieza) {\n"
-            "        pieza = nueva();\n"
-            "    }\n"
-            "    pieza += 1;\n"
-            "    if (puede()) {\n"
-            "        setTimeout(bucle, 10);\n"
-            "    } else {\n"
-            "        bucle();\n"
-            "    }\n"
-            "}\n"
-            "bucle();\n")
-        with open(os.path.join(self.tmp.name, "s.js"), "w",
-                  encoding="utf-8") as fh:
-            fh.write(js)
-        ok_antes, det = self.vjs.verificar_js(js, "")
-        self.assertFalse(ok_antes)
-        self.assertIn("call stack", det.lower())
-        import re as _re
-        m = _re.search(r"l[íi]nea (\d+)", det)
-        reparado = self.mod._reparar_recursion_de_reinicio(
-            "s.js", int(m.group(1)), self.tr, 1)
-        self.assertTrue(reparado)
-        nuevo = open(os.path.join(self.tmp.name, "s.js"),
-                     encoding="utf-8").read()
-        self.assertIn("pieza = null;", nuevo)
-        ok_despues, det2 = self.vjs.verificar_js(nuevo, "")
-        self.assertTrue(ok_despues, det2)
-
-    def test_no_toca_funciones_sin_guarda(self):
-        js = ("function f(n) {\n"
-              "    if (n <= 0) { return; }\n"
-              "    f(n);\n"   # recursion sin guarda de estado nullable
-              "}\n"
-              "f(5);\n")
-        with open(os.path.join(self.tmp.name, "r.js"), "w",
-                  encoding="utf-8") as fh:
-            fh.write(js)
-        self.assertFalse(self.mod._reparar_recursion_de_reinicio(
-            "r.js", 3, self.tr, 1))
 
 class NumerosLineaTests(TestCase):
     @classmethod
@@ -2314,80 +2138,6 @@ class PrevioSanoTests(TestCase):
         self.assertFalse(self.mod._contenido_previo_sano(
             "def f(:\n", "x.py"))
 
-class ReparadorNuloTests(TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.mod = importar("services.tools.bucle", cls)
-        cls.vjs = importar("services.tools.verificador_js", cls)
-        cls.traza = importar("services.tools.traza", cls)
-        cls.ws = importar("utils.workspace", cls)
-        cls.cat = importar("services.tools.catalogo", cls)
-        cls.cat.registrar_catalogo()
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self._patch = patch.object(
-            self.ws, "cargar_configuracion",
-            return_value={"ruta_archivos": self.tmp.name})
-        self._patch.start()
-        self.addCleanup(self._patch.stop)
-        self.tr = self.traza.Traza(guardar_log=False)
-
-    def test_inserta_guarda_defensiva_y_verifica(self):
-        if not self.vjs.node_disponible():
-            self.skipTest("node no disponible")
-        js = ("let pieza = null;\n"
-              "function dibujar() {\n"
-              "    pieza.shape.forEach((f) => f);\n"
-              "}\n"
-              "dibujar();\n")
-        with open(os.path.join(self.tmp.name, "n.js"), "w",
-                  encoding="utf-8") as fh:
-            fh.write(js)
-        ok0, det0 = self.vjs.verificar_js(js, "")
-        self.assertFalse(ok0)
-        self.assertTrue(self.mod._es_error_nulo(det0), det0)
-        import re as _re
-        numero = int(_re.search(r"l[íi]nea (\d+)", det0).group(1))
-        reparado = self.mod._reparar_acceso_a_nulo("n.js", numero, det0,
-                                                   self.tr, 1)
-        self.assertTrue(reparado)
-        nuevo = open(os.path.join(self.tmp.name, "n.js"),
-                     encoding="utf-8").read()
-        self.assertIn("if (!pieza) { return; }", nuevo)
-        ok1, det1 = self.vjs.verificar_js(nuevo, "")
-        self.assertTrue(ok1, det1)
-
-    def test_no_repara_si_no_hay_funcion(self):
-        js = "let x = null;\nx.valor.foo();\n"
-        with open(os.path.join(self.tmp.name, "t.js"), "w",
-                  encoding="utf-8") as fh:
-            fh.write(js)
-        self.assertFalse(self.mod._reparar_acceso_a_nulo(
-            "t.js", 2, "Cannot read properties of null (reading 'foo')",
-            self.tr, 1))
-
-    def test_cadena_de_guardas_null(self):
-        if not self.vjs.node_disponible():
-            self.skipTest("node no disponible")
-        js = ("let a = null;\n"
-              "let b = null;\n"
-              "function f1() { return a.x; }\n"
-              "function f2() { return b.y; }\n"
-              "f1();\n"
-              "f2();\n")
-        with open(os.path.join(self.tmp.name, "c.js"), "w",
-                  encoding="utf-8") as fh:
-            fh.write(js)
-        ok0, det0 = self.vjs.verificar_js(js, "")
-        self.assertFalse(ok0)
-        reparado = self.mod._reparar_nulos_en_cadena("c.js", det0, self.tr, 1)
-        self.assertTrue(reparado)
-        nuevo = open(os.path.join(self.tmp.name, "c.js"),
-                     encoding="utf-8").read()
-        self.assertIn("if (!a) { return; }", nuevo)
-        self.assertIn("if (!b) { return; }", nuevo)
 
 class RegeneracionBestOfNTests(TestCase):
     @classmethod
@@ -2619,27 +2369,6 @@ class TodoterrenoTests(TestCase):
         self.assertTrue(f("undefined reference to `main'"))
         self.assertFalse(f("error: ';' expected"))
 
-    def test_elementos_faltantes_por_uso(self):
-        html = '<html><body><script src="app.js"></script></body></html>'
-        js = ("const err = document.getElementById('msg-error');\n"
-              "err.textContent = 'x';\n"
-              "const campo = document.getElementById('campo');\n"
-              "campo.value = '1';\n"
-              "document.getElementById('boton').addEventListener('click', f);\n"
-              "function f() {}\n"
-              "const c = document.getElementById('lienzo');\n"
-              "c.getContext('2d');\n")
-        self._escribir("p.html", html)
-        self._escribir("app.js", js)
-        self.mod._auto_ensamblar_proyecto(["p.html", "app.js"], self.tr, 1)
-        nuevo = open(os.path.join(self.tmp.name, "p.html"),
-                     encoding="utf-8").read()
-        self.assertIn('<div id="msg-error">', nuevo)
-        self.assertIn('<input id="campo"', nuevo)
-        self.assertIn('<button id="boton">', nuevo)
-        self.assertIn('<canvas id="lienzo">', nuevo)
-        self.assertLess(nuevo.index('<canvas id="lienzo">'),
-                        nuevo.index('<script src="app.js">'))
 
     def test_anuncia_continuacion(self):
         f = self.mod._anuncia_continuacion

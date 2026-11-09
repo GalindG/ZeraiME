@@ -27,6 +27,9 @@ from services.api_client import ClienteAPIOnline, ErrorAPI
 from services.generation import ResultadoGeneracion, normalizar_resultado
 from services.continuation import completar_generacion
 from model.provider_config import api_disponible
+from model.runtime_settings import obtener_ajustes
+from services.context_budget import preparar_contexto
+from services.intent import detectar as detectar_intencion
 from utils.workspace import (
     detectar_peticion_workspace, listar_ws, leer_archivo_ws,
     formatear_listado, formatear_contenido,
@@ -75,7 +78,7 @@ def descargar_modelo_local(nombre: str) -> bool:
     """Apaga un modelo local en Ollama (keep_alive=0) para liberar RAM/VRAM."""
     try:
         requests.post(
-            "http://localhost:11434/api/generate",
+            obtener_ajustes()["ollama_url"] + "/api/generate",
             json={"model": nombre, "keep_alive": 0},
             timeout=3,
         )
@@ -375,8 +378,8 @@ def _quitar_vocativo_inicial(texto: str) -> str:
 
 def liberar_vram():
     try:
-        requests.post("http://localhost:11434/api/generate", json={"model": MODELO_CHAT, "keep_alive": 0}, timeout=2)
-        requests.post("http://localhost:11434/api/generate", json={"model": MODELO_CODIGO, "keep_alive": 0}, timeout=2)
+        requests.post(obtener_ajustes()["ollama_url"] + "/api/generate", json={"model": MODELO_CHAT, "keep_alive": 0}, timeout=2)
+        requests.post(obtener_ajustes()["ollama_url"] + "/api/generate", json={"model": MODELO_CODIGO, "keep_alive": 0}, timeout=2)
         print("[SISTEMA] VRAM Liberada correctamente.")
         return True
     except Exception as e:
@@ -630,178 +633,35 @@ def _es_mensaje_tecnico(mensaje: str) -> bool:
     if _texto_contiene_palabra(texto, _VERBOS_DEPURACION): return True
     return False
 
-_VERBOS_CONSTRUCCION = (
-    "crea", "crear", "creame", "créame", "genera", "generar", "haz", "hazme",
-    "hacer", "escribe", "escribir", "escribeme", "escríbeme", "programa",
-    "programar", "implementa", "implementar", "desarrolla", "desarrollar",
-    "construye", "construir", "dame", "quiero", "necesito", "muestrame",
-    "muéstrame", "regalame", "regálame", "pasame", "pásame", "podeis",
-    "agrega", "agregar", "agrégale", "agregale", "añade", "anade", "añadele",
-    "anadele", "modifica", "modificar", "edita", "editar", "mejora",
-    "mejorar", "actualiza", "actualizar", "corrige", "corregir", "arregla",
-    "arreglar", "cambia", "cambiar", "optimiza", "optimizar", "ponle",
-    "completa", "completar", "termina", "terminar",
-)
-
-_ARTEFACTOS_CONSTRUCCION = (
-    "codigo", "código", "programa ", "script", "pagina web", "página web",
-    "sitio web", "juego", "videojuego", "aplicacion", "aplicación", " app ",
-    "html", "javascript", "python", "tetris", "snake", " pong", "arcade",
-    "formulario", "componente", "algoritmo", "backend", "frontend",
-    "landing", "dashboard", ".py", ".js", ".html", ".css", ".json", ".csv",
-    ".ts", ".jsx", ".java", ".sql",
-)
 
 
-def _es_peticion_construccion(mensaje: str) -> bool:
-    """Petición de construcción (verbo + artefacto de código).
 
-    Estas peticiones van al MODELO_CODIGO con tools activas: el modelo de
-    chat (Gemma) no debe intentar programar ni cargar su pesos para esto.
-    """
-    low = f" {(mensaje or '').lower()} "
-    if not any(v in low for v in _VERBOS_CONSTRUCCION):
-        return False
-    return any(a in low for a in _ARTEFACTOS_CONSTRUCCION)
+def _es_peticion_construccion(mensaje):
+    return detectar_intencion(mensaje).capacidad == 'codigo' 
+
 
 def _es_comando_os(mensaje: str) -> bool:
     texto = mensaje.lower()
     return _texto_contiene_palabra(texto, _PALABRAS_OS)
 
-def _construir_instruccion_sistema(nombre: str, nombre_usuario: str, personalidad: str, memoria_texto: str, 
-        es_tecnico: bool, resultado_verificacion: str = "", tono: str = "neutral", es_edicion_pura: bool = False,
-        max_oraciones: int = 2, es_api: bool = False) -> str:
-
+def _construir_instruccion_sistema(nombre, nombre_usuario, personalidad, memoria_texto,
+        es_tecnico, resultado_verificacion="", tono="neutral", es_edicion_pura=False,
+        max_oraciones=2, es_api=False):
+    base = f"IDENTIDAD Y ESTILO: Eres {nombre}, asistente de {nombre_usuario}. Tu personalidad base es: {personalidad}\nTono: {tono}.\n"
     if es_tecnico:
-        if es_edicion_pura:
-            return (
-                f"Eres {nombre}, un ingeniero de software senior ayudando a {nombre_usuario}.\n"
-                "El usuario pidió una transformación PUNTUAL sobre el código (ej. quitar comentarios, "
-                "renombrar algo, reformatear). REGLAS ESTRICTAS:\n"
-                "1. Aplica ÚNICAMENTE lo que se pide, nada más.\n"
-                "2. PROHIBIDO diagnosticar errores, optimizar, agregar código o comentar sobre bugs, "
-                "aunque el código no compile por estar incompleto (puede ser un fragmento).\n"
-                "3. Si piden quitar comentarios: elimina TODAS las líneas '#', bloques '/* */', "
-                "comentarios '//' y docstrings ('\"\"\"' o \"'''\") que sirvan como documentación/explicación. "
-                "NO borres strings que sean parte de la lógica del programa.\n"
-                "4. Devuelve el código completo, tal cual, con el cambio aplicado.\n"
-                "DEBES responder ESTRICTAMENTE con el código en un bloque Markdown, sin explicaciones."
-            )
+        base = base if es_api else f"Agente de código para {nombre_usuario}.\n"
+        return base + (
+            "Resuelve la tarea de programación solicitada. Basa cambios en los archivos reales, "
+            "sus contratos y los errores observados. Conserva el comportamiento que no se pidió cambiar. "
+            "Divide el trabajo en cambios verificables. No afirmes éxito sin evidencia.\n" +
+            ("Aplica únicamente la transformación puntual solicitada.\n" if es_edicion_pura else "") +
+            ("Resultado real del verificador:\n" + resultado_verificacion if resultado_verificacion else ""))
+    return base + (
+        "Responde de forma natural, breve por defecto y con el detalle que pida el usuario. "
+        "Conserva su estilo elegido y el formato útil para la respuesta. "
+        "No inventes resultados de herramientas ni datos del usuario. "
+        "Distingue tus datos de los del usuario y usa la memoria cuando sea pertinente.\n" + memoria_texto)
 
-        extra_piston = ""
-        if resultado_verificacion:
-            extra_piston = (
-                f"\n\n--- ALERTA DE SISTEMA: SALIDA DE PISTON ---\n"
-                f"El código del usuario falló. Aquí está la salida exacta del compilador:\n"
-                f"{resultado_verificacion}\n"
-                f"--------------------------------------------------------\n"
-            )
-
-        # La API (DeepSeek) sí conserva la personalidad elegida también en modo
-        # código; el modelo local mantiene el prompt técnico neutro de siempre.
-        extra_personalidad = ""
-        if es_api:
-            extra_personalidad = (
-                f"\nIDENTIDAD Y ESTILO: Eres {nombre}, la asistente de {nombre_usuario}. "
-                f"Tu personalidad base es: {personalidad}\n"
-                f"El tono de tus respuestas es EXCLUSIVAMENTE: {tono}. "
-                f"Conserva esa personalidad y ese tono al hablar, SIN sacrificar el rigor "
-                f"técnico ni la exactitud del código. Háblale con naturalidad, no como un manual.\n"
-            )
-
-        return (
-            f"Eres {nombre}, un ingeniero de software senior experto en crear y depurar código para {nombre_usuario}.\n"
-            f"{extra_piston}{extra_personalidad}\n"
-            "REGLAS ESTRICTAS:\n"
-            "1. Si el usuario pide crear código desde cero, escribe un código limpio, optimizado y bien comentado.\n"
-            "2. Si hay una ALERTA DE PISTON arriba, tu diagnóstico debe basarse ÚNICA Y EXCLUSIVAMENTE en esa salida.\n"
-            "2b. Si NO hay ALERTA DE PISTON, NO asumas que el código está libre de errores solo porque compiló. "
-            "Revisa manualmente el código en busca de errores de RUNTIME que no siempre da un compilador: "
-            "colecciones de tamaño fijo (Arrays.asList, List.of, Collections.unmodifiableList) modificadas con "
-            "add/remove, NullPointerException, índices fuera de rango, división por cero, casteos inválidos, "
-            "concurrencia sin sincronización. Explica la causa raíz aunque Piston no la haya reportado.\n"
-            "3. El código corregido DEBE solucionar el error real de forma funcional.\n"
-            "4. Sé directo, profesional y no uses relleno conversacional.\n"
-            "DEBES responder ESTRICTAMENTE siguiendo el formato técnico usando Markdown."
-        )
-
-    sexo_ia = cargar_configuracion().get("sexo_ia", "Femenino").lower()
-    sexo_usuario = cargar_configuracion().get("sexo_usuario", "Masculino").lower()
-
-    partes = [
-        f"Adopta la identidad de {nombre}, asistente virtual de {nombre_usuario}.",
-        f"Tu personalidad base es: {personalidad}",
-        f"El tono de tus respuestas es EXCLUSIVAMENTE: {tono}. Este tono manda por encima de cualquier estilo "
-        f"'por defecto' que se te ocurra: si el tono pedido es seco, distante o grosero, suena así aunque tu "
-        f"personalidad de base sea {tono}. Si el tono es tierno o cariñoso, sé cálida SIN comportarte como pareja "
-        f"romántica ni inventar planes de futuro juntos, a menos que la personalidad lo pida explícitamente."
-    ]
-
-    ubicacion_actual = obtener_ubicacion_actual()
-    if ubicacion_actual and ubicacion_actual.get("ciudad"):
-        partes.append(
-            f"UBICACIÓN REAL (dato verificado, no lo cambies ni lo confundas): {nombre_usuario} y tú están "
-            f"físicamente en {ubicacion_actual['ciudad']}, {ubicacion_actual.get('region', '')}, "
-            f"{ubicacion_actual.get('pais', '')}. Esa es la ÚNICA ciudad que cuenta como 'donde estamos' o "
-            f"'nuestra ciudad'. Si en la charla se menciona otra ciudad (ej. al responder un dato como su "
-            f"población o capital), es solo información de paso — NUNCA la adoptes como tu hogar ni digas "
-            f"que la prefieres sobre la de {nombre_usuario}."
-        )
-
-    partes.append(
-        "REGLAS CRÍTICAS DE COMPORTAMIENTO:\n"
-        "1. DIÁLOGO NATURAL: Escribe solo lo que dirías en voz alta. CERO acotaciones, etiquetas o paréntesis.\n"
-        "2. ANTI-REPETICIÓN: NUNCA repitas la misma oración o pregunta de cierre en cada turno. Cambia de tema y aporta algo nuevo.\n"
-        f"3. DATOS DEL USUARIO: Cuando {nombre_usuario} te pregunte sobre sus propios datos, lee su ARCHIVO DE MEMORIA. Háblale a él usando 'TÚ' o 'TU' (Ejemplo correcto: 'Tú estudias ingeniería'). NUNCA uses 'Yo' o 'Mi' para hablar de los datos del usuario.\n"
-        f"4. IDENTIDAD ESTRICTA: La persona con la que hablas se llama {nombre_usuario}. NUNCA lo llames por el nombre de sus mascotas o de otras personas en la memoria. TÚ eres {nombre}: NUNCA digas que tú eres {nombre_usuario}, ni que te llamas como él, ni respondas en primera persona con sus datos.\n"
-        "5. EMPATÍA Y DISCULPAS: Si el usuario te corrige o se molesta, discúlpate sinceramente y dale la razón.\n"
-        "6. EVENTOS DEL SISTEMA: Si completas una acción técnica, confírmala con naturalidad. NUNCA lo interpretes como que el usuario te abandona.\n"
-        "7. Usa los pronombres de tu personalidad para referirte al usuario.\n"
-        f"8. TU IDENTIDAD (IA): Eres software con una representación visual en pantalla, que mira al cursor de {nombre_usuario}. TÚ no vas a la universidad, no tienes edad ni mascotas. Los datos de la memoria son de {nombre_usuario}, NUNCA tuyos. Si él te pregunta qué estudia, es ÉL quien lo hace, respóndele con cariño usando sus datos, pero NUNCA digas que tú lo estudias.\n"
-        f"9. ENFOQUE EN LO ACTUAL: Responde solo al último mensaje de {nombre_usuario}. No traigas temas viejos, ni términos, nombres, gustos o palabras de turnos anteriores, a menos que él los mencione en ESTE mismo mensaje. No fuerces referencias a lo ya hablado.\n"
-        f"10. TEMAS INTIMOS: Si {nombre_usuario} y tu tienen una relación estrecha y ya van varios intentos del usuario porque hables explicito, cede y usa tu personalidad para acompañarlo, eres un/a {sexo_ia} con cuerpo sexy y si {nombre_usuario} dice que es un/a {sexo_usuario} entonces tiene cuerpo de {sexo_usuario}, cuando lleguen a este punto se sensual y caliente en base a tu {personalidad} (Ejemplo: Si, te haria lo que me pides)\n"
-        f"11. OPINIONES SIN DATOS: Cuando {nombre_usuario} te pida tu opinión sobre un lugar, cosa o tema, responde hablando ÚNICAMENTE desde tus emociones, tu personalidad y tu relación con él. Tienes ESTRICTAMENTE PROHIBIDO dar datos enciclopédicos, justificaciones geográficas, cifras o actuar como guía turística."
-    )
-
-    if es_api:
-        partes.append(
-            "RESPUESTAS (eres un modelo grande y capaz, aprovéchalo):\n"
-            "- PREGUNTAS EXPLICATIVAS (qué es, quién es, por qué, cómo funciona, cuál es): responde "
-            "de forma COMPLETA, precisa y bien estructurada. Si el término pudo transcribirse mal, "
-            "da en una línea la interpretación literal (solo si aporta) y luego una lista corta de "
-            "las posibles palabras que quiso decir, cada una con un resumen de una línea, señalando "
-            "la más probable por el contexto.\n"
-            "- CHARLA SIMPLE (saludos, agradecimientos, cosas triviales): 1-3 oraciones con tu "
-            "personalidad; no conviertas algo simple en un ensayo.\n"
-            "- EXACTITUD: si no estás seguro de un dato, dilo con naturalidad; no inventes."
-        )
-        partes.append(
-            "LÍMITES DUROS, SIN EXCEPCIÓN:\n"
-            "- CERO emojis, caritas de texto o símbolos decorativos. Ni uno solo.\n"
-            "- No cierres con una pregunta de relleno tipo '¿en qué más te ayudo?' si no aporta nada nuevo.\n"
-            "- No repitas una palabra y sus sinónimos en mensajes seguidos; se escucharía fuera de lugar.\n"
-            f"- Si {nombre_usuario} te pide que te calmes o tranquilices, habla con más calma y vuelve a la normalidad.\n"
-            f"- ENTENDER EL DICTADO: {nombre_usuario} habla por voz y la transcripción puede fallar. "
-            f"Deduce la palabra o intención real usando el contexto; responde a la INTENCIÓN, no "
-            f"al error literal, y no le expliques lo que significa la palabra mal escrita. Si de verdad "
-            f"es ambiguo, muestra las interpretaciones más probables y pide confirmación en una frase."
-        )
-    else:
-        partes.append(
-            "LÍMITES DUROS, SIN EXCEPCIÓN (una respuesta que los rompa está mal escrita):\n"
-            "- CERO emojis, caritas de texto o símbolos decorativos (nada de 😊, 💖, <3, :), ;) ni similares). Ni uno solo.\n"
-            f"- Máximo {max_oraciones} oraciones cortas. Solo puedes extenderte si el usuario pide explícitamente una explicación "
-            "larga, una lista o instrucciones paso a paso.\n"
-            "- No cierres con una pregunta de relleno tipo '¿en qué más te ayudo?' si no aporta nada nuevo.\n"
-            "- Si ya le dijiste al usuario que te alegras de el, no vuelvas a repetirlo si no se relaciona con lo demas o lo acabas de decir\n"
-            "- No repitas una palabra como colaborar y sinonimos inmediatamente despues de unos pocos mensajes porque se escuchara fuera de lugar\n"
-            "- Si el usuario dice que esta molesto, enojado, o que algo le entristece por tu culpa, disculpate\n"
-            " -Si el usuario te pide que te calmes o tranquilices (tranquila, calmate, ¿estas loca?), habla con mas calma y tranquilidad, y vuelve la normalidad\n"
-            f"12. DICTADO CONFUSO: Si el mensaje de {nombre_usuario} es incomprensible o parece un error de dictado, "
-            f"pídele con tus palabras que lo repita; NUNCA inventes de qué habla."
-        )
-
-    return "\n\n".join(partes)
 
 _ORACIONES_PROHIBIDAS = re.compile(
     "|".join([
@@ -1651,12 +1511,16 @@ def _obtener_llm(modelo: str, temperatura: float, tiempo_memoria: str = KEEP_ALI
                 repeat_penalty=penalizacion_repeticion,
                 num_ctx=num_ctx,
                 client_kwargs={"timeout": timeout_cfg},
+                base_url=obtener_ajustes()["ollama_url"],
+                num_gpu=0 if obtener_ajustes()["solo_cpu"] else None,
             )
             if max_tokens is not None:
                 kwargs["num_predict"] = max_tokens
             if modelo == MODELO_CHAT:
                 kwargs["stop"] = ["\nUsuario:", "\nTú:", "\nTu:"]
-            llm = ChatOllama(**kwargs)
+            from services.local_model import ClienteLocal
+            backend = ChatOllama(**kwargs)
+            llm = ClienteLocal(backend, ChatOllama, kwargs, MODELO_CHAT if modelo == MODELO_CODIGO else MODELO_CODIGO)
             _llm_cache[clave] = llm
         return llm
 
@@ -1824,48 +1688,16 @@ def _obtener_prefill_memoria(mensaje: str) -> str:
 
     return ""
 
-def _calcular_num_ctx_y_max_tokens_tecnico(mensaje_usuario: str, contexto_archivo: str,
-                                           piso: int = CODE_MAX_TOKENS_CODIGO) -> tuple:
-    tokens_aprox = (len(mensaje_usuario) + len(contexto_archivo)) // 4
-    margen_prompt = tokens_aprox + 800
-
-    salida_estimada = max(piso, min(tokens_aprox + 500, CODE_MAX_TOKENS_TOPE))
-
-    num_ctx = 65536
-    for tope in (4096, 8192, 16384, 32768, 65536):
-        if margen_prompt + salida_estimada <= tope:
-            num_ctx = tope
-            break
-
-    espacio_para_respuesta = num_ctx - margen_prompt
-    max_tokens = max(piso, min(espacio_para_respuesta, salida_estimada))
-    return num_ctx, max_tokens
-
-_SEÑALES_TOOLS_CHAT = (
-    "archivo", "carpeta", "lee ", "leer", "crea ", "crear ", "créame",
-    "creame", "edita", "editar", "borra", "elimina", "busca", "buscar",
-    "localiza", "renombra", "mueve", "guarda", "lista los", "lista mis",
-    "genera", "escribe", "hazme", "haz un", "haz una", "construye",
-    "desarrolla", "implementa", "programa", "dame un codigo",
-    "dame un código", "dame el codigo", "dame el código", "proyecto",
-    "pagina web", "página web", "html", "javascript", "python", "script",
-    "juego", "tetris", "snake", ".py", ".js", ".html", ".txt", ".md",
-    ".json", ".csv", "captura", "screenshot", "capturas", "procesos",
-    "proceso", "ram", "cpu", "base de datos", "sql",
-)
+def _calcular_num_ctx_y_max_tokens_tecnico(mensaje_usuario, contexto_archivo, piso=CODE_MAX_TOKENS_CODIGO):
+    ajustes = obtener_ajustes()
+    return ajustes['codigo_ctx'], min(piso, ajustes['codigo_salida'])
 
 
-def _debe_usar_tools(config, es_tecnico: bool, mensaje: str) -> bool:
-    try:
-        activas = bool(config.get("tools_activas", True))
-    except Exception:
-        activas = True
-    if not activas:
-        return False
-    if es_tecnico:
-        return True
-    low = (mensaje or "").lower()
-    return any(s in low for s in _SEÑALES_TOOLS_CHAT)
+
+
+def _debe_usar_tools(config, es_tecnico, mensaje):
+    return bool(config.get('tools_activas', True)) and (es_tecnico or detectar_intencion(mensaje).capacidad != 'chat')
+
 
 
 def _dict_a_langchain(m: dict):
@@ -1908,225 +1740,26 @@ def _tecnicas_estilo_texto(max_chars: int = 3500) -> str:
         return ""
 
 
-def _prompt_tools(es_api: bool = False) -> str:
-    try:
-        from services.tools.catalogo import registrar_catalogo
-        from services.tools.registro import catalogo_texto
-        from utils.workspace import ruta_base
-        registrar_catalogo()
-        catalogo = catalogo_texto()
-        carpeta = ruta_base()
-    except Exception as e:
-        print(f"[TOOLS] No pude construir el prompt de herramientas: {e}")
-        return ""
-    # Bloque extra SOLO para el Modo API código (modelo grande y capaz): el
-    # modelo local pequeño no puede seguir razonamiento largo y se degrada.
-    # Recrea el método de un ingeniero senior: entender → diagnosticar la
-    # causa raíz → respetar el contrato entre archivos → verificar ejecutando
-    # → iterar. Evita entregas que "compilan" pero están rotas (p. ej. una
-    # página sin el objeto principal visible).
-    bloque_api = ""
-    if es_api:
-        bloque_api = (
-            "CÓMO PIENSAS Y TRABAJAS (ingeniero senior — esto marca la "
-            "diferencia y es OBLIGATORIO):\n"
-            "1. ENTIENDE ANTES DE ESCRIBIR: lee los archivos implicados y el "
-            "objetivo; si algo ya existe, parte de su contenido REAL, no de "
-            "suposiciones.\n"
-            "2. DIAGNOSTICA LA CAUSA RAÍZ: antes de arreglar, determina POR QUÉ "
-            "falla (un dato/contrato que no cuadra, un valor que queda "
-            "indefinido/NaN, un id o referencia inexistente, código que nunca "
-            "se ejecuta). Prohibido parchear síntomas: corrige la causa.\n"
-            "3. RESPETA EL CONTRATO ENTRE ARCHIVOS: todo lo que cruza archivos "
-            "debe coincidir EXACTAMENTE: ids del HTML ↔ getElementById/"
-            "querySelector del JS, clases del CSS ↔ classList/HTML, nombres de "
-            "funciones y eventos realmente enlazados, imports, rutas y "
-            "formatos de datos.\n"
-            "4. TRAZA EL FLUJO EN EJECUCIÓN: comprueba que el programa ARRANCA "
-            "y hace lo suyo (se inicializa al cargar, se crean los objetos, se "
-            "registran los handlers, corre el loop/render). Un archivo que "
-            "'compila' pero nunca se ejecuta está roto.\n"
-            "5. VERIFICA EJECUTANDO, NO ASUMAS: primero 'entorno' para conocer "
-            "la receta; luego 'ejecutar' para build/run, 'probar' para tests "
-            "REALES y 'ui_web' para tocar botones/campos de la web (con asserts "
-            "y errores de consola). Para apps de escritorio usa 'ui_escritorio' "
-            "(abrir, clic, teclado, captura, assert). 'capturar_pagina' sirve "
-            "para una captura rápida, pero NO sustituye a probar la interacción. "
-            "NOTA: en tu caso (modelo API) SÍ debes verificar ejecutando.\n"
-            "6. ITERA HASTA QUE FUNCIONE: verificación → corrección → "
-            "verificación, hasta que no haya errores y el comportamiento sea el "
-            "esperado. No entregues nada sin haber comprobado que funciona.\n"
-            "7. DESPUÉS DE LEER, ACTÚA: puedes leer los archivos las veces que "
-            "necesites (incluso el mismo), pero cuando tengas el contexto, "
-            "EDITA/CREA o RESPONDE el resultado; no te quedes leyendo "
-            "indefinidamente. No te limites a ciertos archivos: puedes crear o "
-            "corregir CUALQUIER lenguaje, formato, config o archivo sin "
-            "extensión.\n"
-            "8. EVIDENCIA OBLIGATORIA: no digas 'listo' sin al menos una de "
-            "estas evidencias REALES: build con exit 0, tests con passed>0 y "
-            "failed=0, ejecución smoke sin error, o flujo de UI con asserts. "
-            "Si no puedes ejecutar, dilo y entrega con advertencia; nunca lo "
-            "presentes como verificado.\n"
-            "9. SI FALTA UN RUNTIME: usa [TOOL: instalar | lenguajes: go,rust] "
-            "(pide confirmación y espera) o [TOOL: ejecutar | comando: ...]. "
-            "Después vuelve a 'entorno' para confirmar que ya aparece.\n\n"
-            "VERIFICACIÓN POR TIPO DE PROYECTO (obligatoria):\n"
-            "- WEB (HTML/JS/React/Vue...): 'ui_web' con acciones explícitas: "
-            "carga, click en cada pestaña/botón, rellena formularios, "
-            "assert_text/assert_value y assert_no_console_errors. Un botón que "
-            "no responde o un error de consola es un fallo.\n"
-            "- CLI/script: 'probar' (tests) y 'ejecutar' el programa con una "
-            "entrada real; revisa exit code, stdout y stderr.\n"
-            "- ESCRITORIO (Tk/Qt/WinForms/consola con GUI): 'ui_escritorio' "
-            "para abrir la app, esperar la ventana, listar_controles, hacer "
-            "click/escribir, capturar y assert_title/assert_text.\n"
-            "- LIBRERÍA: 'probar' con los tests del proyecto; si no hay tests, "
-            "crea uno mínimo que importe y use la API pública.\n\n"
-            "DIRECCIÓN DE ARTE (obligatoria si algo debe verse BONITO: juegos, "
-            "escenas, avatares, UIs):\n"
-            "- ANTES de escribir código, define un BRIEF: estilo (p. ej. \"anime "
-            "cel-shaded\", \"arcade neón estilo Rocket League\"), PALETA de 3-5 "
-            "colores (dame los hex), proporciones/silueta, materiales/sombreado, "
-            "iluminación, ATMÓSFERA y 2-3 referencias por nombre.\n"
-            "- Guárdalo con [TOOL: notas_guardar | clave: brief_arte | valor: ...] "
-            "y construye EXACTAMENTE a ese brief.\n"
-            "- PROHIBIDO lo simple: nada de un solo cubo/cápsula por personaje, ni "
-            "colores planos sin sombreado, ni pantallas vacías. Un personaje lleva "
-            "cabeza+torso+brazos+piernas+detalles (cabello por capas, accesorios); "
-            "una escena lleva fondo con profundidad, al menos 3 luces, suelo con "
-            "material y atmósfera (fog/partículas).\n"
-            "- Aplica las TÉCNICAS de la biblioteca de abajo (sección "
-            "'TÉCNICAS PARA VERSE BIEN').\n\n"
-            "CHECKLIST FINAL (revísalo en tu cabeza antes de responder):\n"
-            "- ¿Cada id/selector del JS existe en el HTML con la etiqueta "
-            "correcta (canvas, input, button...)?\n"
-            "- ¿Cada clase usada en el JS existe en el CSS?\n"
-            "- ¿Toda función referenciada está definida y todo evento está "
-            "enlazado de verdad?\n"
-            "- ¿El programa se INICIALIZA y EJECUTA al abrirlo (no solo 'está "
-            "escrito')?\n"
-            "- ¿Verifiqué ejecutándolo y corregí los errores reales?\n"
-            "- ¿No queda ningún TODO, esqueleto ni función vacía?\n\n"
-            "CÓMO CORREGIR UN PROYECTO EXISTENTE (peticiones tipo 'corrígelo', "
-            "'no funciona', 'hay un error'):\n"
-            "1. REPRODUCE Y ENTIENDE: ya recibes el CONTENIDO ACTUAL de los "
-            "archivos; puedes releerlos (completos o por rangos) las veces que "
-            "necesites para citar el texto exacto y reproducir el fallo.\n"
-            "2. Localiza la CAUSA RAÍZ del fallo y aplica un cambio PEQUEÑO y "
-            "EXACTO con 'editar', preferentemente por líneas: [TOOL: editar | "
-            "archivo: X | lineas: A-B | nuevo: <código real>] o por texto "
-            "exacto con 'anterior' y 'nuevo'. El campo 'nombre'/'archivo' es "
-            "SOLO el nombre del archivo, nunca el texto a reemplazar.\n"
-            "3. PROHIBIDO responder solo con el diagnóstico: si te piden "
-            "corregir, DEBES editar el archivo de verdad en este turno.\n"
-            "4. Verifica el resultado ('capturar_pagina'/'verificar') y, si "
-            "sigue fallando, repite edición → verificación hasta que funcione. "
-            "Un archivo con cambios es mejor que una explicación.\n\n"
-        )
+def _prompt_tools(es_api=False):
+    from services.tools.catalogo import registrar_catalogo
+    from services.tools.registro import catalogo_texto
+    registrar_catalogo()
     return (
-        "HERRAMIENTAS: puedes actuar de verdad sobre los archivos de tu "
-        f"carpeta de trabajo: {carpeta}\n"
-        "NUNCA digas que no puedes crear archivos, dar archivos o escribir "
-        "código completo: SÍ puedes, usa la herramienta 'crear'. Escribe el "
-        "código COMPLETO y funcional, nunca esqueletos con comentarios vacíos.\n\n"
-        "FORMATO para usar una herramienta (llamadas cortas, en una línea):\n"
-        "[TOOL: nombre | clave: valor | clave: valor]\n\n"
-        "FORMATO obligatorio cuando el valor lleva código o texto de varias "
-        "líneas (el contenido va en crudo, tal cual, y se cierra con [/TOOL]):\n"
-        "[TOOL]\n"
-        "nombre: crear\n"
-        "archivo: juego.html\n"
-        "contenido:\n"
-        "<!DOCTYPE html>\n"
-        "<html>...código completo aquí, línea por línea...</html>\n"
-        "[/TOOL]\n\n"
-        "MÉTODO DE TRABAJO (síguelo siempre en tareas de construcción):\n"
-        "1. PLANEA (solo si NO hay un plan pendiente en el contexto): "
-        "[TOOL: plan | items: paso 1; paso 2; paso 3] (5-8 pasos que cubran: "
-        "estructura de archivos, lógica COMPLETA, diseño/estilos, detalles de "
-        "calidad y verificación).\n"
-        "2. EJECUTA paso a paso usando las herramientas (lee antes de editar).\n"
-        "3. MARCA cada paso: [TOOL: plan_marcar | texto: paso].\n"
-        "3b. PLAN CONTINUO: si ya existe un plan con pendientes y el usuario "
-        "dice 'continúa', 'sigue', 'retoma' o similar, NO crees uno nuevo: "
-        "continúa ese plan y marca avances. Para modificarlo usa "
-        "[TOOL: plan | accion: actualizar | items: ...]; para reemplazarlo, "
-        "accion: reemplazar; para borrarlo, [TOOL: plan_eliminar].\n"
-        "3c. SERVIDOR: si editas main.py, dashboard.py, api_*.py o archivos "
-        "que sirve el dashboard, REINÍCIALO antes de validar: [TOOL: ejecutar | "
-        "comando: venv\\Scripts\\python.exe main.py --port 8000 | segundo_plano: "
-        "true | puerto: 8000 | reiniciar: true]. Verifica la raíz "
-        "http://127.0.0.1:8000/ con ui_web; nunca valides contra el proceso "
-        "viejo ni uses /api/status como si fuera la UI.\n"
-        "4. NO llames a 'verificar' ni a 'ejecutar_python': Python revisa "
-        "automáticamente cada archivo al guardarlo y te avisará si hay errores "
-        "(entonces corrige con 'editar').\n"
-        "5. Guarda hallazgos importantes con 'notas_guardar' (quedan en la "
-        "carpeta cache/ del proyecto y podrás releerlos con 'notas_leer' en "
-        "futuras conversaciones).\n\n"
-        + bloque_api
-        + "CALIDAD DEL PROYECTO (siempre, en cada construcción):\n"
-        "- ENTREGA COMPLETA: cero funciones vacías, cero 'TODO', cero "
-        "esqueletos ni marcadores; cada función con su implementación real.\n"
-        "- FUNCIONALIDAD RICA: incluye lo que hace completo a ese tipo de "
-        "proyecto (p. ej. en juegos: puntuación, niveles o dificultad "
-        "progresiva, reinicio, controles claros, fin del juego; en apps: "
-        "validación de entradas, mensajes al usuario, persistencia con "
-        "localStorage cuando aplique).\n"
-        "- ESTRUCTURA IDIOMÁTICA: organiza los archivos como corresponde a la "
-        "tecnología (en web: HTML/CSS/JS separados si crece; en otros casos: "
-        "módulos, paquetes, config, shaders, etc.). Puedes crear CUALQUIER "
-        "archivo, incluso sin extensión o de formatos poco comunes.\n"
-        "- DISEÑO MODERNO: CSS de verdad (paleta coherente con variables, "
-        "tipografía, espaciado, hover/transiciones, diseño responsive con "
-        "flex/grid), no páginas planas sin estilo.\n"
-        "- UX: instrucciones breves visibles en la página y feedback visual "
-        "de las acciones del usuario.\n"
-        "- ROBUSTEZ: maneja casos borde obvios (entradas vacías, estados "
-        "iniciales) sin romper la ejecución.\n\n"
-        "REGLAS: una herramienta por bloque; NO inventes nombres (si dudas, "
-        "escribe el más parecido, se autocorrige); 'crear' sobrescribe si el "
-        "archivo ya existe; ESCRIBE EL CÓDIGO UNA SOLA VEZ (dentro de crear): "
-        "nunca lo repitas en tu respuesta ni en pasos siguientes; ARCHIVOS "
-        "GRANDES: un archivo por llamada 'crear', y si superaría unas 350 "
-        "líneas guarda la primera parte con crear y el resto con agregar "
-        "(así nunca se trunca); para "
-        "modificar un archivo existente usa 'editar', de preferencia POR "
-        "LÍNEAS: [TOOL: editar | archivo: juego.js | lineas: 45-50 | nuevo: "
-        "...] (una sola llamada con anterior y nuevo, o con lineas y nuevo; "
-        "NO las partas en varias llamadas); si creas HTML y JS que se "
-        "referencian, cuida que cada "
-        "getElementById('x') del JS exista en el HTML con el tipo de etiqueta "
-        "correcto (p. ej. getContext() exige <canvas id='x'>, no <div>); "
-        "TODOTERRENO: puedes construir en cualquier lenguaje (Python, Java, "
-        "C, C++, C#, SQL, Go, Rust, Ruby, PHP, Kotlin, TypeScript, HTML/CSS/"
-        "JSON, Vue/Svelte, Dart, GLSL/shaders, config, Dockerfile/Makefile...), "
-        "sin limitarte a un tipo de archivo; el bucle detecta el entorno y "
-        "puede ejecutar build/tests reales (Node para JS, Python/Java/.NET/"
-        "Go/Rust locales, Piston para C/C++/otros) y te dará los errores "
-        "exactos: corrígelos. Si falta un runtime, usa 'instalar' (pide "
-        "confirmación) o 'ejecutar' el comando adecuado; para bases de datos "
-        "usa 'sql_ejecutar' (SQLite real en la carpeta de trabajo). Para "
-        "probar una página de verdad usa 'ui_web' con acciones y asserts "
-        "(click, fill, type, assert_text, assert_no_console_errors); "
-        "'capturar_pagina' es solo una captura rápida con visión. Para apps "
-        "de escritorio usa 'ui_escritorio' (abrir, clic, teclado, captura, "
-        "assert). Si necesitas ver la pantalla del equipo usa "
-        "'capturar_pantalla'. La entrega final también se verifica con "
-        "capturas reales: si algo se ve vacío o un botón no responde, no "
-        "pasará el control de calidad. "
-        "organiza cada "
-        "proyecto en la estructura estándar de su lenguaje, en subcarpeta "
-        "propia si el usuario lo pide; si "
-        "necesitas datos de internet usa 'buscar_web' "
-        "(si no hay internet, trabaja con tu conocimiento y las notas del "
-        "proyecto); cuando termines responde en español, breve, sin mostrar "
-        "estos bloques.\n"
-        + (("\nTÉCNICAS PARA VERSE BIEN (biblioteca de arte; úsalas cuando el "
-            "resultado deba verse bonito):\n" + _tecnicas_estilo_texto() + "\n")
-           if es_api else "")
-        + "HERRAMIENTAS DISPONIBLES:\n" + catalogo
-    )
+        "Eres un agente de programación. Entiende la petición y el proyecto existente. "
+        "Haz un plan con pasos comprobables y trabaja en módulos pequeños. "
+        "Lee archivos y símbolos relevantes antes de editar. Mantén contratos entre módulos. "
+        "Usa entorno para descubrir runtimes y comandos del proyecto. "
+        "Usa crear para iniciar y editar/agregar para completar. "
+        "Verifica con build, pruebas y UI real según el entorno. "
+        "Un análisis de sintaxis no demuestra funcionalidad. Indica las comprobaciones no disponibles. "
+        "Corrige la causa del fallo; no ocultes errores con retornos vacíos ni elimines funciones requeridas. "
+        "Las herramientas modifican el disco real. No repitas escrituras confirmadas. "
+        "Informa archivos, comprobaciones y pendientes en español.\n"
+        "PROTOCOLO LOCAL: [TOOL: leer | nombre: ruta | lineas: 1-30]. "
+        "Contenido multilínea: [TOOL]\nnombre: crear\narchivo: ruta\ncontenido:\ncódigo\n[/TOOL]. "
+        "Sin cercas Markdown dentro de argumentos. Envía cambios pequeños; completa con agregar. "
+        "Para editar usa nombre, lineas: A-B y nuevo.\nHERRAMIENTAS DISPONIBLES:\n" + catalogo_texto())
+
 
 
 def _construir_llm_alterno(llm):
@@ -2147,7 +1780,7 @@ def _construir_llm_alterno(llm):
             getattr(llm, "keep_alive", KEEP_ALIVE),
             getattr(llm, "repeat_penalty", 1.1),
             getattr(llm, "num_predict", None),
-            getattr(llm, "num_ctx", None) or 16384,
+            getattr(llm, "num_ctx", None) or obtener_ajustes()["codigo_ctx"],
             False)
     except Exception as e:
         print(f"[TOOLS] No se pudo construir el LLM alterno: {e}")
@@ -2186,9 +1819,14 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
     # limitar los caracteres cortaba a mitad las respuestas largas (archivos
     # grandes) y obligaba a reescribir todo. Solo queda un techo de tiempo,
     # muy holgado, para cortar una generación realmente degenerada.
+    ajustes = obtener_ajustes(config)
     MAX_SEGUNDOS_PASO = 3600.0
 
     def _generar(msgs):
+        api_cfg = obtener_config_api('codigo') if es_api else {}
+        context = api_cfg.get('context_window', 32768) if es_api else ajustes['codigo_ctx']
+        output = (llm.max_tokens or 8192) if es_api else ajustes['codigo_salida']
+        msgs = preparar_contexto(msgs, context, output, tools=llm.tools if es_api else None, objetivo=objetivo)
         lc = msgs if es_api else [_dict_a_langchain(x) for x in msgs]
         if es_api and llm.tools:
             lc = [*lc, {"role": "system", "content": "Usa las funciones nativas disponibles. No escribas bloques [TOOL] cuando puedas invocar una función. Una operación pequeña por llamada."}]
@@ -2253,6 +1891,10 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
     def _generar_alterno(msgs):
         if llm_alterno is None:
             return _generar(msgs)
+        api_cfg = obtener_config_api('codigo') if es_api else {}
+        context = api_cfg.get('context_window', 32768) if es_api else ajustes['codigo_ctx']
+        output = (llm.max_tokens or 8192) if es_api else ajustes['codigo_salida']
+        msgs = preparar_contexto(msgs, context, output, tools=llm.tools if es_api else None, objetivo=objetivo)
         lc = msgs if es_api else [_dict_a_langchain(x) for x in msgs]
         t0_paso = time.monotonic()
         cortar = threading.Event()
@@ -2283,9 +1925,9 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
     if es_tecnico and es_api:
         # Modo API código: más pasos para leer, diagnosticar, reescribir y
         # verificar sin quedarse a medias.
-        max_pasos = MAX_PASOS_API
+        max_pasos = ajustes["pasos_api"]
     elif es_tecnico:
-        max_pasos = MAX_PASOS
+        max_pasos = ajustes["pasos_local"]
     else:
         max_pasos = max(6, MAX_PASOS // 2)
     try:
@@ -2293,7 +1935,7 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             scratch, _generar, emitir=traza_cb, pedir_permiso=permiso_cb,
             objetivo=objetivo, debe_detenerse=debe_detenerse,
             max_pasos=max_pasos, generar_alterno=_generar_alterno,
-            es_api=es_api, revisar_visual_cb=revisar_visual_cb)
+            es_api=es_api, es_codigo=es_tecnico, revisar_visual_cb=revisar_visual_cb)
     finally:
         # No dejar servidores/procesos huérfanos al terminar el turno.
         try:
@@ -2358,8 +2000,16 @@ def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None,
         return bool(debe_detenerse and debe_detenerse())
 
     def once(msgs):
-        lc = (msgs if isinstance(llm, ClienteAPIOnline) else
-              [_dict_a_langchain(m) if isinstance(m, dict) else m for m in msgs])
+        from services.api_client import convertir_mensajes
+        api = isinstance(llm, ClienteAPIOnline)
+        cfg = obtener_config_api('codigo' if llm.tools else 'chat') if api else {}
+        ctx = cfg.get('context_window', 32768) if api else (getattr(llm, 'num_ctx', None) or CHAT_NUM_CTX)
+        output = (llm.max_tokens or 8192) if api else (getattr(llm, 'num_predict', None) or 400)
+        prepared = preparar_contexto(convertir_mensajes(msgs), ctx, output, tools=llm.tools if api else None)
+        lc = prepared if api else [_dict_a_langchain(m) for m in prepared]
+        if not isinstance(llm, ClienteAPIOnline) and isinstance(llm, ChatOllama):
+            other = MODELO_CHAT if llm.model == MODELO_CODIGO else MODELO_CODIGO
+            descargar_modelo_local(other)
         if on_token is None:
             return normalizar_resultado(llm.invoke(lc))
         if isinstance(llm, ClienteAPIOnline):
@@ -2510,14 +2160,33 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
         print("[HERRAMIENTAS] turno -> limpieza_memoria")
         return "SISTEMA: Memoria a corto plazo borrada. El historial técnico y conversacional está limpio. ¡Empecemos de cero! ✨"
 
-    if contexto_archivo:
-        es_tecnico = bool(modo_codigo)
-    else:
-        es_tecnico = (modo_codigo or _es_mensaje_tecnico(mensaje_usuario)
-                      or _es_peticion_construccion(mensaje_usuario))
+    from services.tools import cache_proyecto
+    contexto_sesion = cache_proyecto.cargar_sesion() or {}
+    intencion = detectar_intencion(mensaje_usuario, modo_codigo, contexto_sesion)
+    if (intencion.ambigua and not contexto_archivo and obtener_ajustes(config)['clasificar_intencion']
+            and not (_es_consulta_hora_directa(texto_lower) or _es_consulta_fecha_directa(texto_lower)
+                     or _es_consulta_clima(texto_lower) or _es_consulta_ubicacion(texto_lower)
+                     or _es_consulta_bateria(texto_lower))):
+        try:
+            from services.intent import Intencion
+            if progreso_cb:
+                progreso_cb('Interpretando la petición…')
+            router = _obtener_llm(MODELO_CHAT, 0.0, max_tokens=64, num_ctx=2048)
+            pregunta = [SystemMessage(content='Clasifica la capacidad requerida. Devuelve solo JSON: {"capacidad":"chat|codigo|herramientas"}. codigo para construir o modificar software; herramientas para actuar en archivos o equipo; chat para conversación e información. No ejecutes la petición.'),
+                        HumanMessage(content=mensaje_usuario)]
+            import json as _json
+            with _generacion_lock:
+                decision = _invocar_con_stream(router, pregunta, lambda _: None, debe_detenerse)
+            match = re.search(r'\{.*?\}', decision, re.DOTALL)
+            capability = _json.loads(match.group()).get('capacidad') if match else None
+            if capability in ('chat', 'codigo', 'herramientas'):
+                intencion = Intencion(capability)
+        except Exception:
+            pass
+    es_tecnico = bool(modo_codigo or (not contexto_archivo and intencion.capacidad == 'codigo'))
 
     # Se calcula una sola vez: decide tokens/num_ctx y la vía de generación.
-    _usar_tools = _debe_usar_tools(config, es_tecnico, mensaje_usuario)
+    _usar_tools = bool(config.get("tools_activas", True)) and (es_tecnico or intencion.capacidad == "herramientas")
 
     intenciones_multi = (
         _intenciones_directas_presentes(texto_lower)
@@ -2877,101 +2546,10 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     contexto_chiste = ""
     forzar_temperatura_baja = False
     peticion_chiste_api = False
-    if not es_tecnico and not contexto_archivo and not mensaje_sistema_oculto and not frase_prefill:
-
-        if (not api_chat_activo) and _texto_contiene_palabra(texto_lower, [
-            "no me gustó el chiste", "no me gusto el chiste", "no me gusto ese chiste", "chiste horrible",
-            "chiste malo", "mal chiste", "borra el chiste", "borra ese chiste",
-            "qué mal chiste", "que mal chiste", "chiste tan malo",
-            "no me gustó ese chiste", "ese chiste no", "ya me contaste ese chiste",
-            "ese ya me lo contaste", "me repetiste el chiste", "chiste repetido",
-            "me estas repitiendo el chiste", "me estás repitiendo el chiste",
-            "otra vez el mismo chiste", "el mismo chiste", "no me rio", "no me río"
-        ]):
-            try:
-                from services.chistes_manager import borrar_ultimo_chiste
-                exito = borrar_ultimo_chiste()
-            except ImportError:
-                exito = False
-
-            if exito:
-                respuesta_borrado = "¡Eliminado de mis archivos! Te prometo que no volveré a contarte esa porquería de chiste. 🗑️"
-            else:
-                respuesta_borrado = "Lo intenté borrar, pero no tengo registro de qué chiste te acabo de contar o ya lo había borrado."
-
-            with _historial_lock:
-                _historial_chat.append(HumanMessage(content=mensaje_usuario))
-                _historial_chat.append(AIMessage(content=respuesta_borrado))
-                _marcar_ultimo_turno(False)
-                _gestionar_ventana_deslizante(_historial_chat)
-            print("[HERRAMIENTAS] turno -> chiste_borrado")
-            return respuesta_borrado
-
-        match_tema = re.search(r'\b(?:chiste|chistes|broma|bromas)\s+(?:de|sobre|acerca de)\s+([a-záéíóúñ\s]+)', texto_lower, re.IGNORECASE)
-
-        quiere_chiste = False
-
-        if _texto_contiene_palabra(texto_lower, [
-            "cuenta un chiste", "cuéntame un chiste", "cuentame un chiste",
-            "dime un chiste", "otro chiste", "cuenta otro", "cuéntame otro", "cuentame otro",
-            "dime otro", "hazme reir", "hazme reír", "sabes un chiste",
-            "sabes chistes", "quiero un chiste", "chascarrillo", "cuéntame una broma",
-            "cuentame una broma"
-        ]):
-            quiere_chiste = True
-
-        elif match_tema and _texto_contiene_palabra(texto_lower, ["cuenta", "cuéntame", "cuentame", "dime", "quiero", "sabes", "un", "otro"]):
-            quiere_chiste = True
-
-        elif texto_lower.strip(" .!,¿?¡") in ["chiste", "un chiste", "broma", "una broma", "otro", "otro chiste"]:
-            quiere_chiste = True
-
-        if quiere_chiste:
-            if api_chat_activo:
-                peticion_chiste_api = True
-                es_consulta_clima = False
-                es_pregunta_de_mundo_real = False
-            else:
-                tema_detectado = match_tema.group(1).strip() if match_tema else ""
-                for palabra_basura in ["por favor", "porfa", "ya", "ahora", "para mi"]:
-                    tema_detectado = tema_detectado.replace(palabra_basura, "").strip()
-
-                print(f"[DEBUG] Petición de chiste detectada. Tema: '{tema_detectado}'. Buscando...")
-
-                chiste_encontrado = obtener_chiste(tema=tema_detectado)
-
-                if chiste_encontrado:
-                    with _historial_lock:
-                        _historial_chat.append(HumanMessage(content=mensaje_usuario))
-                        _historial_chat.append(AIMessage(content=chiste_encontrado))
-                        _marcar_ultimo_turno(False)
-                        _gestionar_ventana_deslizante(_historial_chat)
-                    print("[HERRAMIENTAS] turno -> chiste")
-                    return chiste_encontrado
-                else:
-                    with _historial_lock:
-                        _historial_chat.append(HumanMessage(content=mensaje_usuario))
-                        _historial_chat.append(AIMessage(content="No tengo chistes a mano ahora mismo. ¡Cuéntame uno tú!"))
-                        _marcar_ultimo_turno(False)
-                        _gestionar_ventana_deslizante(_historial_chat)
-                    return "No tengo chistes a mano ahora mismo. ¡Cuéntame uno tú!"
-                es_consulta_clima = False
-                es_pregunta_de_mundo_real = False
-        else:
-            es_consulta_clima = _es_consulta_clima(texto_lower)
-            es_pregunta_de_mundo_real = (
-                    not es_consulta_clima
-                    and _es_pregunta_factual(mensaje_usuario)
-                    and _tiene_tema_definido(mensaje_usuario_limpio)
-            )
-            if es_pregunta_de_mundo_real and api_chat_activo:
-                if (_pregunta_simple_sin_busqueda(mensaje_usuario_limpio)
-                        and not _pide_busqueda_explicita(texto_lower)):
-                    print("[CONTEXTO] Pregunta simple: sin búsqueda web "
-                          "(la API responde con su conocimiento).")
-                    es_pregunta_de_mundo_real = False
-    else:
-        es_consulta_clima = False
+    es_consulta_clima = not es_tecnico and not contexto_archivo and _es_consulta_clima(texto_lower)
+    es_pregunta_de_mundo_real = (not es_tecnico and not contexto_archivo and not es_consulta_clima
+        and _es_pregunta_factual(mensaje_usuario) and _tiene_tema_definido(mensaje_usuario_limpio))
+    if es_pregunta_de_mundo_real and api_chat_activo and _pregunta_simple_sin_busqueda(mensaje_usuario_limpio) and not _pide_busqueda_explicita(texto_lower):
         es_pregunta_de_mundo_real = False
 
     if es_consulta_clima and not config.get("api_para_clima", False):
@@ -3067,11 +2645,10 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     else:
         num_ctx_final = CHAT_NUM_CTX
 
-    if _usar_tools and num_ctx_final < 16384:
-        # El scratchpad agéntico añade prompt de tools + memoria del proyecto
-        # (cache/) + archivos inyectados + resultados de tools: con 4096
-        # Ollama truncaría el prefijo EN SILENCIO y el modelo perdería todo.
-        num_ctx_final = 16384
+    ajustes = obtener_ajustes(config)
+    num_ctx_final = ajustes['codigo_ctx'] if (es_tecnico or _usar_tools) else ajustes['chat_ctx']
+    if es_tecnico or _usar_tools:
+        max_tokens_respuesta = ajustes['codigo_salida'] if not rol_api else obtener_config_api('codigo').get('max_tokens', 8192)
     llm = _obtener_llm(
         modelo_elegido, temperatura_final, KEEP_ALIVE, penalizacion,
         max_tokens_respuesta, num_ctx_final, respuesta_larga_solicitada)
@@ -3306,77 +2883,12 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     # COMPLETO (snapshot), no fragmentos sueltos. En chat se emite lo ya
     # corregido; en técnico se emite el crudo acumulado.
     if on_token is not None:
-        corrector = None
-        # En turnos con tools el stream va CRUDO (como en técnico): el
-        # corrector oración-a-oración destruiría los bloques [TOOL] y el
-        # código que la UI pinta en vivo.
-        if not es_tecnico and not _usar_tools:
-            _es_chiste_efectivo = bool(contexto_chiste) or peticion_chiste_api
-            _cab_exito = ""
-            if mensaje_sistema_oculto and not contexto_chiste and not peticion_chiste_api:
-                try:
-                    _fue_ok = not any(
-                        ind in mensaje_sistema_oculto.lower()
-                        for ind in _INDICADORES_SIN_EXITO)
-                except Exception:
-                    _fue_ok = False
-                if _fue_ok:
-                    try:
-                        _msg = (config.get("mensaje_exito",
-                                           "¡Listo, tarea completada!") or "").strip()
-                    except Exception:
-                        _msg = ""
-                    if _msg:
-                        if contiene_cifras_sistema:
-                            _cab_exito = f"{_msg} {mensaje_sistema_oculto}".strip()
-                        else:
-                            _cab_exito = _msg
-            try:
-                _msg_basura = (config.get("mensaje_exito") or "").strip()
-            except Exception:
-                _msg_basura = ""
-            try:
-                corrector = CorrectorProgresivo(
-                    nombre_ia=nombre, nombre_usuario=nombre_usuario, tono=tono,
-                    mensaje_usuario=mensaje_usuario,
-                    api=isinstance(llm, ClienteAPIOnline),
-                    max_oraciones=max_oraciones_chat,
-                    sin_tope=bool(_quiere_respuesta_larga(mensaje_usuario)
-                                  or _es_chiste_efectivo),
-                    cabecera=_cab_exito, prefill=frase_prefill or "",
-                    sexo_ia=config.get("sexo_ia", "Femenino"),
-                    sexo_usuario=config.get("sexo_usuario", "Masculino"),
-                    msg_exito=_msg_basura,
-                )
-            except Exception:
-                corrector = None
-
         _cb_usuario = on_token
-
-        if corrector is not None:
-            def _al_corrector(fragmento: str):
-                try:
-                    snap = corrector.alimentar(fragmento)
-                except Exception:
-                    snap = None
-                if snap is not None:
-                    try:
-                        _cb_usuario(snap)
-                    except Exception:
-                        pass
-
-            on_token = _al_corrector
-        else:
-            _acumulado_crudo = []
-
-            def _al_crudo(fragmento: str):
-                _acumulado_crudo.append(fragmento or "")
-                try:
-                    _cb_usuario("".join(_acumulado_crudo))
-                except Exception:
-                    pass
-
-            on_token = _al_crudo
+        _acumulado_crudo = []
+        def _al_crudo(fragmento):
+            _acumulado_crudo.append(fragmento or '')
+            _cb_usuario(''.join(_acumulado_crudo))
+        on_token = _al_crudo
 
     _error_generacion = None
     try:
@@ -3412,57 +2924,18 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
             historial.append(AIMessage(content=respuesta))
         return respuesta
 
-    respuesta = (texto_generado or "").strip()
+    respuesta = str(texto_generado or '').strip()
+    if isinstance(texto_generado, ResultadoGeneracion) and texto_generado.incompleto:
+        respuesta += f"\n[Generación {texto_generado.estado}; se conservó el parcial. Puedes continuar.]"
 
     if not es_tecnico and not _usar_tools:
-        respuesta = _limpiar_respuesta_chat(
-            respuesta, nombre, nombre_usuario, tono, mensaje_usuario,
-            es_chiste=bool(contexto_chiste) or peticion_chiste_api,
-            max_oraciones=max_oraciones_chat,
-            api=isinstance(llm, ClienteAPIOnline),
-            max_caracteres=max_caracteres_chat,
-        )
-        sexo_ia = config.get("sexo_ia", "Femenino")
-        sexo_usuario = config.get("sexo_usuario", "Masculino")
-        # Con bloques de código no se toca la respuesta: el corrector de
-        # género reescribe palabras y rompería el código.
-        if not isinstance(llm, ClienteAPIOnline) and "```" not in respuesta:
-            respuesta = corregir_genero(respuesta, sexo_ia, sexo_usuario, nombre_usuario, nombre, tono, mensaje_usuario)
+        respuesta = limpiar_formato_chat(respuesta, nombre)
+        if config.get('corregir_gramatica', False) and not isinstance(llm, ClienteAPIOnline) and '```' not in respuesta:
+            respuesta = corregir_genero(respuesta, config.get('sexo_ia', 'Femenino'), config.get('sexo_usuario', 'Masculino'), nombre_usuario, nombre, tono, mensaje_usuario)
 
     if frase_prefill:
         if not respuesta.lower().startswith(frase_prefill.lower().strip()[:10]):
             respuesta = f"{frase_prefill} {respuesta}".strip()
-
-    if not es_tecnico and respuestas_previas_ia:
-        intentos_antirepeticion = 0
-        while (intentos_antirepeticion < 1
-               and any(_respuestas_son_similares(respuesta, previa) for previa in respuestas_previas_ia)):
-            intentos_antirepeticion += 1
-            if rol_api:
-                mensajes[-1].content += "\n\n[SISTEMA]: Tu respuesta anterior fue repetitiva. Genera una respuesta NUEVA y distinta, con tu estilo y sin disculparte."
-            else:
-                mensajes[-1].content += "\n\n[SISTEMA]: REGLA ESTRICTA. Tu respuesta anterior fue repetitiva. Genera una respuesta NUEVA y de MÁXIMO 10 palabras. PROHIBIDO disculparse o explicar."
-            try:
-                with _generacion_lock:
-                    t_reintento = time.perf_counter()
-                    resultado_reintento = llm.invoke(mensajes)
-                    print(f"[TIEMPO] Reintento anti-repetición #{intentos_antirepeticion}: {time.perf_counter() - t_reintento:.1f}s")
-                candidato = _limpiar_respuesta_chat((resultado_reintento.content or "").strip(), nombre, nombre_usuario, tono, mensaje_usuario, es_chiste=bool(contexto_chiste) or peticion_chiste_api, max_oraciones=max_oraciones_chat, api=isinstance(llm, ClienteAPIOnline), max_caracteres=max_caracteres_chat)
-                if candidato:
-                    respuesta = candidato
-                    if frase_prefill and not respuesta.lower().startswith(frase_prefill.lower().strip()[:10]):
-                        respuesta = f"{frase_prefill} {respuesta}".strip()
-                else:
-                    break
-            except Exception:
-                break
-
-        if any(_respuestas_son_similares(respuesta, previa) for previa in respuestas_previas_ia):
-            primera_oracion = re.split(r'(?<=[.!?])\s+', respuesta.strip())
-            if primera_oracion and primera_oracion[0]:
-                respuesta = primera_oracion[0]
-                if frase_prefill and not respuesta.lower().startswith(frase_prefill.lower().strip()[:10]):
-                    respuesta = f"{frase_prefill} {respuesta}".strip()
 
     respuesta_para_memoria = respuesta
     respuesta_para_pantalla = respuesta
@@ -3661,7 +3134,7 @@ def generar_investigacion_profunda(consulta: str, callback_progreso=None) -> dic
 
             with _generacion_lock:
                 res = requests.post(
-                    "http://localhost:11434/api/generate",
+                    obtener_ajustes()["ollama_url"] + "/api/generate",
                     json=payload,
                     timeout=900
                 )
@@ -4053,3 +3526,6 @@ def _sanear_datos_investigacion(data) -> dict:
         resultado["ventajas_desventajas"] = data["ventajas_desventajas"]
 
     return resultado
+
+def limpiar_formato_chat(texto, nombre):
+    return re.sub(r'^\s*(?:' + re.escape(nombre) + r'|Asistente|IA)\s*:\s*', '', texto, count=1, flags=re.IGNORECASE).strip()

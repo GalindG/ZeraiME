@@ -46,3 +46,28 @@ sonda pública de Internet ni clave obligatoria. Migración v2 con copia de resp
 
 Verificación: 12 regresiones nuevas aprobadas; suite completa 708 pruebas,
 699 aprobadas, 0 fallos/errores y 9 omisiones; 53,22 segundos.
+
+## Fase 3 — recursos e inteligencia asistida
+
+Contextos iniciales: chat 4096, código 8192; cambios de 1536 tokens, CPU y
+64 pasos locales configurables desde Recursos del agente. Todo prompt, también
+el de continuación, reserva salida y cuenta herramientas e historial. Los pares
+de llamadas/resultados nativos se conservan juntos. Los archivos se seleccionan
+por relevancia, imports y símbolos con límites reales de tamaño.
+
+Enrutado estructurado por capacidad y sesión; peticiones ambiguas se resuelven
+con una clasificación corta del modelo de chat. No hay reglas por nombres de
+juegos. Se retiraron las reparaciones que inventaban canvas, referencias,
+reinicios o guardas null. Los errores se devuelven al modelo; las ediciones que
+propone se verifican y pueden revertirse. La verificación ejecutable también
+se exige al modelo local. Las pruebas de los reparadores retirados se sustituyeron
+por pruebas que exigen diagnóstico sin mutación ni falso éxito.
+
+El chat conserva contenido, formato y conversación (incluidos temas creativos)
+sin el filtro de frases ni el truncamiento por oraciones en su flujo principal.
+La gramática automática pasa a ser optativa. Un adaptador local descarga el otro
+modelo de texto al cambiar de rol y cierra streams asíncronos cancelados.
+
+Verificación: 704 pruebas, 695 aprobadas, 0 fallos/errores y 9 omisiones;
+96,28 segundos. Incluye límites de contexto, símbolos, ausencia de cambios
+semánticos automáticos y cancelación de un servidor local silencioso.

@@ -52,6 +52,8 @@ def abrir_config_api(owner):
         label(text)
         role_choices[role] = ctk.CTkComboBox(scroll, values=["(este perfil)"] + list(profiles), state="readonly")
         role_choices[role].pack(fill="x")
+    from view.agent_settings import abrir_recursos
+    ctk.CTkButton(scroll, text="Recursos locales y revisión visual", command=lambda: abrir_recursos(owner)).pack(fill="x", pady=12)
     label("Modos activos")
     for key, text in (("modo_api_chat", "Chat por API"), ("modo_api_codigo", "Código por API"),
                       ("api_para_clima", "API para clima"), ("api_para_reacciones", "API para reacciones"),

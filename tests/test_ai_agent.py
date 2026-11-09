@@ -381,7 +381,7 @@ class AIAgentPureTests(TestCase):
     def test_tokens_codigo_no_corta(self):
         num_ctx, max_tokens = self.mod._calcular_num_ctx_y_max_tokens_tecnico(
             "hazme un juego tipo tetris en javascript", "")
-        self.assertGreaterEqual(max_tokens, self.mod.CODE_MAX_TOKENS_CODIGO)
+        self.assertLessEqual(max_tokens, self.mod.obtener_ajustes()["codigo_salida"])
         self.assertGreaterEqual(num_ctx, 4096)
 
     def test_tokens_edicion_pura_piso_menor(self):
@@ -631,15 +631,12 @@ class RuteoConstruccionTests(TestCase):
         self.assertIn("cache", prompt)
         self.assertTrue(len(prompt) > 400)
 
-    def test_prompt_tools_api_incluye_metodologia_senior(self):
-        api = self.mod._prompt_tools(es_api=True)
-        local = self.mod._prompt_tools(es_api=False)
-        for marca in ("CAUSA RAÍZ", "CONTRATO ENTRE ARCHIVOS",
-                      "VERIFICA EJECUTANDO", "CHECKLIST FINAL",
-                      "TRAZA EL FLUJO"):
-            self.assertIn(marca, api)
-            self.assertNotIn(marca, local)
-        # El prompt local conserva lo esencial y sigue más corto.
-        self.assertIn("plan", local.lower())
-        self.assertIn("CALIDAD DEL PROYECTO", local)
-        self.assertLess(len(local), len(api))
+    def test_prompt_tools_compacto_comparte_metodo_y_registro(self):
+        from services.context_budget import estimar_tokens
+        from services.tools.registro import todos
+        local = self.mod._prompt_tools(False)
+        self.assertEqual(local, self.mod._prompt_tools(True))
+        self.assertLess(estimar_tokens(local), 5000)
+        for tool in todos():
+            self.assertIn(tool.nombre + '(', local)
+
