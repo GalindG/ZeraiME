@@ -312,6 +312,9 @@ class AIAgentPureTests(TestCase):
                 yield R()
 
         with patch.object(self.mod, "_rol_api_para_modelo", return_value=rol_api), \
+             patch.object(self.mod, "obtener_config_api", return_value={
+                 "api_key": "clave-ficticia", "base_url": "https://example.invalid/v1",
+                 "modelo_chat": "chat", "modelo_codigo": "codigo"}), \
              patch.object(self.mod, "_hay_internet", return_value=internet), \
              patch.object(self.mod, "obtener_contexto_factual",
                           return_value=contexto_web), \
