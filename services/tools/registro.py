@@ -24,10 +24,13 @@ class Tool:
         props = {}
         requeridos = []
         for nombre, meta in (self.params or {}).items():
+            tipo = meta.get("tipo", "string")
             props[nombre] = {
-                "type": meta.get("tipo", "string"),
+                "type": "string" if tipo == "range" else tipo,
                 "description": meta.get("descripcion", ""),
             }
+            if tipo == "range":
+                props[nombre]["pattern"] = r"^\d+\s*-\s*\d+$"
             if meta.get("requerido"):
                 requeridos.append(nombre)
         return {

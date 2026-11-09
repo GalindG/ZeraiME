@@ -1,0 +1,160 @@
+import json
+from pathlib import Path
+import tempfile
+import threading
+import time
+from unittest import TestCase
+from unittest.mock import patch
+
+from services.api_client import ClienteAPIOnline, ErrorAPI, convertir_mensajes
+from services.continuation import completar_generacion
+from services.generation import ResultadoGeneracion
+
+
+class SSE:
+    status_code = 200
+
+    def __init__(self, items, done=True):
+        self.items, self.done, self.closed = items, done, False
+
+    def iter_lines(self, **kwargs):
+        for item in self.items:
+            if isinstance(item, Exception):
+                raise item
+            yield "data: " + json.dumps(item)
+        if self.done:
+            yield "data: [DONE]"
+
+    def close(self):
+        self.closed = True
+
+
+class GenerationRuntimeTests(TestCase):
+    def client(self):
+        return ClienteAPIOnline("", "http://localhost:1234/v1", "test")
+
+    def test_reasoning_length_empty_preserves_metadata(self):
+        response = SSE([{"choices": [{"delta": {"reasoning_content": "working"}}]},
+                        {"choices": [{"delta": {}, "finish_reason": "length"}], "usage": {"completion_tokens": 8}}])
+        client = self.client()
+        with patch.object(client._sesion, "post", return_value=response):
+            result = client.stream([], lambda _: None)
+        self.assertEqual(result.estado, "truncado")
+        self.assertEqual(result.reasoning_content, "working")
+        self.assertEqual(result.usage["completion_tokens"], 8)
+        self.assertTrue(response.closed)
+
+    def test_native_arguments_assembled_without_executing_partial(self):
+        response = SSE([
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "function": {"name": "leer", "arguments": '{"nombre":'}}]}}]},
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": '"a.py"}'}}]}, "finish_reason": "tool_calls"}]},
+        ])
+        client = self.client()
+        with patch.object(client._sesion, "post", return_value=response):
+            result = client.stream([], lambda _: None)
+        self.assertEqual(result.llamadas()[0]["params"], {"nombre": "a.py"})
+        result.estado = "truncado"
+        self.assertEqual(result.llamadas(), [])
+
+    def test_disconnect_keeps_partial_and_is_not_success(self):
+        client = self.client()
+        response = SSE([{"choices": [{"delta": {"content": "partial"}}]}, ConnectionError()], done=False)
+        with patch.object(client._sesion, "post", return_value=response):
+            result = client.stream([], lambda _: None)
+        self.assertEqual(str(result), "partial")
+        self.assertEqual(result.estado, "desconectado")
+
+    def test_cancel_silent_server_returns_promptly(self):
+        client = self.client()
+        release, cancel = threading.Event(), threading.Event()
+        class Silent(SSE):
+            def iter_lines(self, **kwargs):
+                release.wait(2)
+                return iter([])
+            def close(self):
+                release.set()
+        timer = threading.Timer(0.06, cancel.set)
+        timer.start()
+        started = time.monotonic()
+        try:
+            with patch.object(client._sesion, "post", return_value=Silent([])):
+                result = client.stream([], lambda _: None, cancel.is_set)
+            self.assertLess(time.monotonic() - started, 1)
+            self.assertEqual(result.estado, "cancelado")
+        finally:
+            release.set(); timer.cancel()
+
+    def test_continuation_merges_overlap_and_keeps_usage(self):
+        values = iter([ResultadoGeneracion("abc", finish_reason="length", usage={"completion_tokens": 2}),
+                       ResultadoGeneracion("bcdef", finish_reason="stop", usage={"completion_tokens": 3})])
+        result = completar_generacion(lambda _: next(values), [])
+        self.assertEqual(result, "abcdef")
+        self.assertEqual(result.usage["completion_tokens"], 5)
+
+    def test_continuation_budget_does_not_claim_completion(self):
+        calls = []
+        def generate(messages):
+            calls.append(1)
+            return ResultadoGeneracion("", finish_reason="length")
+        result = completar_generacion(generate, [])
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(result.incompleto)
+
+    def test_native_roles_survive_serialization(self):
+        messages = [{"role": "assistant", "content": "", "tool_calls": [{"id": "x"}], "reasoning_content": "r"},
+                    {"role": "tool", "tool_call_id": "x", "content": "done"}]
+        self.assertEqual(convertir_mensajes(messages), messages)
+        self.assertNotIn("Authorization", self.client()._cabeceras())
+
+    def test_retry_classification_uses_status(self):
+        self.assertFalse(ErrorAPI("bad", 401).reintentable)
+        self.assertTrue(ErrorAPI("busy", 429).reintentable)
+
+
+class ProviderConfigurationTests(TestCase):
+    def test_migration_and_role_selection_preserve_legacy(self):
+        from model import constantes
+        from model.provider_config import guardar_perfil_api, obtener_config_api
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "config_modelos.json"
+            path.write_text(json.dumps({"API_KEY": "legacy", "MODELO_CHAT": "unchanged"}), encoding="utf-8")
+            with patch.object(constantes, "_CONFIG_PATH", path):
+                guardar_perfil_api("local", {"base_url": "http://127.0.0.1:1234/v1", "api_key": "", "requiere_clave": False}, roles={"codigo": "local"})
+                profile = obtener_config_api("codigo")
+                self.assertEqual(profile["perfil"], "local")
+                self.assertEqual(profile["api_key"], "")
+                self.assertTrue(path.with_suffix(".pre-v2.json").exists())
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["MODELO_CHAT"], "unchanged")
+
+    def test_invalid_profile_is_not_written(self):
+        from model import constantes
+        from model.provider_config import guardar_perfil_api
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "config_modelos.json"
+            with patch.object(constantes, "_CONFIG_PATH", path):
+                with self.assertRaises(ValueError):
+                    guardar_perfil_api("bad", {"base_url": "file:///a"})
+                self.assertFalse(path.exists())
+
+
+class NativeAgentTests(TestCase):
+    def test_tool_result_is_paired_by_id(self):
+        from services.tools import bucle
+        with tempfile.TemporaryDirectory() as td, patch("utils.workspace.ruta_base", return_value=td):
+            seen = []
+            def generate(messages):
+                seen.append(list(messages))
+                if len(seen) == 1:
+                    return ResultadoGeneracion(tool_calls=[{"id": "list_1", "function": {"name": "listar", "arguments": "{}"}}], finish_reason="tool_calls")
+                return "Inspección terminada."
+            bucle.ejecutar_tarea([{"role": "user", "content": "inspecciona"}], generate, objetivo="inspecciona", max_pasos=2)
+            tool = [m for m in seen[1] if m.get("role") == "tool"][-1]
+            self.assertEqual(tool["tool_call_id"], "list_1")
+            self.assertTrue(tool["content"])
+
+    def test_truncated_native_write_is_never_executed(self):
+        from services.tools import bucle
+        with tempfile.TemporaryDirectory() as td, patch("utils.workspace.ruta_base", return_value=td):
+            result = ResultadoGeneracion(finish_reason="length", tool_calls=[{"id": "x", "function": {"name": "crear", "arguments": '{"nombre":"a.txt"'}}])
+            bucle.ejecutar_tarea([], lambda _: result, objetivo="crea archivo", max_pasos=2)
+            self.assertFalse((Path(td) / "a.txt").exists())

@@ -1,201 +1,210 @@
-"""Cliente mínimo compatible con APIs tipo OpenAI (DeepSeek, OpenAI, Groq, etc.).
+"""Chat Completions compatible: metadatos, SSE, tools y cancelación por petición."""
+from __future__ import annotations
 
-No agrega dependencias: usa ``requests``. Devuelve un objeto con atributo
-``.content`` para ser intercambiable con los clientes de LangChain en
-``services/ai_agent.py``. Además expone ``stream()`` (SSE) para pintar la
-respuesta por fragmentos mientras se genera.
-"""
-
-import json as _json
+import json
+import queue
 import threading
 
 import requests
 
+from services.generation import ResultadoGeneracion
+
+RespuestaAPI = ResultadoGeneracion
+
 
 class ErrorAPI(Exception):
-    """Error de red o de la API remota."""
+    def __init__(self, message, status_code=None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.reintentable = status_code is None or status_code == 429 or status_code >= 500
 
 
-class RespuestaAPI:
-    __slots__ = ("content",)
-
-    def __init__(self, content: str):
-        self.content = content
-
-
-def convertir_mensajes(mensajes) -> list:
-    """Convierte mensajes LangChain (System/Human/AI) al formato de la API."""
+def convertir_mensajes(mensajes):
     salida = []
-    for mensaje in (mensajes or []):
-        contenido = getattr(mensaje, "content", "") or ""
+    for mensaje in mensajes or []:
+        if isinstance(mensaje, dict):
+            salida.append({k: v for k, v in mensaje.items() if k in {
+                "role", "content", "tool_calls", "tool_call_id", "name", "reasoning_content"}})
+            continue
         tipo = type(mensaje).__name__
-        if "System" in tipo:
-            rol = "system"
-        elif tipo.startswith("AI"):
-            rol = "assistant"
-        else:
-            rol = "user"
-        salida.append({"role": rol, "content": contenido})
-    if not salida:
-        salida = [{"role": "user", "content": ""}]
-    return salida
+        rol = "system" if "System" in tipo else "assistant" if tipo.startswith("AI") else "tool" if tipo.startswith("Tool") else "user"
+        item = {"role": rol, "content": getattr(mensaje, "content", "") or ""}
+        if rol == "tool":
+            item["tool_call_id"] = mensaje.tool_call_id
+        item.update({k: v for k, v in (getattr(mensaje, "additional_kwargs", {}) or {}).items()
+                     if k in {"tool_calls", "reasoning_content"}})
+        salida.append(item)
+    return salida or [{"role": "user", "content": ""}]
 
 
 class ClienteAPIOnline:
-    def __init__(self, api_key: str, base_url: str, modelo: str,
-                 temperature: float = 0.7, max_tokens=None, stop=None,
-                 timeout: float = 180.0):
+    def __init__(self, api_key, base_url, modelo, temperature=0.7,
+                 max_tokens=None, stop=None, timeout=180.0, tools=None,
+                 parametros=None, token_param="max_tokens"):
         self.api_key = (api_key or "").strip()
         self.base_url = (base_url or "").strip().rstrip("/")
-        self.modelo = modelo
-        self.temperature = temperature
-        self.max_tokens = max_tokens
-        self.stop = [s for s in (stop or []) if s][:4]
-        self.timeout = timeout
+        self.modelo, self.temperature = modelo, temperature
+        self.max_tokens, self.stop = max_tokens, [s for s in stop or [] if s][:4]
+        self.timeout, self.tools = timeout, tools or []
+        self.parametros = dict(parametros or {})
+        self.token_param = token_param
         self._sesion = requests.Session()
-        self._lock = threading.Lock()
 
-    def _url(self) -> str:
-        if self.base_url.endswith("/chat/completions"):
-            return self.base_url
-        return f"{self.base_url}/chat/completions"
+    def _url(self):
+        return self.base_url if self.base_url.endswith("/chat/completions") else self.base_url + "/chat/completions"
 
-    def _cabeceras(self) -> dict:
-        return {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
+    def _cabeceras(self):
+        headers = {"Content-Type": "application/json"}
+        if self.api_key and "(pon tu api" not in self.api_key.lower():
+            headers["Authorization"] = "Bearer " + self.api_key
+        return headers
 
-    def _cuerpo(self, mensajes, en_stream: bool = False) -> dict:
-        cuerpo = {
-            "model": self.modelo,
-            "messages": convertir_mensajes(mensajes),
-            "temperature": self.temperature,
-            "stream": bool(en_stream),
-        }
+    def _cuerpo(self, mensajes, en_stream=False):
+        body = {"model": self.modelo, "messages": convertir_mensajes(mensajes),
+                "temperature": self.temperature, "stream": bool(en_stream)}
         if self.max_tokens:
-            try:
-                cuerpo["max_tokens"] = int(self.max_tokens)
-            except (TypeError, ValueError):
-                pass
+            body[self.token_param] = int(self.max_tokens)
         if self.stop:
-            cuerpo["stop"] = self.stop
-        return cuerpo
+            body["stop"] = self.stop
+        if self.tools:
+            body["tools"] = self.tools
+        body.update({k: v for k, v in self.parametros.items() if k not in {
+            "model", "messages", "stream", "tools"}})
+        return body
 
-    def _error_http(self, respuesta) -> ErrorAPI:
-        detalle = ""
+    def con_tools(self, tools):
+        return type(self)(self.api_key, self.base_url, self.modelo, self.temperature,
+                          self.max_tokens, self.stop, self.timeout, tools,
+                          self.parametros, self.token_param)
+
+    def _error_http(self, response):
         try:
-            detalle = (respuesta.json().get("error") or {}).get("message", "")
+            detail = (response.json().get("error") or {}).get("message", "")
         except Exception:
-            try:
-                detalle = (respuesta.text or "")[:200]
-            except Exception:
-                detalle = ""
-        return ErrorAPI(
-            f"La API respondió {respuesta.status_code}: {detalle}")
+            detail = (getattr(response, "text", "") or "")[:200]
+        if self.api_key:
+            detail = str(detail).replace(self.api_key, "[credencial]")
+        return ErrorAPI(f"La API respondió {response.status_code}: {detail}", response.status_code)
 
-    def invoke(self, mensajes) -> RespuestaAPI:
+    def invoke(self, mensajes):
+        response = None
         try:
-            with self._lock:
-                respuesta = self._sesion.post(
-                    self._url(),
-                    headers=self._cabeceras(),
-                    json=self._cuerpo(mensajes, en_stream=False),
-                    timeout=self.timeout,
-                )
-        except requests.RequestException as e:
-            raise ErrorAPI(f"No se pudo conectar con la API: {e}") from e
-
-        if respuesta.status_code >= 400:
-            raise self._error_http(respuesta)
-
-        try:
-            datos = respuesta.json()
-            contenido = datos["choices"][0]["message"]["content"] or ""
-        except Exception as e:
-            raise ErrorAPI(f"Respuesta de API inesperada: {e}") from e
-
-        return RespuestaAPI(str(contenido))
-
-    def stream(self, mensajes, on_token, debe_detenerse=None,
-               on_reasoning=None) -> str:
-        """Generación en streaming (SSE).
-
-        Llama a ``on_token(fragmento)`` por cada trozo de texto mientras
-        llega y devuelve el texto completo acumulado. Los errores de red o
-        de la API lanzan ``ErrorAPI`` igual que en ``invoke``. Con
-        ``debe_detenerse()`` activo corta el stream y devuelve lo acumulado.
-
-        ``on_reasoning(fragmento)`` recibe la cadena de razonamiento del
-        modelo (``delta.reasoning_content``, p. ej. DeepSeek) para mostrarla
-        en vivo; no forma parte de la respuesta devuelta.
-        """
-        def _parar() -> bool:
-            try:
-                return bool(debe_detenerse()) if debe_detenerse else False
-            except Exception:
-                return False
-        try:
-            respuesta = self._sesion.post(
-                self._url(),
-                headers=self._cabeceras(),
-                json=self._cuerpo(mensajes, en_stream=True),
-                timeout=self.timeout,
-                stream=True,
-            )
-        except requests.RequestException as e:
-            raise ErrorAPI(f"No se pudo conectar con la API: {e}") from e
-
-        try:
-            if respuesta.status_code >= 400:
-                raise self._error_http(respuesta)
-
-            acumulado = []
-            finish_reason = None
-            for linea in respuesta.iter_lines(decode_unicode=True):
-                if _parar():
-                    print("[API-STREAM] Cortado por debe_detenerse/watchdog.")
-                    break
-                if not linea:
-                    continue
-                if isinstance(linea, bytes):
-                    try:
-                        linea = linea.decode("utf-8", "ignore")
-                    except Exception:
-                        continue
-                linea = linea.strip()
-                if not linea.startswith("data:"):
-                    continue
-                datos = linea[5:].strip()
-                if datos == "[DONE]":
-                    break
-                try:
-                    trozo = _json.loads(datos)
-                    choice = ((trozo.get("choices") or [{}])[0])
-                    if choice.get("finish_reason"):
-                        finish_reason = choice["finish_reason"]
-                    delta_obj = choice.get("delta") or {}
-                    razon = delta_obj.get("reasoning_content") or ""
-                    delta = delta_obj.get("content") or ""
-                except Exception:
-                    continue
-                if razon and on_reasoning is not None:
-                    try:
-                        on_reasoning(razon)
-                    except Exception:
-                        pass
-                if delta:
-                    acumulado.append(delta)
-                    try:
-                        on_token(delta)
-                    except Exception:
-                        pass
-            total = sum(len(x) for x in acumulado)
-            print(f"[API-STREAM] finish_reason={finish_reason} "
-                  f"chars={total}")
-            return "".join(acumulado)
+            response = self._sesion.post(self._url(), headers=self._cabeceras(),
+                                         json=self._cuerpo(mensajes), timeout=self.timeout)
+            if response.status_code >= 400:
+                raise self._error_http(response)
+            data = response.json()
+            choice = data["choices"][0]
+            message = choice.get("message") or {}
+            return ResultadoGeneracion(message.get("content") or "",
+                finish_reason=choice.get("finish_reason"), usage=data.get("usage"),
+                tool_calls=message.get("tool_calls"),
+                reasoning_content=message.get("reasoning_content", ""))
+        except requests.RequestException as exc:
+            raise ErrorAPI(f"No se pudo conectar con la API: {type(exc).__name__}") from exc
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            raise ErrorAPI(f"Respuesta de API inesperada: {type(exc).__name__}", 502) from exc
         finally:
+            if response is not None and hasattr(response, "close"):
+                response.close()
+
+    def listar_modelos(self):
+        base = self._url().removesuffix("/chat/completions")
+        response = self._sesion.get(base + "/models", headers=self._cabeceras(), timeout=min(self.timeout, 15))
+        try:
+            if response.status_code >= 400:
+                raise self._error_http(response)
+            return [str(m["id"]) for m in response.json().get("data", []) if m.get("id")]
+        finally:
+            response.close()
+
+    def stream(self, mensajes, on_token, debe_detenerse=None, on_reasoning=None):
+        """El lector no toca UI ni ejecuta herramientas; puede cancelarse sin bytes."""
+        events = queue.Queue()
+        cancelled = threading.Event()
+        responses = []
+
+        def stopped():
+            return cancelled.is_set() or bool(debe_detenerse and debe_detenerse())
+
+        def read():
+            response = None
             try:
-                respuesta.close()
-            except Exception:
-                pass
+                response = self._sesion.post(self._url(), headers=self._cabeceras(),
+                    json=self._cuerpo(mensajes, True), timeout=self.timeout, stream=True)
+                responses.append(response)
+                if response.status_code >= 400:
+                    raise self._error_http(response)
+                pending = []
+                for line in response.iter_lines(decode_unicode=True):
+                    if cancelled.is_set():
+                        break
+                    line = line.decode("utf-8") if isinstance(line, bytes) else line
+                    if not line or not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if payload == "[DONE]":
+                        events.put(("done", None)); break
+                    pending.append(payload)
+                    try:
+                        item = json.loads("\n".join(pending))
+                    except ValueError:
+                        continue
+                    pending.clear()
+                    events.put(("data", item))
+            except Exception as exc:
+                events.put(("error", exc))
+            finally:
+                if response is not None:
+                    response.close()
+                events.put(("eof", None))
+
+        if stopped():
+            return ResultadoGeneracion(estado="cancelado")
+        threading.Thread(target=read, daemon=True, name="zeraime-api-stream").start()
+        text, reasoning, calls, usage = [], [], {}, {}
+        reason, error, finished, state = None, "", False, None
+        while True:
+            if stopped():
+                cancelled.set(); state = "cancelado"
+                for response in responses:
+                    threading.Thread(target=response.close, daemon=True).start()
+                break
+            try:
+                kind, item = events.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            if kind == "done":
+                finished = True
+                continue
+            if kind == "error":
+                if not text and not reasoning and not calls:
+                    if isinstance(item, ErrorAPI):
+                        raise item
+                    raise ErrorAPI(f"No se pudo conectar con la API: {type(item).__name__}") from item
+                error, state = type(item).__name__, "desconectado"
+                continue
+            if kind == "eof":
+                if not finished and not reason and state is None:
+                    state = "desconectado"
+                break
+            usage.update(item.get("usage") or {})
+            choice = (item.get("choices") or [{}])[0]
+            reason = choice.get("finish_reason") or reason
+            delta = choice.get("delta") or {}
+            if delta.get("reasoning_content"):
+                reasoning.append(delta["reasoning_content"])
+                if on_reasoning:
+                    on_reasoning(delta["reasoning_content"])
+            if delta.get("content"):
+                text.append(delta["content"])
+                if on_token:
+                    on_token(delta["content"])
+            for call in delta.get("tool_calls") or []:
+                entry = calls.setdefault(call.get("index", 0), {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                entry["id"] = call.get("id") or entry["id"]
+                for key in ("name", "arguments"):
+                    entry["function"][key] += (call.get("function") or {}).get(key) or ""
+        return ResultadoGeneracion("".join(text), finish_reason=reason, usage=usage,
+            tool_calls=[calls[i] for i in sorted(calls)],
+            reasoning_content="".join(reasoning), estado=state, error=error)

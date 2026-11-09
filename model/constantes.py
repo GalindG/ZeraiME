@@ -28,7 +28,7 @@ _DEFAULTS = {
     "API_MODEL_CODE": _DEFAULT_API_MODEL_CODE,
 }
 
-_lock_config = threading.Lock()
+_lock_config = threading.RLock()
 
 
 def _leer_archivo() -> dict:
@@ -71,50 +71,19 @@ MODELO_CHAT = _config["MODELO_CHAT"]
 MODELO_CODIGO = _config["MODELO_CODIGO"]
 
 
-def obtener_config_api() -> dict:
-    """Devuelve la configuración de API releyendo el archivo (aplica sin reiniciar)."""
-    with _lock_config:
-        contenido = _leer_archivo()
-
-    api = {
-        "api_key": _DEFAULT_API_KEY,
-        "base_url": _DEFAULT_API_BASE_URL,
-        "modelo_chat": _DEFAULT_API_MODEL_CHAT,
-        "modelo_codigo": _DEFAULT_API_MODEL_CODE,
-    }
-    mapeo = {
-        "api_key": "API_KEY",
-        "base_url": "API_BASE_URL",
-        "modelo_chat": "API_MODEL_CHAT",
-        "modelo_codigo": "API_MODEL_CODE",
-    }
-    for destino, clave in mapeo.items():
-        valor = contenido.get(clave)
-        if isinstance(valor, str) and valor.strip():
-            api[destino] = valor.strip()
-    return api
+def obtener_config_api(rol=None) -> dict:
+    from model.provider_config import obtener_config_api as obtener
+    return obtener(rol)
 
 
 def guardar_config_api(api_key=None, base_url=None, modelo_chat=None,
-                       modelo_codigo=None) -> None:
-    with _lock_config:
-        contenido = _leer_archivo()
-        if not contenido:
-            contenido = dict(_DEFAULTS)
-        if api_key is not None:
-            contenido["API_KEY"] = api_key.strip()
-        if base_url is not None:
-            contenido["API_BASE_URL"] = base_url.strip()
-        if modelo_chat is not None:
-            contenido["API_MODEL_CHAT"] = modelo_chat.strip()
-        if modelo_codigo is not None:
-            contenido["API_MODEL_CODE"] = modelo_codigo.strip()
-        try:
-            _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-            with open(_CONFIG_PATH, "w", encoding="utf-8") as f:
-                json.dump(contenido, f, indent=4, ensure_ascii=False)
-        except OSError:
-            pass
+                       modelo_codigo=None, **opciones) -> None:
+    from model.provider_config import guardar_perfil_api, obtener_config_api
+    actual = obtener_config_api()
+    valores = {k: v for k, v in dict(api_key=api_key, base_url=base_url,
+               modelo_chat=modelo_chat, modelo_codigo=modelo_codigo).items() if v is not None}
+    valores.update(opciones)
+    guardar_perfil_api(actual['perfil'], valores)
 
 
 def api_key_configurada(api_key: str) -> bool:

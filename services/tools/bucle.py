@@ -15,6 +15,7 @@ Asistencia al modelo pequeño (todo desde Python, sin hardcodear la tarea):
 """
 
 import difflib
+import json
 import hashlib
 import os
 import re
@@ -25,6 +26,7 @@ from services.tools import (asistente_local, autocorrector, cache_proyecto,
 from services.tools.catalogo import registrar_catalogo
 from services.tools.plan import Plan
 from services.tools.traza import Traza
+from services.generation import ResultadoGeneracion
 
 MAX_PASOS = 14
 # Modo API código: el modelo grande sí aprovecha más pasos para leer varios
@@ -3201,39 +3203,37 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                 scratch.append({"role": "system", "content": recordatorio})
                 tr.contexto(recordatorio, paso)
 
-        # REINTENTOS: los fallos de CONEXIÓN (sin Internet, DNS, timeout, 5xx,
-        # 429) se reintentan INDEFINIDAMENTE (con espera creciente) hasta que
-        # vuelva la conexión; así una caída de red nunca abandona la tarea.
-        # Los errores permanentes (401 clave inválida, 400) sí tienen límite.
+        # Reintentos acotados e interrumpibles. Los 4xx permanentes no se repiten.
         texto = None
         ultimo_error_gen = None
         interrumpido = False
-        intento_gen = 0
-        while texto is None:
+        for intento_gen in range(1, 4):
             if _cumple(debe_detenerse):
                 interrumpido = True
                 break
             try:
-                texto = generar_medido(scratch) or ""
+                texto = generar_medido(scratch)
+                if texto is None:
+                    texto = ""
                 ultimo_error_gen = None
                 break
             except Exception as e:
                 ultimo_error_gen = e
-                intento_gen += 1
-                if _es_error_de_conexion(e):
-                    espera = min(20.0, 2.0 * intento_gen)
-                    if intento_gen == 1 or intento_gen % 5 == 0:
-                        tr.aviso(
-                            f"Sin conexión con la IA (intento {intento_gen}). "
-                            f"Reintentando en {espera:.0f}s hasta recuperar "
-                            f"Internet…", paso)
-                    time.sleep(espera)
-                    continue
-                tr.pensamiento(
-                    f"Error generando (intento {intento_gen}): {e}", paso)
-                if intento_gen >= 4:
+                transitorio = getattr(e, "reintentable", _es_error_de_conexion(e))
+                if not transitorio or intento_gen == 3:
                     break
-                time.sleep(2.0 * intento_gen)
+                tr.evento("fase", texto=f"reconectando ({intento_gen}/3)", paso=paso)
+                limite = time.monotonic() + 2 ** (intento_gen - 1)
+                while time.monotonic() < limite and not _cumple(debe_detenerse):
+                    time.sleep(min(0.05, max(0, limite - time.monotonic())))
+        if isinstance(texto, ResultadoGeneracion) and texto.incompleto:
+            interrumpido = texto.estado == "cancelado"
+            ultimo_error_gen = RuntimeError(texto.error or f"Generación {texto.estado}; trabajo conservado")
+            if not interrumpido:
+                tr.aviso(str(ultimo_error_gen), paso)
+                fallo_generacion = True
+            ultima_respuesta = str(texto)
+            break
         if texto is None and not interrumpido:
             tr.pensamiento(f"Se agotaron los reintentos de generación: "
                            f"{ultimo_error_gen}", paso)
@@ -3291,7 +3291,13 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             scratch.append({"role": "system", "content": _CONTRA_NEGATIVA})
             continue
 
-        llamadas = protocolo.extraer_llamadas(texto)
+        nativas = texto.tool_calls if isinstance(texto, ResultadoGeneracion) else []
+        try:
+            llamadas = texto.llamadas() if nativas else protocolo.extraer_llamadas(texto)
+        except ValueError as exc:
+            tr.aviso(str(exc), paso)
+            scratch.append({"role": "system", "content": str(exc) + ". No se ejecutó nada; reemite la llamada completa."})
+            continue
         if not llamadas:
             # Llamada INTENTADA pero incompleta (el modelo la cortó o no la
             # cerró: sin ']' ni [/TOOL]): se le pide reenvío completo en
@@ -3457,7 +3463,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         reensamblados_paso = []
         # El modelo parte a veces un editar en dos llamadas complementarias:
         # Python las fusiona (menos errores, menos pasos).
-        llamadas = _fusionar_editar_complementarias(llamadas)
+        llamadas = llamadas if nativas else _fusionar_editar_complementarias(llamadas)
         # Cercas de código sueltas en la respuesta: se adjuntan a las llamadas
         # crear/agregar que vengan sin contenido (autocorrección, menos carga
         # para el modelo pequeño).
@@ -3473,6 +3479,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         lecturas_nuevas_paso = 0
         lecturas_paso = 0
         for ll in llamadas:
+            ll["_event_start"] = len(tr.eventos)
             if _cumple(debe_detenerse):
                 break
             _completar_llamada_con_fences(ll, fences, fences_usados,
@@ -3992,9 +3999,20 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             # Sin recorte: el modelo ve su propia generación COMPLETA. Recortar
             # aquí le ocultaba su propio código y lo llevaba a reescribirlo.
             texto_scratch = texto
-        scratch.append({"role": "assistant", "content": texto_scratch})
-        scratch.append({"role": "tool",
-                        "content": "\n".join(resultados) or "(sin resultados)"})
+        if nativas:
+            scratch.append({"role": "assistant", "content": str(texto),
+                            "tool_calls": nativas,
+                            "reasoning_content": texto.reasoning_content})
+            for index, call in enumerate(llamadas):
+                inicio = call.get("_event_start", len(tr.eventos))
+                fin = (llamadas[index + 1].get("_event_start", len(tr.eventos))
+                       if index + 1 < len(llamadas) else len(tr.eventos))
+                events = [ev for ev in tr.eventos[inicio:fin] if ev.get("tipo") == "tool_fin"]
+                content = events[-1].get("resultado", "") if events else "No ejecutada; revisa los avisos de validación."
+                scratch.append({"role": "tool", "tool_call_id": call["id"], "content": content})
+        else:
+            scratch.append({"role": "assistant", "content": texto_scratch})
+            scratch.append({"role": "tool", "content": "\n".join(resultados) or "(sin resultados)"})
 
         # Narró su intención pero solo leyó: se le exige actuar en el siguiente
         # paso (en vez de dejarlo leyendo indefinidamente).

@@ -24,6 +24,9 @@ from model.constantes import (
     MODELO_CHAT, MODELO_CODIGO, obtener_config_api, api_key_configurada,
 )
 from services.api_client import ClienteAPIOnline, ErrorAPI
+from services.generation import ResultadoGeneracion, normalizar_resultado
+from services.continuation import completar_generacion
+from model.provider_config import api_disponible
 from utils.workspace import (
     detectar_peticion_workspace, listar_ws, leer_archivo_ws,
     formatear_listado, formatear_contenido,
@@ -1602,12 +1605,12 @@ def _obtener_llm(modelo: str, temperatura: float, tiempo_memoria: str = KEEP_ALI
     if not forzar_local:
         rol_api = _rol_api_para_modelo(modelo)
         if rol_api:
-            api = obtener_config_api()
-            if api_key_configurada(api["api_key"]):
+            api = obtener_config_api(rol_api)
+            if api_disponible(api):
                 modelo_api = (api["modelo_chat"] if rol_api == "chat"
                               else api["modelo_codigo"])
                 clave_api = ("api", api["base_url"], api["api_key"],
-                             modelo_api, temperatura, max_tokens)
+                             modelo_api, temperatura, max_tokens, repr(sorted(api.items())))
                 with _llm_cache_lock:
                     cliente = _llm_cache.get(clave_api)
                     if cliente is None:
@@ -1617,8 +1620,11 @@ def _obtener_llm(modelo: str, temperatura: float, tiempo_memoria: str = KEEP_ALI
                         cliente = ClienteAPIOnline(
                             api_key=api["api_key"], base_url=api["base_url"],
                             modelo=modelo_api, temperature=temperatura,
-                            max_tokens=max_tokens if max_tokens else 65536,
-                            stop=STOP_API_CHAT,
+                            max_tokens=max_tokens or api.get("max_tokens", 8192),
+                            stop=STOP_API_CHAT if rol_api == "chat" else None,
+                            timeout=api.get("timeout", 180),
+                            parametros=api.get("parametros"),
+                            token_param=api.get("token_param", "max_tokens"),
                         )
                         _llm_cache[clave_api] = cliente
                         print(f"[API] Modo API -> {rol_api} "
@@ -2133,7 +2139,8 @@ def _construir_llm_alterno(llm):
                 api_key=llm.api_key, base_url=llm.base_url,
                 modelo=llm.modelo, temperature=TEMPERATURA_ALTERNA,
                 max_tokens=llm.max_tokens, stop=llm.stop,
-                timeout=llm.timeout)
+                timeout=llm.timeout, tools=llm.tools,
+                parametros=llm.parametros, token_param=llm.token_param)
         modelo = getattr(llm, "model", None) or MODELO_CODIGO
         return _obtener_llm(
             modelo, TEMPERATURA_ALTERNA,
@@ -2154,6 +2161,12 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
     from services.tools import asistente_local, protocolo
 
     es_api = isinstance(llm, ClienteAPIOnline)
+    if es_api:
+        from services.tools.catalogo import registrar_catalogo
+        from services.tools.registro import esquemas_nativos
+        registrar_catalogo()
+        if obtener_config_api("codigo").get("tools_nativas", "auto") != "no":
+            llm = llm.con_tools(esquemas_nativos())
     prompt_tools = _prompt_tools(es_api=es_api)
     scratch = ([{"role": "system", "content": prompt_tools}]
                if prompt_tools else [])
@@ -2176,7 +2189,9 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
     MAX_SEGUNDOS_PASO = 3600.0
 
     def _generar(msgs):
-        lc = [_dict_a_langchain(x) for x in msgs]
+        lc = msgs if es_api else [_dict_a_langchain(x) for x in msgs]
+        if es_api and llm.tools:
+            lc = [*lc, {"role": "system", "content": "Usa las funciones nativas disponibles. No escribas bloques [TOOL] cuando puedas invocar una función. Una operación pequeña por llamada."}]
         t0_paso = time.monotonic()
         cortar = threading.Event()
         acumulado = []
@@ -2238,7 +2253,7 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
     def _generar_alterno(msgs):
         if llm_alterno is None:
             return _generar(msgs)
-        lc = [_dict_a_langchain(x) for x in msgs]
+        lc = msgs if es_api else [_dict_a_langchain(x) for x in msgs]
         t0_paso = time.monotonic()
         cortar = threading.Event()
 
@@ -2339,57 +2354,50 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
 
 def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None,
                         on_reasoning=None) -> str:
-    """Invoca el LLM y devuelve el texto completo.
+    def stopped():
+        return bool(debe_detenerse and debe_detenerse())
 
-    Si se pasa ``on_token(fragmento)``, emite los fragmentos mientras llegan
-    (streaming nativo: ``ChatOllama.stream`` en local, SSE en API) para poder
-    pintarlos en vivo; si no, usa ``invoke`` clásico. El texto devuelto es el
-    mismo en ambos casos, así que el post-procesado posterior no cambia.
-    Con ``debe_detenerse()`` activo, corta el stream y devuelve lo acumulado.
-    """
-    def _parar() -> bool:
-        try:
-            return bool(debe_detenerse()) if debe_detenerse else False
-        except Exception:
-            return False
-
-    if on_token is None:
-        resultado = llm.invoke(mensajes)
-        return resultado.content or ""
-    partes = []
-
-    def _emitir(fragmento: str):
-        if fragmento:
-            partes.append(fragmento)
+    def once(msgs):
+        lc = (msgs if isinstance(llm, ClienteAPIOnline) else
+              [_dict_a_langchain(m) if isinstance(m, dict) else m for m in msgs])
+        if on_token is None:
+            return normalizar_resultado(llm.invoke(lc))
+        if isinstance(llm, ClienteAPIOnline):
             try:
-                on_token(fragmento)
-            except Exception:
-                pass
-
-    if isinstance(llm, ClienteAPIOnline):
-        llm.stream(mensajes, _emitir, debe_detenerse=debe_detenerse,
-                   on_reasoning=on_reasoning)
-    else:
-        try:
-            for trozo in llm.stream(mensajes):
-                if _parar():
-                    print("[STREAM] Detenido por el usuario.")
-                    break
-                try:
-                    contenido = trozo.content or ""
-                except Exception:
-                    contenido = ""
-                _emitir(contenido)
-        except Exception as e:
-            if not partes:
-                # No hay nada que conservar: es un fallo real del stream
-                # (no un corte tardío) → propaga como siempre.
+                return normalizar_resultado(llm.stream(lc, on_token,
+                    debe_detenerse=stopped, on_reasoning=on_reasoning))
+            except ErrorAPI as exc:
+                # Fallback solo por rechazo explícito de tools antes de ejecutar nada.
+                if llm.tools and exc.status_code in (400, 404, 422) and any(
+                        word in str(exc).lower() for word in ("tool", "function")):
+                    llm.tools = []
+                    lc = [*lc, {"role": "system", "content": "Este endpoint no acepta funciones nativas. Usa el protocolo de bloques [TOOL] descrito en las instrucciones."}]
+                    return normalizar_resultado(llm.stream(lc, on_token,
+                        debe_detenerse=stopped, on_reasoning=on_reasoning))
                 raise
-            # Stream congelado/cortado a mitad (p. ej. read-timeout de ROCm):
-            # no se pierde lo ya generado; el bucle decide qué hacer.
-            print(f"[STREAM] Corte en el stream ({type(e).__name__}: {e}); "
-                  f"se conserva lo acumulado ({len(partes)} fragmentos).")
-    return "".join(partes)
+        parts, metadata, usage = [], {}, {}
+        stream = llm.stream(lc)
+        try:
+            for chunk in stream:
+                if stopped():
+                    return ResultadoGeneracion("".join(parts), estado="cancelado")
+                metadata.update(getattr(chunk, "response_metadata", {}) or {})
+                usage.update(getattr(chunk, "usage_metadata", {}) or {})
+                content = getattr(chunk, "content", "") or ""
+                if content:
+                    parts.append(content)
+                    on_token(content)
+        except Exception as exc:
+            if not parts:
+                raise
+            return ResultadoGeneracion("".join(parts), estado="desconectado", error=str(exc), usage=usage)
+        finally:
+            if hasattr(stream, "close"):
+                stream.close()
+        return ResultadoGeneracion("".join(parts), usage=usage,
+            finish_reason=metadata.get("done_reason") or metadata.get("finish_reason"))
+
+    return completar_generacion(once, mensajes, stopped)
 
 
 def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool = False,
@@ -3034,19 +3042,10 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
             max_tokens_respuesta = CHAT_MAX_TOKENS_API_CORTO
     if rol_api:
         api = obtener_config_api()
-        if not api_key_configurada(api["api_key"]):
+        if not api_disponible(api):
             print("[HERRAMIENTAS] turno -> api_sin_key")
             respuesta_api = ("Configura tu API en el menú de configuración (⚙) "
                              "para usar el Modo API.")
-            with _historial_lock:
-                _historial_chat.append(HumanMessage(content=mensaje_usuario))
-                _historial_chat.append(AIMessage(content=respuesta_api))
-                _marcar_ultimo_turno(False)
-                _gestionar_ventana_deslizante(_historial_chat)
-            return respuesta_api
-        if not _hay_internet():
-            print("[HERRAMIENTAS] turno -> api_sin_internet")
-            respuesta_api = "No hay internet para usar el modo API"
             with _historial_lock:
                 _historial_chat.append(HumanMessage(content=mensaje_usuario))
                 _historial_chat.append(AIMessage(content=respuesta_api))

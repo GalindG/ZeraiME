@@ -202,13 +202,15 @@ class RuteoAPITests(TestCase):
             "modelo_chat": "m", "modelo_codigo": "m",
         }
 
-    def test_modo_api_sin_internet(self):
+    def test_modo_api_no_depende_de_sonda_de_internet(self):
+        fake = type("LLM", (), {"invoke": lambda self, messages:
+                              type("R", (), {"content": "Respuesta del servidor."})()})()
         with patch.object(self.mod, "_rol_api_para_modelo", return_value="chat"), \
              patch.object(self.mod, "_hay_internet", return_value=False), \
-             patch.object(self.mod, "obtener_config_api",
-                          return_value=self._config_api_valida()):
+             patch.object(self.mod, "_obtener_llm", return_value=fake), \
+             patch.object(self.mod, "obtener_config_api", return_value=self._config_api_valida()):
             respuesta = self.mod.invocar_ia("hola, cuéntame algo bonito")
-        self.assertEqual(respuesta, "No hay internet para usar el modo API")
+        self.assertIn("Respuesta del servidor", respuesta)
 
     def test_modo_api_sin_key(self):
         api = self._config_api_valida()

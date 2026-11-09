@@ -562,16 +562,14 @@ class ChatTab(ctk.CTkFrame):
             "Modo API — código (reemplaza Qwen por la API)")
 
     def _puede_activar_api(self, mostrar_aviso: bool = True) -> bool:
-        if not verificar_conexion():
-            if mostrar_aviso:
-                self._mostrar_toast("No hay internet para usar el modo API")
-            return False
-        api = obtener_config_api()
-        if not api_key_configurada(api["api_key"]):
-            if mostrar_aviso:
-                self._mostrar_toast("Configura tu API en ⚙ antes de activar el Modo API")
-            return False
-        return True
+        from model.provider_config import api_disponible
+        try:
+            available = api_disponible(obtener_config_api())
+        except ValueError:
+            available = False
+        if not available and mostrar_aviso:
+            self._mostrar_toast("Configura tu proveedor en ⚙ antes de activar el Modo API")
+        return available
 
     def _guardar_config_perfil(self) -> bool:
         try:
@@ -633,122 +631,8 @@ class ChatTab(ctk.CTkFrame):
         self._pintar_botones_api()
 
     def _abrir_config_api(self):
-        ventana = ctk.CTkToplevel(self)
-        ventana.title("Modo API — configuración")
-        ventana.geometry("480x620")
-        ventana.minsize(440, 560)
-        ventana.transient(self.winfo_toplevel())
-        ventana.grab_set()
-        ventana.configure(fg_color=COLOR_BG_CHAT)
-
-        scroll = ctk.CTkScrollableFrame(ventana, fg_color="transparent")
-        scroll.pack(fill="both", expand=True, padx=16, pady=16)
-
-        ctk.CTkLabel(
-            scroll, text="Modo API", anchor="w",
-            font=ctk.CTkFont(size=16, weight="bold"), text_color="#EFE8F6",
-        ).pack(fill="x", pady=(0, 2))
-        ctk.CTkLabel(
-            scroll,
-            text="Usa una API compatible con OpenAI (DeepSeek, OpenAI, Groq…). "
-                 "Los modelos locales siguen usando internet con normalidad; "
-                 "el Modo API solo cambia quién genera el texto.",
-            anchor="w", justify="left", wraplength=420,
-            font=ctk.CTkFont(size=11), text_color="#A79BB8",
-        ).pack(fill="x", pady=(0, 10))
-
-        ctk.CTkLabel(
-            scroll, text="¿Qué usa la API?", anchor="w",
-            font=ctk.CTkFont(size=13, weight="bold"), text_color="#EFE8F6",
-        ).pack(fill="x", pady=(0, 6))
-
-        switches = [
-            ("modo_api_chat", "Chat por API (reemplaza Gemma)"),
-            ("modo_api_codigo", "Código por API (reemplaza Qwen)"),
-            ("api_para_clima", "Usar API para el clima"),
-            ("api_para_reacciones", "Usar API para reacciones (batería/recordatorios)"),
-            ("api_para_investigacion", "Usar API para investigación profunda"),
-        ]
-        for clave, etiqueta in switches:
-            sw = ctk.CTkSwitch(
-                scroll, text=etiqueta, font=ctk.CTkFont(size=12))
-            sw.configure(command=lambda c=clave, s=sw: self._on_switch_api(c, s))
-            if self.config.get(clave, False):
-                sw.select()
-            else:
-                sw.deselect()
-            sw.pack(anchor="w", pady=(0, 6))
-
-        ctk.CTkFrame(scroll, height=1, fg_color=COLOR_PILL_BORDE).pack(
-            fill="x", pady=(8, 10))
-
-        ctk.CTkLabel(
-            scroll, text="Credenciales de la API", anchor="w",
-            font=ctk.CTkFont(size=13, weight="bold"), text_color="#EFE8F6",
-        ).pack(fill="x", pady=(0, 6))
-
-        api = obtener_config_api()
-
-        ctk.CTkLabel(scroll, text="API key", anchor="w",
-                     font=ctk.CTkFont(size=11), text_color="#A79BB8").pack(fill="x")
-        entry_key = ctk.CTkEntry(scroll, show="*", placeholder_text="(pon tu api aqui)")
-        entry_key.insert(0, api["api_key"] if api_key_configurada(api["api_key"]) else "")
-        entry_key.pack(fill="x", pady=(2, 8))
-
-        ctk.CTkLabel(scroll, text="Base URL", anchor="w",
-                     font=ctk.CTkFont(size=11), text_color="#A79BB8").pack(fill="x")
-        entry_base = ctk.CTkEntry(scroll, placeholder_text="https://api.deepseek.com/v1")
-        entry_base.insert(0, api["base_url"])
-        entry_base.pack(fill="x", pady=(2, 8))
-
-        ctk.CTkLabel(scroll, text="Modelo para chat", anchor="w",
-                     font=ctk.CTkFont(size=11), text_color="#A79BB8").pack(fill="x")
-        entry_modelo_chat = ctk.CTkEntry(scroll, placeholder_text="deepseek-chat")
-        entry_modelo_chat.insert(0, api["modelo_chat"])
-        entry_modelo_chat.pack(fill="x", pady=(2, 8))
-
-        ctk.CTkLabel(scroll, text="Modelo para código", anchor="w",
-                     font=ctk.CTkFont(size=11), text_color="#A79BB8").pack(fill="x")
-        entry_modelo_code = ctk.CTkEntry(scroll, placeholder_text="deepseek-chat")
-        entry_modelo_code.insert(0, api["modelo_codigo"])
-        entry_modelo_code.pack(fill="x", pady=(2, 8))
-
-        lbl_estado = ctk.CTkLabel(scroll, text="", font=ctk.CTkFont(size=11),
-                                  text_color="#A79BB8")
-        lbl_estado.pack(fill="x", pady=(2, 6))
-
-        def _limpiar_estado():
-            try:
-                if ventana.winfo_exists():
-                    lbl_estado.configure(text="")
-            except Exception:
-                pass
-
-        def guardar():
-            guardar_config_api(
-                api_key=entry_key.get(),
-                base_url=entry_base.get(),
-                modelo_chat=entry_modelo_chat.get(),
-                modelo_codigo=entry_modelo_code.get(),
-            )
-            try:
-                invalidar_cache_llm()
-            except Exception:
-                pass
-            try:
-                lbl_estado.configure(text="Credenciales guardadas y aplicadas.", text_color="#3CB371")
-                ventana.after(2500, _limpiar_estado)
-            except Exception:
-                pass
-
-        fila = ctk.CTkFrame(scroll, fg_color="transparent")
-        fila.pack(fill="x", pady=(4, 4))
-        ctk.CTkButton(fila, text="💾 Guardar API", command=guardar).pack(side="left")
-        ctk.CTkButton(
-            fila, text="Cerrar", fg_color="transparent", border_width=1,
-            border_color=COLOR_PILL_BORDE, text_color="#CFC2DA",
-            hover_color=COLOR_ICONO_HOVER, command=ventana.destroy,
-        ).pack(side="left", padx=(8, 0))
+        from view.api_settings import abrir_config_api
+        return abrir_config_api(self)
 
     def set_estado_escucha(self, estado: str):
         mapa = {

@@ -32,3 +32,17 @@ Pruebas detalladas: `.venv\Scripts\python.exe run_tests.py`.
 6. Aceptación integral local/API, documentación y publicación.
 
 Cada fase debe cerrar sus pruebas específicas y la regresión completa.
+
+## Fase 2 — generación y API
+
+Resultados compatibles con str que conservan fin, consumo, llamadas y cortes.
+Continuación máxima de tres generaciones; llamadas parciales nunca ejecutadas.
+SSE conserva la salida ante desconexión y permite cancelar servidores silenciosos.
+El bucle usa tres intentos interrumpibles para errores transitorios; no reintenta
+errores permanentes de autenticación. Roles e identificadores nativos se conservan.
+Perfiles API por rol en la UI, capacidades, parámetros y límites editables,
+listado de modelos/prueba de conexión en segundo plano. Endpoint local sin
+sonda pública de Internet ni clave obligatoria. Migración v2 con copia de respaldo.
+
+Verificación: 12 regresiones nuevas aprobadas; suite completa 708 pruebas,
+699 aprobadas, 0 fallos/errores y 9 omisiones; 53,22 segundos.
