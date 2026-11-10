@@ -86,6 +86,7 @@ WRAPLENGTH_MINIMO_PX = 220
 
 class ChatTab(ctk.CTkFrame):
     def __init__(self, master, config: dict, on_voz_cambiada=None, on_hablar_ahora=None):
+        self._ui_thread = threading.get_ident()
         self._after_jobs = set()
         self._cerrado = False
         super().__init__(master, fg_color="transparent")
@@ -3200,6 +3201,14 @@ class ChatTab(ctk.CTkFrame):
     def after(self, ms, func=None, *args):
         if self._cerrado:
             return None
+        if func is not None and threading.get_ident() != self._ui_thread:
+            run = actual()
+            def vigente():
+                if run and (run.cancel_event.is_set() or self._stream_sesion != run.run_id):
+                    return
+                func(*args)
+            self._encolar_ui(run.run_id if run else None, self.after, ms, vigente)
+            return None
         if func is None:
             return super().after(ms)
         holder = {}
@@ -3213,6 +3222,10 @@ class ChatTab(ctk.CTkFrame):
         return job
 
     def after_cancel(self, job):
+        if threading.get_ident() != self._ui_thread:
+            run = actual()
+            self._encolar_ui(run.run_id if run else None, self.after_cancel, job)
+            return
         self._after_jobs.discard(job)
         return super().after_cancel(job)
 

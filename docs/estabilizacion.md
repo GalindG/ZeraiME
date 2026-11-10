@@ -214,3 +214,10 @@ migración de prioridad, filtros y flujo real de navegador/capturas (9,72 s).
 La receta Python usa pytest cuando hay suites mixtas para no entregar un éxito
 parcial de unittest ignorando funciones de test; 32 pruebas específicas aprobadas
 tras incorporar este caso.
+
+La revisión adicional de interfaz encontró llamadas heredadas a `after` desde
+workers de voz/precarga/imagen. ChatTab las encola sin entrar en Tk desde esos
+hilos; conserva la ejecución de origen y vuelve a comprobarla al disparar un
+timer diferido. Cinco pruebas con widgets Tk reales aprobadas (13,39 s),
+incluyendo callbacks tardíos tanto antes de drenar la cola como tras programar
+el timer. La evaluación local corre separada de estas modificaciones de UI.

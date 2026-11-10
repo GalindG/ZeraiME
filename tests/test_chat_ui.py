@@ -99,3 +99,44 @@ class ChatUITests(TestCase):
         self.assertEqual(window.title(), 'Proveedores de IA')
         self.assertTrue(window.winfo_exists())
         window.destroy()
+
+    def test_legacy_worker_callbacks_use_the_queue_and_ignore_a_replaced_run(self):
+        from services.run_context import RunContext, usar
+        old = RunContext.crear('old', self.temp.name, {})
+        current = RunContext.crear('current', self.temp.name, {})
+        values, errors = [], []
+        def schedule(run, value):
+            try:
+                with usar(run):
+                    self.chat.after(0, values.append, value)
+            except Exception as exc:
+                errors.append(exc)
+        self.chat._stream_sesion = old.run_id
+        first = threading.Thread(target=schedule, args=(old, 'stale'))
+        first.start(); first.join(timeout=0.5)
+        self.assertFalse(first.is_alive(), 'El worker intentó entrar en Tk en vez de encolar')
+        self.assertEqual(values, [])
+        self.chat._stream_sesion = current.run_id
+        second = threading.Thread(target=schedule, args=(current, 'current'))
+        second.start(); second.join(timeout=0.5)
+        self.assertFalse(second.is_alive())
+        self.pump(lambda: bool(values))
+        self.assertEqual(values, ['current'])
+        self.assertEqual(errors, [])
+
+    def test_delayed_worker_callback_is_checked_again_when_the_timer_fires(self):
+        from services.run_context import RunContext, usar
+        old = RunContext.crear('old-timer', self.temp.name, {})
+        values = []
+        self.chat._stream_sesion = old.run_id
+        def worker():
+            with usar(old):
+                self.chat.after(60, values.append, 'stale timer')
+        thread = threading.Thread(target=worker)
+        thread.start(); thread.join(timeout=0.5)
+        self.assertFalse(thread.is_alive())
+        self.chat._cola_ui_trabajo.drenar(old.run_id)
+        self.chat._stream_sesion = 'replacement'
+        deadline = time.monotonic() + 0.12
+        self.pump(lambda: time.monotonic() >= deadline)
+        self.assertEqual(values, [])
