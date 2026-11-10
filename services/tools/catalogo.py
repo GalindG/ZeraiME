@@ -1009,7 +1009,7 @@ def registrar_catalogo():
                              "archivo.",
                    _h_editar, {"nombre": E, "anterior": O, "nuevo": E,
                                "lineas": R},
-                   ("edit",), riesgo="auto", requiere_uno=("anterior", "lineas")))
+                   ("edit",), riesgo="auto", requiere_uno=("lineas", "anterior")))
     registrar(Tool("agregar", "Agrega contenido al final de un archivo.",
                    _h_agregar, {"nombre": E, "contenido": E}, ("append",),
                    riesgo="auto"))

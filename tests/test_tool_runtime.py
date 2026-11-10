@@ -84,6 +84,7 @@ class ToolRuntimeTests(TestCase):
         args = {'nombre': 'module.py', 'nuevo': 'value = 2'}
         with self.assertRaises(ValidationError):
             Draft7Validator(tool.esquema_json()['function']['parameters']).validate(args)
+        Draft7Validator(tool.esquema_json()['function']['parameters']).validate({**args, 'anterior': 'value = 1'})
         with patch.object(tool, 'handler') as handler:
             self.assertEqual(tool.ejecutar(args).estado, 'invalido')
             handler.assert_not_called()

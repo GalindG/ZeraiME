@@ -53,7 +53,8 @@ class LocalActionTests(TestCase):
         with self.assertRaises(ValidationError):
             validator.validate({'herramienta': 'editar', 'argumentos': {'nombre': 'a.py', 'nuevo': 'print(1)'}, 'respuesta': ''})
         validator.validate({'herramienta': 'editar', 'argumentos': {'nombre': 'a.py', 'nuevo': 'print(1)', 'lineas': '1-1'}, 'respuesta': ''})
-        validator.validate({'herramienta': 'editar', 'argumentos': {'nombre': 'a.py', 'nuevo': 'print(1)', 'anterior': 'print(0)'}, 'respuesta': ''})
+        with self.assertRaises(ValidationError):
+            validator.validate({'herramienta': 'editar', 'argumentos': {'nombre': 'a.py', 'nuevo': 'print(1)', 'anterior': 'print(0)'}, 'respuesta': ''})
 
     def test_repeated_reads_can_be_restricted_to_progress_or_an_honest_final_response(self):
         from services.local_actions import ACCIONES_DE_PROGRESO

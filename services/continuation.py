@@ -40,5 +40,6 @@ def completar_generacion(generar, mensajes, debe_detenerse=None, intentos=3):
             history.append({"role": "assistant", "content": str(result)})
             history.append({"role": "user", "content":
                 "La salida se interrumpió. Continúa exactamente desde el último carácter; no repitas texto ni reinicies archivos. Si aún no respondiste, emite ahora la acción o respuesta concreta."})
-    return ResultadoGeneracion(text, finish_reason=result.finish_reason, usage=usage,
+    return ResultadoGeneracion(text or str(result), finish_reason=result.finish_reason, usage=usage,
+        tool_calls=result.tool_calls, reasoning_content=result.reasoning_content,
         estado=result.estado, error=result.error or "Se agotaron los intentos de continuación")

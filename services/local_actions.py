@@ -25,15 +25,19 @@ def esquema(permitidas=None):
             continue
         params = compact(tool.esquema_json()['function']['parameters'])
         params['additionalProperties'] = False
+        alternatives = params.pop('anyOf', None)
+        if alternatives:
+            # El modelo pequeño usa la primera variante declarada. Para editar,
+            # los rangos evitan copiar todo el texto anterior y agotar la salida.
+            # El protocolo público/nativo sigue aceptando ambas variantes.
+            selected = alternatives[0].get('required', [])
+            params['required'] = list(dict.fromkeys(params.get('required', []) + selected))
+            for branch in alternatives[1:]:
+                for name in set(branch.get('required', [])) - set(selected):
+                    params['properties'].pop(name, None)
         for name in params.get('required', []):
             if params['properties'][name].get('type') == 'string':
                 params['properties'][name]['minLength'] = 1
-        alternatives = params.pop('anyOf', None)
-        if alternatives:
-            # GBNF necesita objetos completos en cada alternativa; no depender
-            # de que combine propiedades hermanas con un anyOf de required.
-            params = {'anyOf': [{**params, 'required': list(dict.fromkeys(
-                params.get('required', []) + branch.get('required', [])))} for branch in alternatives]}
         variants.append({'type': 'object', 'properties': {
             'herramienta': {'const': tool.nombre}, 'argumentos': params,
             'respuesta': {'const': ''}}, 'required': ['herramienta', 'argumentos', 'respuesta'],

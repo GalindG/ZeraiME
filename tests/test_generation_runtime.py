@@ -100,6 +100,35 @@ class GenerationRuntimeTests(TestCase):
         self.assertEqual(len(calls), 3)
         self.assertTrue(result.incompleto)
 
+    def test_exhausted_native_continuation_keeps_the_partial_but_cannot_execute_it(self):
+        call = {'id': 'partial', 'function': {'name': 'crear', 'arguments': '{"nombre":'}}
+        result = completar_generacion(lambda _: ResultadoGeneracion('fragment',
+            finish_reason='length', tool_calls=[call], reasoning_content='working'), [])
+        self.assertTrue(result.incompleto)
+        self.assertEqual(result, 'fragment')
+        self.assertEqual(result.tool_calls, [call])
+        self.assertEqual(result.reasoning_content, 'working')
+        self.assertEqual(result.llamadas(), [])
+
+    def test_disconnected_guided_json_is_regenerated_instead_of_concatenated(self):
+        from types import SimpleNamespace
+        from services.ai_agent import _invocar_con_stream
+        class Guided:
+            num_ctx, num_predict, format = 8192, 512, {'type': 'object'}
+            def __init__(self): self.histories = []
+            def stream(self, messages):
+                self.histories.append(messages)
+                if len(self.histories) == 1:
+                    yield SimpleNamespace(content='{"herramienta":', response_metadata={}, usage_metadata={})
+                    raise ConnectionError('stream interrupted')
+                yield SimpleNamespace(content='{"herramienta":"responder","argumentos":{},"respuesta":"pending"}',
+                    response_metadata={'done_reason': 'stop'}, usage_metadata={})
+        client = Guided()
+        result = _invocar_con_stream(client, [], lambda _: None)
+        self.assertEqual(len(client.histories), 2)
+        self.assertFalse(result.incompleto)
+        self.assertEqual(json.loads(result)['respuesta'], 'pending')
+
     def test_empty_stop_is_retried_and_reported_as_incomplete(self):
         calls = []
         def generate(messages):

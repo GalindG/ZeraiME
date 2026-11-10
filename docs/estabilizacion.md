@@ -221,3 +221,19 @@ hilos; conserva la ejecución de origen y vuelve a comprobarla al disparar un
 timer diferido. Cinco pruebas con widgets Tk reales aprobadas (13,39 s),
 incluyendo callbacks tardíos tanto antes de drenar la cola como tras programar
 el timer. La evaluación local corre separada de estas modificaciones de UI.
+
+En la evaluación enfocada del backend, Qwen intentó copiar el archivo completo
+en anterior/nuevo, alcanzó el límite de salida y reemitió una lectura. Se detuvo
+con STOP a los 594,47 s para ajustar la estrategia, con checkpoint conservado;
+no se confirmó ninguna edición. Mínimo libre 107 MiB, RSS de Python 105 MiB.
+El formato guiado local usa ahora la primera alternativa declarada del registro:
+para editar, líneas y nuevo. La API y el protocolo público conservan anterior
+o líneas. Esto reduce la duplicación del código dentro de la llamada.
+
+Una desconexión de JSON guiado ahora regenera la acción completa, igual que un
+corte length, en vez de concatenar dos objetos. Al agotar continuaciones, el
+resultado conserva parcial, llamadas y razonamiento con estado incompleto;
+esas llamadas siguen sin ser ejecutables. 45 pruebas específicas aprobadas.
+
+Regresión completa tras estas correcciones: 780 pruebas, 771 aprobadas,
+0 fallos/errores, 9 omisiones justificadas; 74,86 s.

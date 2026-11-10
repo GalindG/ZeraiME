@@ -1776,6 +1776,7 @@ def _prompt_tools(es_api=False, guiado=False):
                 'herramienta selecciona una función del catálogo y argumentos contiene sus parámetros reales. '
                 'En herramientas de archivos, nombre es la ruta del archivo (por ejemplo modulo.py), no una función. '
                 'Para crear o editar, contenido/nuevo debe ser la implementación concreta y ejecutable de la petición. '
+                'Edita por rangos de líneas con lineas y nuevo: no copies la fuente anterior ni encabezados del contexto. '
                 'Completa módulos con cambios pequeños; usa agregar para fragmentos contiguos. '
                 'Para finalizar usa herramienta responder y su campo respuesta.\nHERRAMIENTAS DISPONIBLES:\n' + catalogo_texto())
     return text
@@ -2091,7 +2092,8 @@ def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None,
         except Exception as exc:
             if not parts:
                 raise
-            return ResultadoGeneracion("".join(parts), estado="desconectado", error=str(exc), usage=usage)
+            return ResultadoGeneracion("".join(parts), estado="desconectado", error=str(exc), usage=usage,
+                tool_calls=[{'partial': True}] if guided_schema else None)
         finally:
             if hasattr(stream, "close"):
                 stream.close()
