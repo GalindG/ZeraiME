@@ -1005,7 +1005,7 @@ def registrar_catalogo():
                    _h_crear, {"nombre": E, "contenido": {**E, "permitir_vacio": True}, "sobrescribir": B},
                    ("write", "escribir", "guardar", "save"), riesgo="auto"))
     registrar(Tool("editar", "Reemplaza texto exacto (anterior/nuevo) o un "
-                             "rango de líneas (lineas: 10-20 + nuevo) en un "
+                             "rango real de líneas (lineas: inicio-fin + nuevo) en un "
                              "archivo.",
                    _h_editar, {"nombre": E, "lineas": R, "anterior": O,
                                "nuevo": E},

@@ -200,42 +200,6 @@ def _es_tarea_construccion(objetivo):
     return detectar(objetivo, sesion=cache_proyecto.cargar_sesion() or {}).capacidad == 'codigo'
 
 
-_CONTRA_NEGATIVA = (
-    "SISTEMA: TE EQUIVOCAS. SÍ puedes crear archivos y SÍ puedes escribir "
-    "código completo: tienes herramientas REALES que escriben en el disco del "
-    "usuario. Está PROHIBIDO decir que no puedes, y también dar solo "
-    "esqueletos o ejemplos parciales. Escribe AHORA el código COMPLETO y "
-    "funcional en un bloque de herramienta, así:\n"
-    "[TOOL]\n"
-    "nombre: crear\n"
-    "archivo: nombre_del_archivo.ext\n"
-    "contenido:\n"
-    "...código completo aquí, línea por línea...\n"
-    "[/TOOL]\n"
-    "Un solo archivo por bloque. Empieza YA por el archivo principal."
-)
-
-_MARCAS_NEGATIVA = (
-    "como asistente de inteligencia artificial",
-    "como inteligencia artificial",
-    "como ia, no puedo",
-    "no puedo proporcionar archivos",
-    "no puedo crear archivos",
-    "esqueleto básico", "esqueleto basico",
-    "solo puedo proporcionar un esqueleto",
-)
-
-
-def es_negativa_construccion(texto: str) -> bool:
-    """Detecta la clásica negativa del modelo pequeño a dar código completo."""
-    low = (texto or "").lower()
-    if "no puedo" in low or "no soy capaz" in low:
-        if any(k in low for k in ("código", "codigo", "archivo", "completo",
-                                  "proporcionar", "crear", "escribir")):
-            return True
-    return any(m in low for m in _MARCAS_NEGATIVA)
-
-
 def _extraer_rel_de_resultado(res_str: str):
     """De 'OK juego.html (sobrescrito)' extrae 'juego.html' (None si no aplica).
 
@@ -1124,12 +1088,12 @@ def _regenerar_archivo_completo(nombre, error, objetivo, generar_alterno,
     """
     if generar_alterno is None and generar is None:
         return False
-    from utils.workspace import crear_archivo_ws, leer_archivo_ws
+    from utils.workspace import leer_archivo_ws
     pres = presupuesto or {}
     max_candidatos = int(pres.get("max_candidatos") or MAX_CANDIDATOS_POR_RONDA)
     ticks = pres.get("ticks_arnes")
     original = leer_archivo_ws(nombre)
-    if not original.get("ok"):
+    if not original.get("ok") or original.get('truncado'):
         return False
     texto_original = original.get("texto", "")
     extension = os.path.splitext(str(nombre))[1].lower()
@@ -1156,7 +1120,7 @@ def _regenerar_archivo_completo(nombre, error, objetivo, generar_alterno,
             'un módulo que solo parsea no demuestra que la aplicación funcione.')},
         {'role': 'user', 'content': (
             f'Objetivo: {objetivo}\n{contrato}\n'
-            f'Módulo actual:\n{texto_original[:6000]}\n'
+            f'Módulo actual completo:\n{texto_original}\n'
             f'Diagnóstico confirmado: {error[:600]}\n'
             f'Escribe {nombre} completo, conservando la interfaz entre módulos.')},
     ]
@@ -2380,8 +2344,22 @@ def _es_seguimiento_de(objetivo, sesion):
 
 def _inyeccion_archivos_proyecto(archivos, max_por_archivo=3000, max_total=8000, objetivo=""):
     from services.context_budget import contexto_archivos
-    header = "ARCHIVOS DEL PROYECTO: usa editar para cambios; ejemplo lineas: 45-50.\n"
-    return header + contexto_archivos(archivos, _leer_texto_ws, objetivo, max(0, max_total - len(header)), max_por_archivo)
+    header = 'ARCHIVOS DEL PROYECTO (fuente actual):\n'
+    query = objetivo.split('\n\nPetición actual:\n', 1)[-1]
+    return header + contexto_archivos(archivos, _leer_texto_ws, query, max(0, max_total - len(header)), max_por_archivo)
+
+
+def _refrescar_fuentes(scratch, archivos, objetivo):
+    from services.context_budget import mensajes_archivos
+    def fuente(message):
+        text = str(message.get('content', ''))
+        return message.get('role') == 'system' and (text.startswith('ARCHIVOS DEL PROYECTO') or
+            bool(re.match(r'^--- .+\(contenido ACTUAL, líneas numeradas\)', text)))
+    current = [message for message in scratch if fuente(message)]
+    updated = mensajes_archivos(_inyeccion_archivos_proyecto(archivos, objetivo=objetivo))
+    if current == updated:
+        return scratch
+    return [message for message in scratch if not fuente(message)] + updated
 
 
 _CLAVES_ARCHIVO_PARAM = ("nombre", "archivo", "file", "ruta", "path",
@@ -2644,7 +2622,6 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     continuaciones_truncado = 0
     salidas_falsas = 0
     narraciones = 0
-    rechazos = 0
     correcciones_consistencia = 0
     pidio_plan = bool(p.items)
     ultimo_paso_con_progreso = 0
@@ -2666,6 +2643,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
 
         # Asistencia al local: reinyectar estado si se está olvidando (🧭).
         if paso > 1:
+            project_files = _lista_proyecto(archivos_tocados, sesion_previa.get('archivos'))
+            if project_files:
+                scratch = _refrescar_fuentes(scratch, project_files, objetivo)
             pendientes_n = sum(1 for it in p.items if not it["hecho"])
             if asistente_local.necesita_recordatorio(
                     len(scratch), sum(len(str(m.get("content", ""))) for m in scratch),
@@ -2768,16 +2748,6 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             ultima_respuesta = texto
             limpio = protocolo.limpiar_bloques(texto).strip()
             narra = _anuncia_continuacion(limpio)
-
-        # Contra-argumento a la negativa del modelo pequeño ("no puedo dar
-        # código completo..."): se le corrige hasta 2 veces antes de rendirse.
-        if (es_construccion and rechazos < 2 and not archivos_tocados
-                and es_negativa_construccion(limpio)):
-            rechazos += 1
-            tr.aviso(f"El modelo se negó a construir; corrigiéndolo (intento {rechazos}/2)")
-            scratch.append({"role": "assistant", "content": texto})
-            scratch.append({"role": "system", "content": _CONTRA_NEGATIVA})
-            continue
 
         nativas = texto.tool_calls if isinstance(texto, ResultadoGeneracion) else []
         try:
@@ -2974,7 +2944,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         verificaciones_nuevas_paso = 0
         lecturas_efectivas_paso = 0
         for ll in llamadas:
-            ll["_event_start"] = len(tr.eventos)
+            ll['_result_start'] = len(resultados)
             if _cumple(debe_detenerse):
                 break
             _completar_llamada_con_fences(ll, fences, fences_usados,
@@ -3234,6 +3204,12 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                             if restaurado:
                                 escritura_ok_paso = False
                                 archivos_rotos.pop(rel_real, None)
+                                res_str = (f'ERROR: edición revertida en {rel_real}: {ver[1][:300]}. '
+                                           'Se restauró la versión anterior; el cambio solicitado NO está aplicado.')
+                                ultimo_resultado = res_str[:300]
+                                checkpoint.actualizar(ultima_operacion={
+                                    **(checkpoint.cargar().get('ultima_operacion') or {}),
+                                    'ok': False, 'estado': 'error', 'revertido': True, 'resultado': res_str})
                                 tr.aviso(f"Python restauró {rel_real} a su "
                                          f"última versión sana (el cambio "
                                          f"rompió la sintaxis)", paso)
@@ -3491,11 +3467,12 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                             "tool_calls": nativas,
                             "reasoning_content": texto.reasoning_content})
             for index, call in enumerate(llamadas):
-                inicio = call.get("_event_start", len(tr.eventos))
-                fin = (llamadas[index + 1].get("_event_start", len(tr.eventos))
-                       if index + 1 < len(llamadas) else len(tr.eventos))
-                events = [ev for ev in tr.eventos[inicio:fin] if ev.get("tipo") == "tool_fin"]
-                content = events[-1].get("resultado", "") if events else "No ejecutada; revisa los avisos de validación."
+                inicio = call.get('_result_start', len(resultados))
+                fin = (llamadas[index + 1].get('_result_start', len(resultados))
+                       if index + 1 < len(llamadas) else len(resultados))
+                # Incluir validación, rollback y permisos, no solo el OK del
+                # handler previo a comprobar el código que acaba de escribir.
+                content = '\n'.join(resultados[inicio:fin]) or 'No ejecutada; revisa los avisos de validación.'
                 scratch.append({"role": "tool", "tool_call_id": call["id"], "content": content})
         else:
             scratch.append({"role": "assistant", "content": texto_scratch})

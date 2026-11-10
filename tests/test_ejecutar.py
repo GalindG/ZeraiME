@@ -165,6 +165,25 @@ class EjecutarComandoTests(TestCase):
         self.assertTrue(datos.get("puerto_listo"))
         self.mod.detener_todos(True)
 
+    def test_servidor_sin_puerto_listo_es_timeout_y_libera_proceso_y_log(self):
+        from pathlib import Path
+        puerto = _puerto_libre()
+        datos = self.mod.iniciar_segundo_plano(_cmd_sleep(30), esperar=0.2,
+            puerto=puerto, persistente=False)
+        self.assertFalse(datos['ok'], datos)
+        self.assertTrue(datos['timed_out'])
+        self.assertFalse(datos['puerto_listo'])
+        self.assertEqual(self.mod.listar_procesos(), [])
+        self.assertTrue(self.mod._formatear_fondo(datos, self.tmp.name).startswith('TIMEOUT:'))
+        Path(datos['log']).unlink()
+
+    def test_no_adivina_un_puerto_si_no_puede_reservarlo(self):
+        with patch.object(self.mod, '_puerto_libre', side_effect=OSError('No se pudo reservar')), patch.object(self.mod.subprocess, 'Popen') as start:
+            result = self.mod.iniciar_segundo_plano(_cmd_http('{puerto}'), puerto='auto')
+        self.assertFalse(result['ok'])
+        self.assertFalse(result['puerto_listo'])
+        start.assert_not_called()
+
     def test_proceso_que_muere_no_se_reporta_ok(self):
         puerto = _puerto_libre()
         datos = self.mod.iniciar_segundo_plano(

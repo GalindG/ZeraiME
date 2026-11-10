@@ -168,6 +168,20 @@ class AcceptanceRegressions(TestCase):
                 lambda _: response, '', traza.Traza(guardar_log=False), 1, {'max_candidatos': 1}))
             self.assertEqual(leer_archivo_ws('value.py')['texto'], 'value = 1\n')
 
+    def test_module_proposal_receives_the_complete_source_including_late_contracts(self):
+        from services.tools import bucle, traza
+        from utils.workspace import crear_archivo_ws, leer_archivo_ws
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear('complete-source', td, {})):
+            original = 'padding = 1\n' * 700 + 'def late_contract():\n    return 1\n'
+            crear_archivo_ws('module.py', original)
+            proposal = 'padding = 2\ndef late_contract():\n    return 1\n'
+            def generate(messages):
+                self.assertIn(original, messages[-1]['content'])
+                return proposal
+            self.assertTrue(bucle._regenerar_archivo_completo('module.py', 'actualiza padding', 'conserva contratos',
+                generate, '', traza.Traza(guardar_log=False), 1, {'max_candidatos': 1}))
+            self.assertEqual(leer_archivo_ws('module.py')['texto'], proposal)
+
     def test_unknown_write_outcome_blocks_automatic_module_proposal(self):
         from services.generation import ResultadoGeneracion
         from services import session_checkpoint as checkpoint
@@ -181,6 +195,64 @@ class AcceptanceRegressions(TestCase):
             self.assertIsNone(bucle._proponer_tras_accion_cortada(partial, 'corrige', generate, generate,
                 traza.Traza(guardar_log=False), 1, {}, None))
             generate.assert_not_called()
+
+    def test_native_tools_receive_rollback_diagnostics_instead_of_a_stale_ok(self):
+        import json
+        from services.generation import ResultadoGeneracion
+        from services import session_checkpoint as checkpoint
+        from services.tools import bucle, cache_proyecto as cache
+        from utils.workspace import crear_archivo_ws, leer_archivo_ws
+        with tempfile.TemporaryDirectory() as td, patch('utils.workspace.ruta_base', return_value=td):
+            sid = cache.nueva_sesion()
+            with usar(RunContext.crear(sid, td, {})):
+                crear_archivo_ws('value.py', 'value = 1\n')
+                cache.guardar_sesion({'archivos': ['value.py']})
+                seen = []
+                def generate(messages):
+                    seen.append(messages)
+                    if len(seen) == 2:
+                        feedback = next(m['content'] for m in messages if m.get('tool_call_id') == 'bad')
+                        self.assertIn('SyntaxError', feedback)
+                        self.assertIn('NO está aplicado', feedback)
+                        self.assertTrue(checkpoint.cargar()['ultima_operacion']['revertido'])
+                        self.assertFalse(checkpoint.cargar()['ultima_operacion']['ok'])
+                    if len(seen) <= 2:
+                        return ResultadoGeneracion(tool_calls=[{'id': 'bad' if len(seen) == 1 else 'fixed',
+                            'function': {'name': 'editar', 'arguments': json.dumps({'nombre': 'value.py',
+                                'lineas': '1-1', 'nuevo': 'if:' if len(seen) == 1 else 'value = 2'})}}], finish_reason='tool_calls')
+                    return 'Cambio corregido y aplicado.'
+                with patch.object(bucle, '_puerta_de_calidad', return_value=[]):
+                    result = bucle.ejecutar_tarea([], generate, objetivo='corrige value.py', es_codigo=True, max_pasos=4)
+                self.assertEqual(len(seen), 3)
+                self.assertEqual(leer_archivo_ws('value.py')['texto'], 'value = 2\n')
+                self.assertEqual(result['respuesta'], 'Cambio corregido y aplicado.')
+
+    def test_editing_context_refreshes_line_numbers_after_a_change(self):
+        from services.tools import bucle, cache_proyecto as cache
+        from utils.workspace import crear_archivo_ws, leer_archivo_ws
+        with tempfile.TemporaryDirectory() as td, patch('utils.workspace.ruta_base', return_value=td):
+            sid = cache.nueva_sesion()
+            with usar(RunContext.crear(sid, td, {})):
+                crear_archivo_ws('value.py', 'a = 1\nb = 1\n')
+                cache.guardar_sesion({'archivos': ['value.py']})
+                cache.marcar_continuacion()
+                seen = []
+                def generate(messages):
+                    seen.append(messages)
+                    if len(seen) == 1:
+                        return '[TOOL]\nnombre: editar\narchivo: value.py\nlineas: 1-1\nnuevo:\na = 2\ninserted = True\n[/TOOL]'
+                    if len(seen) == 2:
+                        sources = [m['content'] for m in messages if str(m.get('content', '')).startswith('--- value.py')]
+                        self.assertEqual(len(sources), 1)
+                        self.assertIn('3| b = 1', sources[0])
+                        self.assertIn('1| a = 2', sources[0])
+                        self.assertFalse(any('ejemplo lineas:' in m.get('content', '') for m in messages))
+                        return '[TOOL: editar | nombre: value.py | lineas: 3-3 | nuevo: b = 2]'
+                    return 'Ambos cambios guardados.'
+                with patch.object(bucle, '_puerta_de_calidad', return_value=[]):
+                    result = bucle.ejecutar_tarea([], generate, objetivo='corrige value.py', es_codigo=True, max_pasos=4)
+                self.assertEqual(leer_archivo_ws('value.py')['texto'], 'a = 2\ninserted = True\nb = 2\n')
+                self.assertEqual(result['respuesta'], 'Ambos cambios guardados.')
 
     def test_failed_validation_does_not_repeat_a_success_claim(self):
         from services.tools.bucle import _cierre_con_problemas

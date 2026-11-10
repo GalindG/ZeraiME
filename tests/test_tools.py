@@ -826,12 +826,7 @@ class BucleTests(TestCase):
         self.assertIn("MEMORIA DEL PROYECTO", unidos)
         self.assertIn("usar canvas 2d", unidos)
 
-    def test_negativa_se_contraargumenta(self):
-        self.assertTrue(self.mod.es_negativa_construccion(
-            "Lo siento, pero como asistente de inteligencia artificial, "
-            "no puedo proporcionar código completo."))
-        self.assertFalse(self.mod.es_negativa_construccion(
-            "Listo, creé el archivo juego.html con el código completo."))
+    def test_prosa_sin_acciones_no_se_presenta_como_construccion_realizada(self):
         secuencia = iter([
             "Lo siento, como inteligencia artificial no puedo crear archivos "
             "con código completo.",
@@ -844,8 +839,8 @@ class BucleTests(TestCase):
             generar=lambda msgs: next(secuencia),
             emitir=eventos.append, objetivo="hazme un juego en python")
         self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "ok.txt")))
-        self.assertTrue(any(e.get("tipo") == "aviso" and "negó" in e.get("texto", "")
-                            for e in eventos))
+        self.assertNotIn('no puedo', res['respuesta'].lower())
+        self.assertIn('ok.txt', res['archivos'])
 
     def test_rescate_de_codigo_inline(self):
         codigo = "function f() {\n" + "\n".join(
@@ -1213,7 +1208,7 @@ class SeguimientoProyectoTests(TestCase):
         texto = self.mod._inyeccion_archivos_proyecto(["app.js"])
         self.assertIn("app.js", texto)
         self.assertIn("function inicio", texto)
-        self.assertIn("editar", texto.lower())
+        self.assertIn('1| function inicio', texto)
 
     def test_bucle_inyecta_archivos_en_seguimiento(self):
         with open(os.path.join(self.tmp.name, "app.js"), "w",
@@ -1309,7 +1304,7 @@ class EditarLineasTests(TestCase):
         texto = self.mod._inyeccion_archivos_proyecto(["app.js"])
         self.assertIn("   1| linea1", texto)
         self.assertIn("   5| linea5", texto)
-        self.assertIn("lineas: 45-50", texto)
+        self.assertNotIn('ejemplo lineas:', texto)
 
 class PuertaCalidadTests(TestCase):
     @classmethod

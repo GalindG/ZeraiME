@@ -1895,12 +1895,8 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                 return adaptar(result)
             return result
         t0_paso = time.monotonic()
-        cortar = threading.Event()
-        acumulado = []
 
         def _parar():
-            if cortar.is_set():
-                return True
             if time.monotonic() - t0_paso > MAX_SEGUNDOS_PASO:
                 print("[TOOLS] Límite de tiempo por paso alcanzado: "
                       "cortando generación.")
@@ -1910,36 +1906,10 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             except Exception:
                 return False
 
-        if on_token is None:
-            # IGUAL se usa stream (no invoke): es la única forma de honrar
-            # debe_detenerse/limits durante la generación.
-            def _acumular(fragmento):
-                acumulado.append(fragmento or "")
-
-            with _generacion_lock:
-                return complete(_invocar_con_stream(llm_turno, lc, _acumular,
-                                           debe_detenerse=_parar,
-                                           on_reasoning=on_reasoning_cb))
-
-        # CORTE TEMPRANO DE NEGATIVA: si el modelo empieza con el clásico
-        # "lo siento, no puedo escribir código completo", se corta el stream
-        # de inmediato (ahorra minutos de generación inútil) y el bucle le
-        # contra-argumenta para que construya de verdad.
         def _token_envuelto(fragmento):
-            try:
-                on_token(fragmento)
-            except Exception:
-                pass
-            acumulado.append(fragmento or "")
-            texto = "".join(acumulado)
-            if (not cortar.is_set() and len(texto) >= 40
-                    and "[TOOL" not in texto.upper()):
+            if on_token is not None:
                 try:
-                    from services.tools.bucle import es_negativa_construccion
-                    if es_negativa_construccion(texto):
-                        print("[TOOLS] Negativa detectada en vivo: cortando "
-                              "generación para contra-argumentar.")
-                        cortar.set()
+                    on_token(fragmento)
                 except Exception:
                     pass
 
@@ -2105,8 +2075,10 @@ def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None,
             if hasattr(stream, "close"):
                 stream.close()
         reason = metadata.get("done_reason") or metadata.get("finish_reason")
-        return ResultadoGeneracion("".join(parts), usage=usage, finish_reason=reason,
-            tool_calls=[{'partial': True}] if guided_schema and reason == 'length' else None)
+        result = ResultadoGeneracion("".join(parts), usage=usage, finish_reason=reason)
+        if guided_schema and result.incompleto:
+            result.tool_calls = [{'partial': True}]
+        return result
 
     return completar_generacion(once, mensajes, stopped)
 
@@ -2959,7 +2931,9 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
 
     respuesta = str(texto_generado or '').strip()
     if isinstance(texto_generado, ResultadoGeneracion) and texto_generado.incompleto:
-        respuesta += f"\n[Generación {texto_generado.estado}; se conservó el parcial. Puedes continuar.]"
+        detalle = texto_generado.error or f'Generación {texto_generado.estado}'
+        continuidad = '.' if texto_generado.estado == 'rechazado' else '; se conservó el parcial. Puedes continuar.'
+        respuesta += f'\n[{detalle}{continuidad}]'
         from services.session_checkpoint import actualizar
         actualizar(estado="pendiente")
 

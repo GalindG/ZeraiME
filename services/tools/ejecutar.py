@@ -436,8 +436,8 @@ def _puerto_libre(preferido=None) -> int:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             s.bind(("127.0.0.1", 0))
             return int(s.getsockname()[1])
-    except Exception:
-        return int(preferido or 8000)
+    except OSError as exc:
+        raise OSError('No se pudo reservar un puerto local libre') from exc
 
 
 def _sustituir_puerto(comando: str, puerto: int) -> str:
@@ -473,7 +473,7 @@ def _matar_pid(pid) -> None:
 
 def iniciar_segundo_plano(comando: str, cwd: str | None = None,
                           entorno: dict | None = None,
-                          esperar: float = 0.6,
+                          esperar: float | None = None,
                           puerto=None, reusar: bool = True,
                           reiniciar: bool = False,
                           persistente: bool = True) -> dict:
@@ -484,7 +484,10 @@ def iniciar_segundo_plano(comando: str, cwd: str | None = None,
 
     auto = str(puerto).strip().lower() in ("auto", "libre", "0", "")
     if auto:
-        puerto = _puerto_libre()
+        try:
+            puerto = _puerto_libre()
+        except OSError as exc:
+            return {'ok': False, 'error': str(exc), 'puerto_listo': False}
         comando = _sustituir_puerto(comando, int(puerto))
     else:
         try:
@@ -512,7 +515,10 @@ def iniciar_segundo_plano(comando: str, cwd: str | None = None,
                     "127.0.0.1", int(puerto)):
                 time.sleep(0.2)
         elif not propio:
-            sugerido = _puerto_libre()
+            try:
+                sugerido = _puerto_libre()
+            except OSError:
+                sugerido = None
             return {
                 "ok": False,
                 "error": (f"el puerto {puerto} está ocupado por PID "
@@ -542,15 +548,14 @@ def iniciar_segundo_plano(comando: str, cwd: str | None = None,
     marca = uuid.uuid4().hex[:8]
     log = os.path.join(carpeta, f"proc_{marca}.log")
     try:
-        archivo = open(log, "wb")
-        proc = subprocess.Popen(
-            _argv(comando), cwd=ruta, stdin=subprocess.DEVNULL,
-            stdout=archivo, stderr=subprocess.STDOUT,
-            env=_entorno_base(entorno),
-            creationflags=(_CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP)
-            if os.name == "nt" else 0,
-            start_new_session=(os.name != "nt"))
-        archivo.close()
+        with open(log, 'wb') as archivo:
+            proc = subprocess.Popen(
+                _argv(comando), cwd=ruta, stdin=subprocess.DEVNULL,
+                stdout=archivo, stderr=subprocess.STDOUT,
+                env=_entorno_base(entorno),
+                creationflags=(_CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP)
+                if os.name == "nt" else 0,
+                start_new_session=(os.name != "nt"))
     except FileNotFoundError:
         return {"ok": False, "error": "no encontré el ejecutable del comando"}
     except Exception as e:
@@ -562,7 +567,7 @@ def iniciar_segundo_plano(comando: str, cwd: str | None = None,
         "persistente": bool(persistente),
         "run_id": actual().run_id if actual() else None,
     }
-    esperar = _flotante(esperar, 0.6, 0.0, ESPERA_MAX)
+    esperar = _flotante(esperar, 10.0 if puerto else 0.6, 0.0, ESPERA_MAX)
     limite = time.monotonic() + max(esperar, 0.1)
     listo = False
     while time.monotonic() < limite:
@@ -581,6 +586,7 @@ def iniciar_segundo_plano(comando: str, cwd: str | None = None,
     # El proceso nuevo pudo morir (p. ej. 10048) aunque el puerto esté abierto
     # por el servidor viejo. Nunca reportar OK en ese caso.
     if proc.poll() is not None:
+        _PROCESOS.pop(str(proc.pid), None)
         return {
             "ok": False, "pid": proc.pid, "comando": comando, "cwd": ruta,
             "log": log, "estado": f"terminó (exit {proc.returncode})",
@@ -589,6 +595,13 @@ def iniciar_segundo_plano(comando: str, cwd: str | None = None,
             "error": (f"el proceso terminó (exit {proc.returncode}) antes de "
                       f"quedar listo. Revisa el log."),
         }
+    if puerto and not listo:
+        _matar_arbol(proc)
+        _PROCESOS.pop(str(proc.pid), None)
+        return {'ok': False, 'pid': proc.pid, 'comando': comando, 'cwd': ruta,
+                'log': log, 'estado': 'timeout', 'timed_out': True,
+                'puerto': puerto, 'puerto_listo': False, 'tail': _tail_log(log),
+                'error': f'El proceso no abrió el puerto {puerto} en {esperar:g}s y fue detenido.'}
     if puerto and listo:
         pid_owner = _pid_en_puerto(int(puerto))
         if pid_owner:
@@ -597,6 +610,8 @@ def iniciar_segundo_plano(comando: str, cwd: str | None = None,
                 p = psutil.Process(int(pid_owner))
                 padres = {x.pid for x in p.parents()}
                 if pid_owner != proc.pid and proc.pid not in padres:
+                    _matar_arbol(proc)
+                    _PROCESOS.pop(str(proc.pid), None)
                     return {
                         "ok": False, "pid": proc.pid,
                         "comando": comando, "cwd": ruta, "log": log,
@@ -622,7 +637,8 @@ def iniciar_segundo_plano(comando: str, cwd: str | None = None,
 
 def _formatear_fondo(datos: dict, base: str) -> str:
     if not datos.get("ok"):
-        partes = [f"ERROR: {datos.get('error')}"]
+        prefix = 'TIMEOUT' if datos.get('timed_out') else 'ERROR'
+        partes = [f"{prefix}: {datos.get('error')}"]
         if datos.get("sugerido"):
             partes.append(f"puerto libre sugerido: {datos['sugerido']}")
         if datos.get("info"):
@@ -707,7 +723,7 @@ def _h_ejecutar(p: dict) -> str:
                 puerto = int(puerto_raw)
             except (TypeError, ValueError):
                 return ("ERROR: 'puerto' debe ser un número o 'auto'.")
-        esperar = _flotante(p.get("esperar"), 0.6, 0.0, ESPERA_MAX)
+        esperar = _flotante(p.get("esperar"), 10.0 if puerto else 0.6, 0.0, ESPERA_MAX)
         datos = iniciar_segundo_plano(
             comando, cwd, entorno, esperar, puerto,
             reusar=_bool(p.get("reusar", True)),

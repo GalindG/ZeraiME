@@ -19,7 +19,7 @@ def completar_generacion(generar, mensajes, debe_detenerse=None, intentos=3):
             return ResultadoGeneracion(text, estado="cancelado", usage=usage)
         result = normalizar_resultado(generar(history))
         if (not str(result).strip() and not result.tool_calls
-                and result.estado == 'completo' and result.finish_reason):
+                and result.estado == 'completo'):
             result.estado = 'vacio'
             result.error = 'El proveedor terminó sin respuesta ni llamadas completas'
         for key, value in result.usage.items():
@@ -27,6 +27,10 @@ def completar_generacion(generar, mensajes, debe_detenerse=None, intentos=3):
                 usage[key] = usage.get(key, 0) + value
         if result.estado == "cancelado":
             return ResultadoGeneracion(unir_sin_repetir(text, result), estado="cancelado", usage=usage)
+        if result.estado == 'rechazado':
+            return ResultadoGeneracion(text or str(result), estado=result.estado,
+                finish_reason=result.finish_reason, usage=usage, tool_calls=result.tool_calls,
+                reasoning_content=result.reasoning_content, error=result.error)
         if not result.incompleto:
             return ResultadoGeneracion(unir_sin_repetir(text, result),
                 finish_reason=result.finish_reason, usage=usage,

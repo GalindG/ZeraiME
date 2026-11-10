@@ -11,6 +11,39 @@ from services.intent import detectar
 
 
 class ContextBudgetTests(TestCase):
+    def test_literal_error_message_inside_generated_code_does_not_cancel_the_stream(self):
+        import json
+        from langchain_core.messages import AIMessageChunk, HumanMessage, SystemMessage
+        from services import ai_agent
+        from services.local_model import ClienteLocal
+        from services.run_context import RunContext, usar
+        from services.tools import cache_proyecto as cache
+        code = 'MESSAGE = "No puedo crear archivos completos"\n'
+        calls = []
+        class Backend:
+            def __init__(self, **kwargs): self.__dict__.update(kwargs)
+            async def astream(self, messages, **kwargs):
+                calls.append(messages)
+                action = ({'herramienta': 'crear', 'argumentos': {'nombre': 'messages.py', 'contenido': code}, 'respuesta': ''}
+                          if len(calls) == 1 else {'herramienta': 'responder', 'argumentos': {}, 'respuesta': 'Módulo guardado y verificado.'})
+                yield AIMessageChunk(content=json.dumps(action), response_metadata={})
+                yield AIMessageChunk(content='', response_metadata={'done_reason': 'stop'})
+        kwargs = {'base_url': 'http://local-test', 'model': 'coder', 'num_ctx': 8192, 'num_predict': 512}
+        model = ClienteLocal(Backend(**kwargs), Backend, kwargs, 'chat')
+        with tempfile.TemporaryDirectory() as td, patch('utils.workspace.ruta_base', return_value=td):
+            sid = cache.nueva_sesion()
+            config = {'ruta_archivos': td, 'agente': {'pasos_local': 3}}
+            run = RunContext.crear(sid, td, config)
+            with usar(run), patch.object(ClienteLocal, '_activate'), patch.object(ai_agent, '_construir_llm_alterno', return_value=None), patch(
+                'services.tools.bucle._puerta_de_calidad', return_value=[]):
+                result = ai_agent._invocar_con_tools(model, [SystemMessage(content='Agente de código.'),
+                    HumanMessage(content='Crea messages.py con el mensaje solicitado.')], True,
+                    lambda _: None, config, None, 'Crea messages.py con el mensaje solicitado.')
+            self.assertFalse(run.cancel_event.is_set())
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(Path(td, 'messages.py').read_text(encoding='utf-8'), code)
+            self.assertEqual(result, 'Módulo guardado y verificado.')
+
     def test_guided_turn_keeps_current_request_after_sources_without_duplicating_it(self):
         import json
         from langchain_core.messages import AIMessageChunk, HumanMessage, SystemMessage

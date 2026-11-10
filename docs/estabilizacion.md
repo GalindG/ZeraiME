@@ -301,3 +301,45 @@ informe final con 28 pruebas aprobadas y sin escrituras de código; el validador
 independiente pasó de nuevo CRUD, migración, persistencia y UI (24,48 s total).
 Regresión completa: 787 pruebas, 778 aprobadas, 0 fallos/errores y 9 omisiones;
 89,86 s. La aceptación integral Qwen local sigue pendiente.
+
+### Feedback real, fuentes actuales y cortes sin causa aparente
+
+En el siguiente recorrido local se observaron dos ediciones idénticas con error
+de indentación, ambas revertidas. Se detuvo con checkpoint a los 514,77 s
+(mínimo disponible 24 MiB, RSS de Python 100 MiB); no se considera aceptado.
+La revisión encontró que el historial de llamadas nativas enviaba solo el OK
+inicial del handler y descartaba el diagnóstico posterior y la reversión.
+Ahora devuelve todo el resultado de cada llamada, y una reversión queda
+registrada como error en el checkpoint. El modelo recibe que el cambio no está
+aplicado. Una prueba reproduce la edición inválida, verifica ese feedback y
+aplica después una corrección válida.
+
+El contexto incluía el rango prefabricado 45-50, que coincidió con las ediciones
+erróneas de Qwen. Se retiraron los rangos numéricos de ejemplo. Las fuentes y
+sus números de línea se refrescan entre pasos, sin acumular copias antiguas;
+la búsqueda prioriza la petición actual. La propuesta de módulo recibe su fuente
+completa o se descarta si la lectura está truncada: no se reemplaza un archivo
+basándose en sus primeros 6000 caracteres.
+
+También se eliminó el detector de frases que cortaba streams al encontrar
+«no puedo»/«esqueleto básico», incluso dentro de código. Una prueba del cliente
+local guiado escribe ese texto como literal sin cancelar ni omitir la acción.
+La falta de acciones se evalúa por evidencia y presupuestos, sin listas de frases.
+
+Los motivos `aborted` e `insufficient_system_resource` son interrupciones
+recuperables; `content_filter` se informa como decisión del proveedor, sin
+reintentar ni ejecutar sus tools. La aplicación no añade un filtro al chat local.
+Se verificaron contra la [documentación de DeepSeek](https://api-docs.deepseek.com/api/create-chat-completion/)
+y el [contrato de respuesta de Ollama](https://docs.ollama.com/api/chat).
+
+La regresión encontró dos expectativas obsoletas sobre los prompts y tres fallos
+de arranque/limpieza que no se reprodujeron en las 17 pruebas de procesos aisladas.
+Se reforzó el caso real: si un servidor no escucha en el puerto solicitado dentro
+del plazo, devuelve timeout y se detiene su árbol; el log queda liberado. Espera
+inicial de servidor 10 s, cancelable y configurable. No se adivina 8000 si falla
+reservar un puerto, y el handle de log se cierra incluso si falla Popen.
+251 pruebas específicas de agente/tools y 64 de procesos/contexto aprobadas.
+
+Regresión completa: 796 pruebas, 787 aprobadas, 0 fallos/errores y 9 omisiones;
+133,06 s. Después se verificó que una respuesta vacía también sea incompleta
+cuando el servidor omite finish_reason: 120 pruebas específicas aprobadas.

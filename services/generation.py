@@ -12,8 +12,11 @@ class ResultadoGeneracion(str):
         obj.usage = dict(usage or {})
         obj.tool_calls = list(tool_calls or [])
         obj.reasoning_content = reasoning_content or ""
-        obj.estado = estado or ("truncado" if finish_reason == "length" else "completo")
-        obj.error = error
+        interruptions = {'length': 'truncado', 'aborted': 'desconectado',
+            'insufficient_system_resource': 'desconectado', 'content_filter': 'rechazado'}
+        obj.estado = estado or interruptions.get(finish_reason, 'completo')
+        obj.error = error or (f'El proveedor interrumpió la generación: {finish_reason}'
+                             if finish_reason in interruptions and finish_reason != 'length' else '')
         return obj
 
     @property
@@ -22,7 +25,7 @@ class ResultadoGeneracion(str):
 
     @property
     def incompleto(self):
-        return self.estado in {"truncado", "desconectado", "cancelado", "invalido", "vacio"}
+        return self.estado in {"truncado", "desconectado", "cancelado", "invalido", "vacio", "rechazado"}
 
     def llamadas(self):
         """Solo argumentos completos y válidos pueden llegar a un handler."""

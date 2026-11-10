@@ -130,14 +130,15 @@ class GenerationRuntimeTests(TestCase):
         self.assertEqual(json.loads(result)['respuesta'], 'pending')
 
     def test_empty_stop_is_retried_and_reported_as_incomplete(self):
-        calls = []
-        def generate(messages):
-            calls.append(messages)
-            return ResultadoGeneracion('', finish_reason='stop', reasoning_content='reasoning only')
-        result = completar_generacion(generate, [])
-        self.assertEqual(len(calls), 3)
-        self.assertEqual(result.estado, 'vacio')
-        self.assertTrue(result.incompleto)
+        for reason in ('stop', None):
+            calls = []
+            def generate(messages):
+                calls.append(messages)
+                return ResultadoGeneracion('', finish_reason=reason, reasoning_content='reasoning only')
+            result = completar_generacion(generate, [])
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(result.estado, 'vacio')
+            self.assertTrue(result.incompleto)
 
     def test_native_clone_preserves_code_profile_context_and_capabilities(self):
         client = ClienteAPIOnline('', 'http://localhost/v1', 'coder',
@@ -156,6 +157,37 @@ class GenerationRuntimeTests(TestCase):
     def test_retry_classification_uses_status(self):
         self.assertFalse(ErrorAPI("bad", 401).reintentable)
         self.assertTrue(ErrorAPI("busy", 429).reintentable)
+
+    def test_provider_abort_and_resource_cut_do_not_execute_complete_looking_tools(self):
+        for reason in ('aborted', 'insufficient_system_resource'):
+            response = SSE([{'choices': [{'delta': {'tool_calls': [{'index': 0, 'id': 'x',
+                'function': {'name': 'crear', 'arguments': '{"nombre":"a.py","contenido":"value=1"}'}}]},
+                'finish_reason': reason}]}])
+            client = self.client()
+            with patch.object(client._sesion, 'post', return_value=response):
+                result = client.stream([], lambda _: None)
+            self.assertEqual(result.estado, 'desconectado')
+            self.assertIn(reason, result.error)
+            self.assertEqual(result.llamadas(), [])
+
+    def test_resource_cut_has_bounded_continuation_and_keeps_the_real_reason(self):
+        calls = []
+        def generate(_):
+            calls.append(1)
+            return ResultadoGeneracion('partial', finish_reason='insufficient_system_resource')
+        result = completar_generacion(generate, [])
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(result.incompleto)
+        self.assertIn('insufficient_system_resource', result.error)
+
+    def test_provider_content_filter_is_reported_without_retry_or_tool_execution(self):
+        generate = lambda _: ResultadoGeneracion('partial', finish_reason='content_filter',
+            tool_calls=[{'id': 'x', 'function': {'name': 'crear', 'arguments': '{}'}}])
+        with patch('services.continuation.normalizar_resultado', wraps=lambda value: value) as count:
+            result = completar_generacion(generate, [])
+        self.assertEqual(count.call_count, 1)
+        self.assertEqual(result.estado, 'rechazado')
+        self.assertEqual(result.llamadas(), [])
 
 
 class ProviderConfigurationTests(TestCase):
