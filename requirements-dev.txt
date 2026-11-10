@@ -1,2 +1,6 @@
 # Validación formal de los esquemas enviados a proveedores API.
 jsonschema>=4,<5
+
+# Aceptación del agente: app HTTP con backend y SQLite.
+fastapi>=0.115,<1
+uvicorn>=0.30,<1

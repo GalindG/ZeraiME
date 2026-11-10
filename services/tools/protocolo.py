@@ -138,7 +138,10 @@ def _claves_permitidas(nombre_tool: str) -> set:
 
 
 def _limpiar_valor_corto(valor: str) -> str:
-    return (valor or "").strip().strip("\"'`").rstrip(".")
+    value = (valor or '').strip()
+    if len(value) >= 2 and value[0] in ('"', "'", '`') and value[-1] == value[0]:
+        return value[1:-1]
+    return value
 
 
 def _parsear_bloque(cuerpo: str):
@@ -199,7 +202,7 @@ def _parsear_bloque(cuerpo: str):
                     canon, ratio, motivo = _ac.resolver_tool(clave_norm)
                 except Exception:
                     canon, ratio, motivo = "", 0.0, ""
-                if canon and (motivo in ("exacto", "alias") or ratio >= 0.9):
+                if canon and motivo in ("exacto", "alias"):
                     nombre = canon
                     valor_tool = m.group(2).strip().strip("\"'`")
                     if valor_tool:

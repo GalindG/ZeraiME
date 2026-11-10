@@ -864,7 +864,7 @@ class BucleTests(TestCase):
         tipos = [e["tipo"] for e in eventos]
         self.assertIn("archivo", tipos)
         # la respuesta final es el cierre limpio, no la negativa/eco
-        self.assertIn("Guardé", res["respuesta"])
+        self.assertIn("guardado", res["respuesta"].lower())
 
     def test_plan_marcar_sin_archivos_se_rechaza(self):
         secuencia = iter([
@@ -1375,7 +1375,7 @@ class PuertaCalidadTests(TestCase):
         self.assertTrue(any("getContext" in p for p in problemas))
         self.assertIn('<div id="c">', self._leer("i.html"))
 
-    def test_puerta_detecta_js_roto_con_node(self):
+    def test_puerta_detecta_sintaxis_rota_con_node(self):
         if not self.vjs.node_disponible():
             self.skipTest("node no disponible")
         self._escribir("g.html",
@@ -1383,10 +1383,10 @@ class PuertaCalidadTests(TestCase):
                        '<script src="r.js"></script></body></html>')
         self._escribir("r.js",
                        "document.getElementById('c').getContext('2d');\n"
-                       "funcionFantasma();\n")
+                       "const rota = ;\n")
         problemas = self.mod._puerta_de_calidad(["g.html", "r.js"],
                                                 self.tr, 1)
-        self.assertTrue(any("funcionFantasma" in p or "ReferenceError" in p
+        self.assertTrue(any("sintaxis" in p.lower() or "SyntaxError" in p
                             for p in problemas), problemas)
 
     def test_cierre_con_problemas_es_honesto(self):
@@ -1394,7 +1394,8 @@ class PuertaCalidadTests(TestCase):
             ["a.js"], ["a.js: ReferenceError: x is not defined"], "")
         self.assertIn("AVISO IMPORTANTE", texto)
         self.assertIn("ReferenceError", texto)
-        self.assertIn("corrige los errores", texto)
+        self.assertIn("pendiente", texto)
+        self.assertNotIn("Listo", texto)
 
 class AutocontinuacionTests(TestCase):
     @classmethod
@@ -1703,17 +1704,17 @@ class CorreccionQuirurgicaTests(TestCase):
             "r.js", 2, "RangeError: Maximum call stack size exceeded - "
             "RECURSIÓN INFINITA: la línea 2 se llamó 5000 veces",
             generar, self.tr, 1)
-        self.assertTrue(ok)
+        self.assertFalse(ok)
         nuevo = open(os.path.join(self.tmp.name, "r.js"),
                      encoding="utf-8").read()
-        self.assertIn("return 1;", nuevo)
+        self.assertEqual(nuevo, js)
 
     def test_puerta_usa_cirugia_cuando_hay_error_puntual(self):
         if not self.vjs.node_disponible():
             self.skipTest("node no disponible")
         with open(os.path.join(self.tmp.name, "g.js"), "w",
                   encoding="utf-8") as fh:
-            fh.write("let vidas = 3;\nfuncionFantasma();\n")
+            fh.write("let vidas = 3;\nconst rota = ;\n")
 
         def generar(msgs):
             contenido = str(msgs[-1].get("content", ""))
@@ -2043,19 +2044,19 @@ class CirugiaAlternaTests(TestCase):
             self.skipTest("node no disponible")
         with open(os.path.join(self.tmp.name, "g.js"), "w",
                   encoding="utf-8") as fh:
-            fh.write("let vidas = 3;\nfuncionRota();\n")
+            fh.write("let vidas = 3;\nconst rota = ;\n")
         conteo = {"generar": 0, "alterno": 0}
 
         def generar(msgs):
             conteo["generar"] += 1
-            return "DESDE 2 HASTA 2:\ntambienRota();"
+            return "DESDE 2 HASTA 2:\nconst tambienRota = ;"
 
         def alterno(msgs):
             conteo["alterno"] += 1
             return "DESDE 2 HASTA 2:\nconsole.log('arreglado');"
 
         ok = self.mod._corregir_error_puntual(
-            "g.js", 2, "ReferenceError: funcionRota is not defined (línea 2)",
+            "g.js", 2, "SyntaxError: Unexpected token (línea 2)",
             generar, self.tr, 1, generar_alterno=alterno)
         self.assertTrue(ok)
         self.assertEqual(conteo["generar"], 1)
@@ -2070,18 +2071,18 @@ class CirugiaAlternaTests(TestCase):
             self.skipTest("node no disponible")
         with open(os.path.join(self.tmp.name, "g.js"), "w",
                   encoding="utf-8") as fh:
-            fh.write("let vidas = 3;\nfuncionRota();\n")
+            fh.write("let vidas = 3;\nconst rota = ;\n")
         pres = {"lento": True, "max_candidatos": 1, "max_rondas": 2,
                 "segundos_por_ronda": 60}
 
         def generar(msgs):
-            return ("VARIANTE 1:\nDESDE 2 HASTA 2:\nrotaOtraVez();\n\n"
+            return ("VARIANTE 1:\nDESDE 2 HASTA 2:\nconst rotaOtraVez = ;\n\n"
                     "VARIANTE 2:\nDESDE 2 HASTA 2:\nconsole.log('buena');")
 
         avisos = []
         tr2 = self.traza.Traza(emitir=avisos.append, guardar_log=False)
         ok = self.mod._corregir_error_puntual(
-            "g.js", 2, "ReferenceError: funcionRota (línea 2)", generar,
+            "g.js", 2, "SyntaxError: Unexpected token (línea 2)", generar,
             tr2, 1, presupuesto=pres)
         self.assertFalse(ok)  # solo prueba VARIANTE 1 (falla), nunca la 2
         probadas = sum(1 for e in avisos if e.get("tipo") == "aviso"
@@ -2090,7 +2091,7 @@ class CirugiaAlternaTests(TestCase):
         # archivo intacto (nunca peor que antes)
         contenido = open(os.path.join(self.tmp.name, "g.js"),
                          encoding="utf-8").read()
-        self.assertIn("funcionRota();", contenido)
+        self.assertIn("const rota = ;", contenido)
 
     def test_9_rendimiento_persistente_dos_lentas_marcan(self):
         self.cache.resetear_rendimiento()
@@ -2393,7 +2394,7 @@ class TodoterrenoTests(TestCase):
         self.assertTrue(any("narr" in str(e.get("texto", "")).lower()
                             for e in eventos if e.get("tipo") == "aviso"),
                         [e for e in eventos if e.get("tipo") == "aviso"])
-        self.assertIn("Listo", res["respuesta"])
+        self.assertIn("pendiente", res["respuesta"])
 
     def test_referencias_en_subcarpeta(self):
         self._escribir("proyecto/index.html",

@@ -64,6 +64,7 @@ def resumir_salida(salida: str, exit_code: int | None,
         "failed": 0,
         "errors": 0,
         "total": 0,
+        "skipped": 0,
         "fallos": _lineas_fallo(texto),
         "marco": "",
     }
@@ -88,7 +89,7 @@ def resumir_salida(salida: str, exit_code: int | None,
         datos["failed"] = _num(r"Failed:\s*(\d+)")
         datos["passed"] = _num(r"Passed:\s*(\d+)")
         datos["ok"] = datos["failed"] == 0 and datos["exit"] == 0
-    elif re.search(r"^(ok|FAIL)\s+\S+|^--- FAIL:", texto,
+    elif re.search(r"^(ok|FAIL)\s+[\w./-]+\s+(?:\d|\[|\(cached\))|^--- FAIL:", texto,
                    re.IGNORECASE | re.MULTILINE):
         datos["marco"] = "go"
         datos["fallos"] = _lineas_fallo(texto)
@@ -103,13 +104,18 @@ def resumir_salida(salida: str, exit_code: int | None,
         datos["total"] = _num(r"Ran\s+(\d+)\s+tests?")
         datos["failed"] = _num(r"failures=(\d+)")
         datos["errors"] = _num(r"errors=(\d+)")
+        datos["skipped"] = _num(r"skipped=(\d+)")
         datos["passed"] = max(0, datos["total"] - datos["failed"]
-                              - datos["errors"])
+                              - datos["errors"] - datos['skipped'])
+        if datos['total'] == 0 or datos['passed'] == 0 and datos['skipped'] == datos['total']:
+            datos['ok'] = False
+            datos['fallos'].append('No se ejecutó ninguna prueba: descubrimiento vacío o todas omitidas.')
     elif re.search(r"\b(\d+)\s+passed\b", texto, re.IGNORECASE):
         datos["marco"] = "pytest"
         datos["passed"] = _num(r"(\d+)\s+passed")
         datos["failed"] = _num(r"(\d+)\s+failed")
         datos["errors"] = _num(r"(\d+)\s+error")
+        datos['skipped'] = _num(r"(\d+)\s+skipped")
         datos["total"] = datos["passed"] + datos["failed"] + datos["errors"]
     if not datos["marco"]:
         datos["marco"] = "comando"
@@ -132,7 +138,7 @@ def _formatear(datos: dict, res: dict) -> str:
         partes.append(
             f"Resumen: {datos.get('passed', 0)} passed, "
             f"{datos.get('failed', 0)} failed, "
-            f"{datos.get('errors', 0)} errors (total {datos['total']})")
+            f"{datos.get('errors', 0)} errors, {datos.get('skipped', 0)} skipped (total {datos['total']})")
     if datos.get("fallos"):
         partes.append("Fallos:\n" + "\n".join(
             " - " + f for f in datos["fallos"][:12]))

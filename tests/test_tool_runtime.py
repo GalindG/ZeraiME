@@ -100,3 +100,34 @@ class ToolRuntimeTests(TestCase):
         with patch.object(image_vision, '_api_vision_activa', return_value=False), patch.object(image_vision, '_asegurar_modelo_vision_descargado') as download, patch('model.runtime_settings.obtener_ajustes', return_value={'vision_local': False}):
             self.assertEqual(image_vision.analizar_con_pregunta('missing.png', 'describe'), '')
             download.assert_not_called()
+
+    def test_local_vision_cancellation_closes_stream_and_releases_lock(self):
+        from services import image_vision, ai_agent
+        from services.run_context import OperacionCancelada
+        closed = []
+        with tempfile.TemporaryDirectory() as td:
+            run = RunContext.crear('vision', td, {})
+            def chunks():
+                try:
+                    run.cancel()
+                    yield Mock(content='partial')
+                finally:
+                    closed.append(True)
+            local = Mock()
+            local.stream.return_value = chunks()
+            with usar(run), patch.object(image_vision, '_liberar_modelos_texto'), patch.object(
+                image_vision, '_codificar_imagen_base64', return_value='bytes'
+            ), patch('langchain_ollama.ChatOllama'), patch('services.local_model.ClienteLocal', return_value=local):
+                with self.assertRaises(OperacionCancelada):
+                    image_vision.analizar_imagen('image.png')
+            self.assertTrue(closed)
+            self.assertTrue(ai_agent._generacion_lock.acquire(blocking=False))
+            ai_agent._generacion_lock.release()
+
+    def test_vision_does_not_unload_models_owned_by_other_applications(self):
+        from services import image_vision
+        from model.constantes import MODELO_CHAT, MODELO_CODIGO
+        response = Mock()
+        response.json.return_value = {'models': [{'name': MODELO_CHAT}, {'name': MODELO_CODIGO}, {'name': 'unrelated:latest'}]}
+        with patch.object(image_vision.requests, 'get', return_value=response):
+            self.assertEqual(set(image_vision._modelos_cargados_ajenos_a_vision()), {MODELO_CHAT, MODELO_CODIGO})

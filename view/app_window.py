@@ -987,7 +987,6 @@ class InterfazZerai(ctk.CTk):
         self._construir_avatar()
         threading.Thread(target=precalentar_microfono, daemon=True).start()
         self._iniciar_escucha()
-        self.after(50, self._preparar_piston)
 
         self.after(INTERVALO_HOVER_MS, self._monitorear_hover)
         self.after(50, self._drenar_cola_ui)

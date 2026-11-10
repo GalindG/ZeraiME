@@ -319,10 +319,9 @@ def _problema_servidor_sin_reinicio(es_api: bool, tocado: bool,
                                     reiniciado: bool) -> list:
     if es_api and tocado and not reiniciado:
         return ["El código del servidor cambió, pero el dashboard/servidor "
-                "sigue ejecutándose con la versión anterior. Reinícialo con "
-                "[TOOL: ejecutar | comando: venv\\Scripts\\python.exe main.py "
-                "--port 8000 | segundo_plano: true | puerto: 8000 | "
-                "reiniciar: true] y verifica la raíz / de nuevo."]
+                "puede seguir ejecutándose con la versión anterior. Usa el comando "
+                "y puerto reales del proyecto para reiniciarlo mediante ejecutar "
+                "con reiniciar: true, y verifica la ruta atendida."]
     return []
 
 
@@ -337,13 +336,11 @@ def _verificar_archivo(nombre, tr, paso):
     ext = os.path.splitext(nombre)[1].lower()
     texto = r.get("texto", "")
     if ext == ".js" and texto.strip():
-        # Verificación REAL con Node: sintaxis + ejecución simulada usando el
-        # HTML del proyecto como referencia (getContext sobre <div> falla
-        # igual que en el navegador → se caza el rectángulo negro al guardar).
+        # El DOM simulado no equivale al navegador (templates, selectores,
+        # fetch). Solo usar sintaxis aquí; la ejecución se verifica con ui_web.
         try:
             from services.tools import verificador_js
-            html_ref = verificador_js.buscar_html_referencia(nombre)
-            resultado = verificador_js.verificar_js(texto, html_ref)
+            resultado = verificador_js.verificar_sintaxis_js(texto)
         except Exception:
             resultado = None
         if resultado is not None:
@@ -471,8 +468,7 @@ def _verificar_silencioso(nombre):
     if ext == ".js" and texto.strip():
         try:
             from services.tools import verificador_js
-            resultado = verificador_js.verificar_js(
-                texto, verificador_js.buscar_html_referencia(nombre))
+            resultado = verificador_js.verificar_sintaxis_js(texto)
             if resultado is not None:
                 return resultado
         except Exception:
@@ -805,6 +801,8 @@ def _chequear_consistencia_proyecto(archivos: list) -> list:
                 if src.startswith("/") and src.startswith(
                         ("/api/", "/docs", "/openapi", "/redoc", "/ws")):
                     continue
+                from urllib.parse import urlsplit, unquote
+                src = unquote(urlsplit(src).path)
                 # Los src relativos son al HTML; los absolutos (/static/...)
                 # son a la RAÍZ DEL PROYECTO (FastAPI/Flask), no a templates/.
                 if src.startswith("/"):
@@ -824,6 +822,10 @@ def _chequear_consistencia_proyecto(archivos: list) -> list:
                     ruta, _b = resolver_seguro(alterno)
                     nombre_js = alterno
                 if not ruta or not os.path.exists(ruta):
+                    # Las URLs de una app servidor no necesariamente reflejan
+                    # rutas de disco (mounts/templates). Resolverlas en navegador.
+                    if _es_proyecto_servidor(archivos):
+                        continue
                     problemas.append(
                         f"{html_nombre} carga <script src=\"{src}\"> pero ese "
                         f"archivo no existe en la carpeta de trabajo.")
@@ -1115,17 +1117,10 @@ _MAX_CHARS_CANDIDATO = 60000
 def _regenerar_archivo_completo(nombre, error, objetivo, generar_alterno,
                                 html_referencia, tr, paso, presupuesto=None,
                                 debe_detenerse=None, generar=None) -> bool:
-    """ÚLTIMA RED: reescritura COMPLETA del archivo con best-of-N.
+    """El modelo propone un módulo completo; solo se aplica si parsea.
 
-    La cirugía por líneas no puede reconstruir lógica que nunca fue conectada
-    (p. ej. un juego cuyo spawn de pieza no existe: no crashea, pero tampoco
-    dibuja nada). Clave anti-anclaje: el código roto NO se le muestra (el
-    modelo de 3B lo copia literal); se le da el objetivo, el contrato del
-    HTML real (ids exactos) y el error a evitar. Candidato 1 por el canal
-    normal (temp 0, contexto limpio) y los siguientes por el alterno
-    (temp alta = diversos). Cada candidata se verifica EN MEMORIA con Node;
-    se instala la primera que pase. Si ninguna pasa, el original queda
-    INTACTO (nunca peor). Solo JS (es lo que tiene oráculo real).
+    Se conserva el objetivo, la fuente actual y los contratos del proyecto.
+    La puerta ejecutable posterior sigue siendo la autoridad funcional.
     """
     if generar_alterno is None and generar is None:
         return False
@@ -1137,58 +1132,31 @@ def _regenerar_archivo_completo(nombre, error, objetivo, generar_alterno,
     if not original.get("ok"):
         return False
     texto_original = original.get("texto", "")
-    if not texto_original.strip():
+    extension = os.path.splitext(str(nombre))[1].lower()
+    if extension not in ('.js', '.py'):
         return False
-    if not str(nombre).lower().endswith(".js"):
+    lenguaje = 'javascript' if extension == '.js' else 'python'
+    from services.tools import verificador_js
+    if extension == '.js' and not verificador_js.node_disponible():
         return False
-    try:
-        from services.tools import verificador_js
-        if not verificador_js.node_disponible():
-            return False
-    except Exception:
-        return False
-    # Contrato del proyecto: ids reales del HTML (el JS debe encajar con ellos).
-    ids_html = re.findall(
-        r"<\s*(\w+)[^>]*\bid\s*=\s*[\"']([^\"']+)[\"']",
-        html_referencia or "", re.IGNORECASE)
-    contrato = ""
-    if ids_html:
-        partes = [f"<{tag} id='{i}'>" for tag, i in ids_html[:10]]
-        contrato = ("El HTML del proyecto YA existe (no lo reescribas) y "
-                    "contiene estos elementos: " + ", ".join(partes) + ". "
-                    "Tu código debe usar getElementById con esos ids "
-                    "EXACTOS (el <canvas> es el que se usa con getContext).")
+    contrato = ('Interfaz HTML actual (conserva sus contratos):\n' + html_referencia[:5000]
+                if html_referencia else '')
     msgs_base = [
-        {"role": "system", "content": (
-            "Escribe desde cero el código COMPLETO de un archivo JavaScript. "
-            "Reglas: funcional de una sola vez; sin explicaciones; sin "
-            "marcadores ni '...'; sin funciones a medias. La versión "
-            "anterior de este archivo estaba rota y fue DESCARTADA: escribe "
-            "tu mejor versión nueva.\n"
-            "Un verificador automático ejecutará tu código en un simulador "
-            "del navegador: lo carga, corre ~50 frames de "
-            "requestAnimationFrame/setInterval, RELLENA los campos de "
-            "entrada con valores de ejemplo, despacha teclas (flechas, "
-            "espacio, Enter, Escape), input/change y hace click en TODOS los "
-            "botones. Detecta: errores dentro de tus handlers de eventos, "
-            "funciones compiladas dinámicamente que devuelven NaN (gráfica "
-            "vacía en silencio) y ausencia total de dibujo. Tu código DEBE "
-            "funcionar bajo esa simulación, sin depender de fetch ni "
-            "promesas.\n"
-            "Dibuja algo visible YA en el primer frame (el estado inicial "
-            "debe estar completo ANTES de arrancar el bucle) y vuelve a "
-            "dibujar en cada frame. No condicionales el primer dibujo a "
-            "eventos futuros.")},
-        {"role": "user", "content": (
-            f"Tarea del usuario: {objetivo or '(sin especificar)'}\n\n"
-            f"{contrato}\n\n"
-            f"Error que tenía la versión descartada (NO lo repitas): "
-            f"{error[:300]}\n\n"
-            f"Escribe el archivo {nombre} completo. Responde SOLO con el "
-            f"código, nada más.")},
+        {'role': 'system', 'content': (
+            f'Propón el contenido completo del módulo {nombre} en {lenguaje}. '
+            'Implementa el objetivo concreto del usuario y conserva los contratos del proyecto. '
+            'Devuelve código ejecutable, con funciones implementadas, sin marcadores ni explicaciones. '
+            'Puedes usar las dependencias y servicios que requiera el proyecto. '
+            'Se comprobará sintaxis y después las pruebas funcionales reales; '
+            'un módulo que solo parsea no demuestra que la aplicación funcione.')},
+        {'role': 'user', 'content': (
+            f'Objetivo: {objetivo}\n{contrato}\n'
+            f'Módulo actual:\n{texto_original[:6000]}\n'
+            f'Diagnóstico confirmado: {error[:600]}\n'
+            f'Escribe {nombre} completo, conservando la interfaz entre módulos.')},
     ]
-    tr.aviso(f"Python está regenerando {nombre} completo (best-of-"
-             f"{max_candidatos} con verificación Node)", paso)
+    tr.aviso(f"El modelo propone {nombre} completo (hasta "
+             f"{max_candidatos} candidato(s) con comprobación de sintaxis)", paso)
     fallo_anterior = ""
     for candidato_n in range(1, max_candidatos + 1):
         if _cumple(debe_detenerse):
@@ -1219,23 +1187,23 @@ def _regenerar_archivo_completo(nombre, error, objetivo, generar_alterno,
             fallo_anterior = "candidato demasiado grande"
         elif codigo == texto_original.strip():
             fallo_anterior = "idéntico al archivo roto"
-        elif not _bloque_es_codigo("javascript", codigo):
+        elif not _bloque_es_codigo(lenguaje, codigo):
             fallo_anterior = "no parece código"
         else:
             try:
-                resultado = verificador_js.verificar_js(
-                    codigo, html_referencia or "", ticks=ticks)
+                resultado = (verificador_js.verificar_sintaxis_js(codigo) if extension == '.js'
+                             else asistente_local.verificar_estatico('python', codigo))
             except Exception:
                 resultado = None
-            if resultado and resultado[0]:
+            if resultado and resultado[0] and not _es_borrador_vacio(nombre, codigo):
                 res = crear_archivo_ws(nombre, codigo + "\n",
                                        sobrescribir=True)
                 if res.get("ok"):
                     tr.aviso(f"Python regeneró {nombre} completo (candidato "
                              f"{candidato_n}/{max_candidatos}) y Node lo "
-                             f"verifica OK", paso)
-                    tr.verificacion(True, f"{nombre}: reescrito por Python "
-                                    f"(best-of-N) y verificado con Node", paso)
+                             f"comprueba su sintaxis", paso)
+                    tr.verificacion(True, f"{nombre}: propuesta del modelo aplicada; "
+                                    f"sintaxis válida, funcionalidad pendiente de pruebas", paso)
                     return True
                 fallo_anterior = "no se pudo guardar"
             else:
@@ -1286,20 +1254,21 @@ def _verificacion_final_archivos(archivos: list, tr, paso, generar=None,
         return _leer_texto_ws(htmls[0]) if htmls else ""
 
     for nombre in archivos or []:
+        if _cumple(debe_detenerse):
+            return ['Verificación interrumpida; checkpoint conservado.']
         nombre = str(nombre)
         ext = os.path.splitext(nombre)[1].lower()
         texto = _leer_texto_ws(nombre)
         if not texto.strip():
+            if ext in ('.js', '.py') and os.path.basename(nombre) != '__init__.py':
+                problemas.append(f'{nombre}: archivo vacío; falta la implementación.')
             continue
         if ext == ".js":
             try:
                 from services.tools import verificador_js
                 if not verificador_js.node_disponible():
                     continue
-                resultado = verificador_js.verificar_js(
-                    texto, _html_para(nombre)
-                    or verificador_js.buscar_html_referencia(nombre),
-                    ticks=ticks_arnes)
+                resultado = verificador_js.verificar_sintaxis_js(texto)
             except Exception:
                 resultado = None
             if resultado is None:
@@ -1499,6 +1468,9 @@ def _corregir_error_puntual(nombre, numero, error, generar, tr, paso,
     módulo y del estado de equipo lento; en equipo lento se reduce a 1
     candidato por ronda.
     """
+    original_check = _verificar_silencioso(nombre)
+    if original_check is None or original_check[0]:
+        return False
     from utils.workspace import crear_archivo_ws, leer_archivo_ws
     if generar is None:
         return False
@@ -1664,8 +1636,16 @@ def _chequear_completitud(archivos: list) -> list:
             continue
         texto = _leer_texto_ws(nombre)
         if not texto.strip():
+            if ext in ('.js', '.py') and os.path.basename(nombre) != '__init__.py':
+                problemas.append(f'{nombre}: archivo vacío; falta la implementación.')
             continue
         # 1) marcadores de "aquí falta código" en comentarios
+        if ext == '.js':
+            body = re.sub(r'/\*.*?\*/', '', texto, flags=re.S)
+            body = re.sub(r'(?m)^\s*//.*$', '', body).strip()
+            if not body:
+                problemas.append(f'{nombre}: contiene solo comentarios; falta la implementación.')
+                continue
         for i, linea in enumerate(texto.splitlines(), start=1):
             bajo = linea.strip().lower()
             es_comentario = bajo.startswith(("//", "#", "/*", "*", "<!--"))
@@ -1688,6 +1668,21 @@ def _chequear_completitud(archivos: list) -> list:
     return problemas[:4]
 
 
+def _es_borrador_vacio(nombre, texto):
+    ext = os.path.splitext(str(nombre))[1].lower()
+    if ext == '.js':
+        body = re.sub(r'/\*.*?\*/', '', texto, flags=re.S)
+        return not re.sub(r'(?m)^\s*//.*$', '', body).strip()
+    if ext == '.py' and os.path.basename(nombre) != '__init__.py':
+        try:
+            import ast
+            body = ast.parse(texto).body
+            return not body or all(isinstance(node, ast.Pass) for node in body)
+        except SyntaxError:
+            return False
+    return False
+
+
 def _puerta_de_calidad(archivos: list, tr, paso, generar=None,
                        debe_detenerse=None, generar_alterno=None,
                        presupuesto=None, objetivo="", es_api=False) -> list:
@@ -1699,7 +1694,26 @@ def _puerta_de_calidad(archivos: list, tr, paso, generar=None,
 
     ``es_api``: en Modo API código se añade la verificación de entrega extra
     (contrato de clases CSS↔JS y de handlers realmente definidos)."""
+    if _cumple(debe_detenerse):
+        return ['Verificación interrumpida; checkpoint conservado.']
+    reviewed = (presupuesto if isinstance(presupuesto, dict) else {}).setdefault('borradores_revisados', [])
+    if generar or generar_alterno:
+        for name in archivos or []:
+            if _cumple(debe_detenerse):
+                break
+            if name not in reviewed and _es_borrador_vacio(name, _leer_texto_ws(name)):
+                reviewed.append(name)
+                from services.tools.verificador_js import buscar_html_referencia
+                _regenerar_archivo_completo(name, 'El archivo es un borrador vacío, sin implementación.',
+                    objetivo, generar_alterno, buscar_html_referencia(name), tr, paso,
+                    {**(presupuesto or {}), 'max_candidatos': 1}, debe_detenerse, generar=generar)
     problemas = _chequear_consistencia_proyecto(archivos)
+    from utils.workspace import resolver_seguro
+    for item in (cache_proyecto.cargar_plan_dict() or {}).get('items', []):
+        for name in _archivos_en_paso(item.get('texto', '')):
+            path, _ = resolver_seguro(name)
+            if not path or not os.path.isfile(path):
+                problemas.append(f'Plan pendiente: falta el archivo {name}; no está creado ni verificado.')
     problemas += _chequear_completitud(archivos)
     if es_api:
         # Rigor extra en modo API: nada de entregar una página que "compila"
@@ -1746,6 +1760,12 @@ def _contexto_lineas(nombre: str, numero: int, radio: int = 3) -> str:
         marca = "   <<<< ERROR AQUÍ" if i + 1 == numero else ""
         partes.append(f"{i + 1:4d}| {lineas[i]}{marca}")
     return "\n".join(partes)
+
+
+def _archivos_en_paso(texto):
+    """Referencias explícitas a archivos del plan, sin deducir nombres por tema."""
+    return [name for name in re.findall(r'[\w./\\-]+\.[A-Za-z][A-Za-z0-9]{0,9}\b', texto)
+            if os.path.splitext(name)[1].lower() in {*_EXT_POR_LENGUAJE.values(), '.png', '.jpg', '.jpeg', '.webp', '.svg', '.ico', '.pdf'}]
 
 
 def _python_venv_proyecto(archivos: list) -> str:
@@ -1805,19 +1825,12 @@ def _es_proyecto_servidor(archivos: list) -> bool:
 
 
 def _url_servidor_activo() -> str:
-    """URL de un servidor persistente del agente o de 8000-8010."""
+    """URL de un servidor registrado en esta ejecución; no sondear otros proyectos."""
     try:
         from services.tools import ejecutar as _ej
         for p in _ej.listar_procesos():
             if p.get("puerto"):
                 return f"http://127.0.0.1:{int(p['puerto'])}"
-    except Exception:
-        pass
-    try:
-        from services.tools.ejecutar import _puerto_abierto
-        for puerto in range(8000, 8011):
-            if _puerto_abierto("127.0.0.1", puerto):
-                return f"http://127.0.0.1:{puerto}"
     except Exception:
         pass
     return ""
@@ -1835,7 +1848,7 @@ def _verificacion_ui_web(archivos: list, tr, paso) -> list:
     if es_servidor and not url:
         tr.aviso("Proyecto con servidor: no hay dashboard en ejecución; "
                  "la verificación UI debe hacerse con 'ui_web' explícito.")
-        return problemas
+        return ["UI pendiente de verificar: inicia el servidor del proyecto y usa ui_web."]
     try:
         from services.tools import navegador as nav
         if es_servidor:
@@ -1845,10 +1858,10 @@ def _verificacion_ui_web(archivos: list, tr, paso) -> list:
             datos = nav.ejecutar_ui(htmls[0], acciones=None, analizar=False,
                                     capturas=False, timeout=90)
     except Exception as e:
-        print(f"[UI-WEB] Playwright no disponible: {e}")
-        return problemas
+        tr.aviso(f"Playwright no disponible: {e}", paso)
+        return ["No se pudo comprobar la UI con Playwright: " + str(e)[:200]]
     if not datos or datos.get("error"):
-        return problemas
+        return ["UI sin verificar: " + str((datos or {}).get("error") or "sin resultado")[:200]]
 
     for e in (datos.get("page_errors") or [])[:3]:
         problemas.append(f"Error de JavaScript en la página: {str(e)[:300]}")
@@ -1930,8 +1943,7 @@ def _verificacion_ejecutable(archivos: list, tr, paso) -> list:
     # 3) UI web: la interacción la verifica la puerta visual/Playwright.
     if ui == "web":
         if not receta.get("probar") and not receta.get("compilar"):
-            tr.verificacion(True, "UI web: interacción verificada con Playwright",
-                            paso)
+            tr.aviso("UI web: ejecución pendiente de Playwright", paso)
         return problemas
 
     # 4) UI de escritorio: exigir evidencia de haberla abierto y tocado.
@@ -2200,11 +2212,11 @@ def _cierre_con_problemas(archivos: list, problemas: list,
                           ultima_respuesta: str) -> str:
     """Cierre HONESTO: se agotaron las rondas de corrección y aún hay
     errores. Nunca se entrega un 'Listo' falso."""
-    base = _respuesta_cierre(archivos, ultima_respuesta)
+    nombres = ", ".join(str(a) for a in archivos[:8])
     detalle = "\n".join(f"- {p}" for p in problemas[:4])
-    return (base + "\n\nAVISO IMPORTANTE: la verificación automática todavía "
-            "detecta estos problemas:\n" + detalle +
-            "\nDime \"corrige los errores\" y sigo con ello.")
+    return (f"Trabajo guardado en {nombres}. La tarea sigue pendiente. "
+            "AVISO IMPORTANTE: la verificación detecta estos problemas:\n"
+            + detalle + "\nEl checkpoint conserva los pendientes; puedes pedir que corrija los errores.")
 
 
 # Frases del sistema que el modelo pequeño a veces REPITE como respuesta final
@@ -2234,7 +2246,7 @@ def _respuesta_cierre(archivos: list, ultima_respuesta: str) -> str:
         return ("No logré completar la tarea: me quedé sin avances que "
                 "mostrar. ¿La reformulas o la dividimos en pasos más pequeños?")
     nombres = ", ".join(str(a) for a in archivos[:8])
-    return (f"Listo. Guardé {nombres} en tu carpeta de trabajo. "
+    return (f"Guardé {nombres} en tu carpeta de trabajo. "
             f"Puedes abrirlos desde las tarjetas del chat.")
 
 
@@ -2481,7 +2493,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     try:
         if cache_proyecto.consumir_marcador_continuacion():
             es_seguimiento = True
-            es_construccion = True
+            es_construccion = es_codigo is not False
     except Exception:
         pass
 
@@ -2489,7 +2501,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     # construcción: activa las guardas de cierre/rescate aunque el mensaje del
     # usuario ("continúa", "ya faltó tal cosa") no traiga señal explícita.
     if es_seguimiento:
-        es_construccion = True
+        es_construccion = es_codigo is not False
     elif es_construccion:
         # Proyecto NUEVO: se crea una sesión nueva en el historial (se guarda
         # automáticamente al terminar el turno) y el plan anterior NO se hereda.
@@ -2504,6 +2516,14 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     # Pintar el plan SOLO después de decidir si es continuación o proyecto
     # nuevo (un plan viejo completo no debe aparecer en una obra nueva).
     if p.items:
+        from utils.workspace import resolver_seguro
+        for item in p.items:
+            for name in _archivos_en_paso(item.get('texto', '')):
+                path, _ = resolver_seguro(name)
+                if item.get('hecho') and (not path or not os.path.isfile(path)):
+                    item['hecho'] = False
+                    tr.aviso(f'Plan reconciliado: {name} no existe; sigue pendiente.', 0)
+        cache_proyecto.guardar_plan(p)
         tr.plan(p.items, 0)
         pendientes_plan = sum(1 for it in p.items if not it["hecho"])
         if pendientes_plan:
@@ -2521,7 +2541,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             "ATENCIÓN: en esta carpeta existe OTRO proyecto anterior ("
             + previos + "). La petición actual es un proyecto NUEVO e "
             "independiente: crea archivos NUEVOS con nombres propios del "
-            "nuevo proyecto (por ejemplo snake.html y snake.js). NO "
+            "nuevo proyecto. NO "
             "modifiques NI sobrescribas los archivos del proyecto anterior.")})
         tr.contexto("Proyecto nuevo: se aclaró no tocar el proyecto anterior",
                     0)
@@ -2547,7 +2567,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         tr.contexto("Retomando proyecto existente", 0)
         inyeccion = _inyeccion_archivos_proyecto(sesion_previa["archivos"], objetivo=objetivo)
         if inyeccion:
-            scratch.append({"role": "system", "content": inyeccion})
+            from services.context_budget import mensajes_archivos
+            scratch.extend(mensajes_archivos(inyeccion))
             tr.contexto("Archivos del proyecto inyectados (edición directa)", 0)
     ultima_respuesta = ""
     archivos_tocados = []
@@ -2576,6 +2597,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     correcciones_consistencia = 0
     pidio_plan = bool(p.items)
     ultimo_paso_con_progreso = 0
+    evidencias_vistas = set()
     convergido = False
     servidor_codigo_tocado = False
     servidor_reiniciado = False
@@ -2599,6 +2621,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                 recordatorio = asistente_local.construir_recordatorio(
                     objetivo, p.texto(), archivos_tocados, ultimo_resultado,
                     archivos_rotos=list(archivos_rotos.keys()))
+                scratch = [message for message in scratch if not (
+                    message.get('role') == 'system' and str(message.get('content', '')).startswith('RECORDATORIO DE ESTADO'))]
                 scratch.append({"role": "system", "content": recordatorio})
                 tr.contexto(recordatorio, paso)
 
@@ -2779,6 +2803,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             # los arreglos mecánicos no gastan generación y pueden convertir
             # un proyecto roto en funcional). Las rondas de corrección del
             # modelo solo se piden si no se está deteniendo.
+            problemas = []
             if es_construccion and archivos_tocados:
                 deteniendo = _cumple(debe_detenerse)
                 problemas = _puerta_de_calidad(
@@ -2845,15 +2870,16 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                            "paleta, iluminación y acabado)."))})
                     continue
                 esperando_cambio_visual = False
+            checkpoint.actualizar(estado="pendiente" if problemas else "terminado", pendientes=problemas)
             tr.fin(texto, paso)
             cache_proyecto.guardar_sesion({
                 "objetivo": objetivo,
-                "archivos": archivos_tocados,
+                "archivos": _lista_proyecto(archivos_tocados, sesion_previa.get("archivos")),
                 "plan": p.to_dict(),
                 "resumen": protocolo.limpiar_bloques(texto)[:400],
             })
             return {"respuesta": protocolo.limpiar_bloques(texto), "pasos": paso,
-                    "plan": p, "eventos": tr.eventos, "agotado": False,
+                    "plan": p, "eventos": tr.eventos, "agotado": bool(problemas),
                     "archivos": archivos_tocados}
 
         resultados = []
@@ -2877,6 +2903,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         # para diagnosticar). Sin esto, 3 pasos de diagnóstico mataban la tarea.
         lecturas_nuevas_paso = 0
         lecturas_paso = 0
+        verificaciones_nuevas_paso = 0
         for ll in llamadas:
             ll["_event_start"] = len(tr.eventos)
             if _cumple(debe_detenerse):
@@ -2923,11 +2950,13 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                 lecturas_repetidas = 0
                 ultima_firma_lectura = None
 
-            # Guardia anti-trampa: no se marca "crear archivo X" si no existe
-            # ningún archivo creado todavía (el modelo pequeño se autoengaña).
+            # Cada archivo requiere evidencia, aunque ya existan otros módulos.
             if (nombre == "plan_marcar" and es_construccion
-                    and not archivos_tocados):
+                    and str(params.get('hecho', True)).lower() not in ('false', 'no', '0')):
                 texto_item = str(params.get("texto", "")).lower()
+                matches = [it['texto'].lower() for it in p.items if texto_item and texto_item in it['texto'].lower()]
+                if len(matches) == 1:
+                    texto_item = matches[0]
                 if any(k in texto_item for k in (
                         "crear", "archivo", "guardar", "escribir", "codigo",
                         "código", ".html", ".js", ".py", ".css", ".json")):
@@ -2995,6 +3024,11 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             res_str = str(res)
             ok = res.ok if hasattr(res, "ok") else _tool_resultado_ok(nombre, res_str)
             tr.tool_fin(nombre, ok, res_str, time.monotonic() - t0, paso)
+            if ok and nombre in ('ejecutar', 'probar', 'ui_web', 'ui_escritorio', 'capturar_pagina', 'entorno'):
+                signature = (nombre, repr(sorted(params.items())))
+                if signature not in evidencias_vistas:
+                    evidencias_vistas.add(signature)
+                    verificaciones_nuevas_paso += 1
             if (ok and es_api and nombre in (
                     "crear", "editar", "agregar", "eliminar", "mover")
                     and any(_archivo_de_servidor(a)
@@ -3353,6 +3387,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         pendientes_despues = sum(1 for it in p.items if not it["hecho"])
         hubo_progreso = (escritura_ok_paso or bool(rescatados)
                          or pendientes_despues < pendientes_antes
+                         or verificaciones_nuevas_paso > 0
                          or lecturas_paso > 0
                          or lecturas_nuevas_paso > 0)
         if hubo_progreso:
@@ -3488,7 +3523,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                            "paleta, iluminación y acabado)."))})
                     continue
                 esperando_cambio_visual = False
-            convergido = True
+            convergido = not bool(problemas) if es_construccion else True
             break
         if sin_progreso >= 3:
             # El modelo gira sin avanzar y no hay archivos: corte por estancamiento.
@@ -3539,7 +3574,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     cache_proyecto.guardar_plan(p)
     cache_proyecto.guardar_sesion({
         "objetivo": objetivo,
-        "archivos": archivos_tocados,
+        "archivos": _lista_proyecto(archivos_tocados, sesion_previa.get("archivos")),
         "plan": p.to_dict(),
         "resumen": protocolo.limpiar_bloques(ultima_respuesta)[:400],
         "agotado": not convergido,

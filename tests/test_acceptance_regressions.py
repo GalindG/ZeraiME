@@ -1,0 +1,168 @@
+"""Defectos observados al crear y retomar un proyecto real con el agente."""
+from pathlib import Path
+import tempfile
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from services.run_context import RunContext, usar
+
+
+class AcceptanceRegressions(TestCase):
+    def test_install_suggestion_does_not_replace_actual_test_interpreter(self):
+        from services.tools.entorno import _receta_python
+        with tempfile.TemporaryDirectory() as td:
+            Path(td, 'test_app.py').write_text('import unittest\nclass Tests(unittest.TestCase):\n    pass\n')
+            recipe = _receta_python(td, ['requirements.txt', 'test_app.py'], 'main.py', True)
+            self.assertIn('venv', recipe['instalar'][0])
+            self.assertEqual(recipe['probar'], ['python -m unittest discover -q'])
+            self.assertEqual(recipe['runtime'], 'python')
+
+    def test_templates_are_syntax_checked_without_a_fake_dom(self):
+        from services.tools import bucle, traza
+        from utils.workspace import crear_archivo_ws
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear('s', td, {})):
+            crear_archivo_ws('app.js', 'document.querySelector("form").addEventListener("submit", () => {});')
+            with patch('services.tools.verificador_js.verificar_js') as simulated, patch(
+                'services.tools.verificador_js.verificar_sintaxis_js', return_value=(True, 'syntax only')
+            ):
+                self.assertTrue(bucle._verificar_archivo('app.js', traza.Traza(guardar_log=False), 1)[0])
+                self.assertTrue(bucle._verificar_silencioso('app.js')[0])
+            simulated.assert_not_called()
+
+    def test_query_strings_do_not_make_real_scripts_look_missing(self):
+        from services.tools import bucle
+        from utils.workspace import crear_archivo_ws
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear('s', td, {})):
+            crear_archivo_ws('index.html', '<script src="app.js?v=2"></script>')
+            crear_archivo_ws('app.js', 'console.log("loaded");')
+            self.assertEqual(bucle._chequear_consistencia_proyecto(['index.html', 'app.js']), [])
+
+    def test_server_mounts_are_verified_over_http_not_guessed_from_disk(self):
+        from services.tools import bucle
+        from utils.workspace import crear_archivo_ws
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear('s', td, {})):
+            crear_archivo_ws('main.py', 'from fastapi import FastAPI\napp = FastAPI()\n')
+            crear_archivo_ws('static/index.html', '<script src="static/app.js"></script>')
+            crear_archivo_ws('static/app.js', 'console.log("loaded");')
+            self.assertEqual(bucle._chequear_consistencia_proyecto(['main.py', 'static/index.html', 'static/app.js']), [])
+
+    def test_unknown_server_is_never_selected_by_port_guessing(self):
+        from services.tools import bucle
+        with patch('services.tools.ejecutar.listar_procesos', return_value=[]), patch(
+            'services.tools.ejecutar._puerto_abierto', return_value=True
+        ) as probe:
+            self.assertEqual(bucle._url_servidor_activo(), '')
+            probe.assert_not_called()
+
+    def test_text_commands_preserve_shell_quotes_and_current_directory(self):
+        from services.tools.protocolo import extraer_llamadas
+        for command in ('python -c "print(1)"', 'python -m compileall -q .'):
+            result = extraer_llamadas('[TOOL: ejecutar | comando: ' + command + ']')
+            self.assertEqual(result[0]['params']['comando'], command)
+
+    def test_plan_tracks_style_and_documentation_files_too(self):
+        from services.tools.bucle import _archivos_en_paso
+        self.assertEqual(_archivos_en_paso('Crear static/style.css y README.md'), ['static/style.css', 'README.md'])
+
+    def test_a_comment_is_not_a_javascript_implementation(self):
+        from services.tools import bucle
+        from utils.workspace import crear_archivo_ws
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear('empty', td, {})):
+            crear_archivo_ws('app.js', '// Código para app.js')
+            self.assertTrue(bucle._chequear_completitud(['app.js']))
+
+    def test_module_repair_preserves_fetch_and_has_no_game_constraints(self):
+        from services.tools import bucle, traza
+        from utils.workspace import crear_archivo_ws, leer_archivo_ws
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear('module', td, {})):
+            crear_archivo_ws('client.js', '// pendiente')
+            proposal = 'async function load() { return await fetch("/api/items"); }\nload();\n'
+            prompts = []
+            def generate(messages):
+                prompts.extend(messages)
+                return proposal
+            applied = bucle._regenerar_archivo_completo('client.js', 'sin implementación',
+                'Consultar los elementos de la API existente', generate, '<button id="load">Leer</button>',
+                traza.Traza(guardar_log=False), 1, presupuesto={'max_candidatos': 1})
+            self.assertTrue(applied)
+            self.assertEqual(leer_archivo_ws('client.js')['texto'], proposal)
+            instructions = '\n'.join(m['content'] for m in prompts)
+            self.assertNotIn('requestAnimationFrame', instructions)
+            self.assertNotIn('sin depender de fetch', instructions)
+            self.assertIn('contratos', instructions)
+
+    def test_invalid_python_proposal_does_not_replace_the_original(self):
+        from services.tools import bucle, traza
+        from utils.workspace import crear_archivo_ws, leer_archivo_ws
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear('module', td, {})):
+            original = '# módulo pendiente\n'
+            crear_archivo_ws('data.py', original)
+            applied = bucle._regenerar_archivo_completo('data.py', 'sin implementación',
+                'Procesar datos', lambda _: 'def broken(:\n    return 1', '',
+                traza.Traza(guardar_log=False), 1, presupuesto={'max_candidatos': 1})
+            self.assertFalse(applied)
+            self.assertEqual(leer_archivo_ws('data.py')['texto'], original)
+
+    def test_failed_validation_does_not_repeat_a_success_claim(self):
+        from services.tools.bucle import _cierre_con_problemas
+        text = _cierre_con_problemas(['app.py'], ['tests exit 1'], 'Listo, todo funciona')
+        self.assertNotIn('Listo', text)
+        self.assertIn('pendiente', text)
+        self.assertIn('tests exit 1', text)
+
+    def test_distinct_execution_checks_count_as_progress(self):
+        from services.tools import bucle
+        from services.tools import cache_proyecto as cache
+        with tempfile.TemporaryDirectory() as td, patch('utils.workspace.ruta_base', return_value=td):
+            sid = cache.nueva_sesion()
+            with usar(RunContext.crear(sid, td, {})):
+                cache.guardar_sesion({'archivos': ['existing.py']})
+                turns = iter([f'[TOOL: ejecutar | comando: python -c "print({i})"]' for i in range(4)] + ['Verificación completada.'])
+                events = []
+                result = bucle.ejecutar_tarea([], lambda _: next(turns), objetivo='verifica', es_codigo=False,
+                    pedir_permiso=lambda *_: True, max_pasos=6, emitir=events.append)
+                self.assertEqual(result['respuesta'], 'Verificación completada.', [e for e in events if e['tipo'] == 'tool_fin'])
+                self.assertEqual(result['pasos'], 5)
+                self.assertIn('existing.py', cache.cargar_sesion()['archivos'])
+
+    def test_existing_ollama_does_not_download_or_kill_processes(self):
+        from services import ollama_launcher as launcher
+        with patch.object(launcher.requests, 'get', return_value=Mock(status_code=200)), patch.object(
+            launcher, 'asegurar_modelos_descargados'
+        ) as download, patch.object(launcher, '_iniciar_ollama_en_segundo_plano') as start:
+            self.assertTrue(launcher.asegurar_ollama_activo(url_base='http://localhost:11435'))
+            download.assert_not_called()
+            start.assert_not_called()
+
+    def test_owned_ollama_does_not_inherit_an_unbounded_prompt_archive(self):
+        from services import ollama_launcher as launcher
+        with patch.object(launcher, '_config_gpu_amd', return_value=None), patch.object(
+            launcher.subprocess, 'Popen'
+        ) as start:
+            launcher._iniciar_ollama_en_segundo_plano('ollama', 'http://127.0.0.1:11435')
+        environment = start.call_args.kwargs['env']
+        self.assertEqual(environment['LLAMA_ARG_CACHE_RAM'], '0')
+        self.assertEqual(environment['OLLAMA_MAX_LOADED_MODELS'], '1')
+        self.assertEqual(environment['OLLAMA_HOST'], 'http://127.0.0.1:11435')
+
+    def test_a_completed_file_step_requires_that_specific_file(self):
+        from services.tools import bucle, cache_proyecto as cache
+        from services.tools.plan import Plan
+        from utils.workspace import crear_archivo_ws
+        with tempfile.TemporaryDirectory() as td, patch('utils.workspace.ruta_base', return_value=td):
+            sid = cache.nueva_sesion()
+            with usar(RunContext.crear(sid, td, {})):
+                crear_archivo_ws('first.py', 'print(1)')
+                plan = Plan.from_dict({'items': [{'texto': 'Crear missing.py', 'hecho': False}]})
+                turns = iter(['[TOOL: plan_marcar | texto: missing.py]', 'Prueba detenida.'])
+                with patch.object(bucle, '_puerta_de_calidad', return_value=[]):
+                    bucle.ejecutar_tarea([], lambda _: next(turns), objetivo='continúa', plan=plan, es_codigo=True, max_pasos=2)
+                self.assertFalse(plan.items[0]['hecho'])
+
+    def test_unavailable_remote_ollama_does_not_start_a_local_server(self):
+        from services import ollama_launcher as launcher
+        with patch.object(launcher.requests, 'get', side_effect=launcher.requests.ConnectionError()), patch.object(
+            launcher, '_iniciar_ollama_en_segundo_plano'
+        ) as start:
+            self.assertFalse(launcher.asegurar_ollama_activo(url_base='http://host.invalid:11434'))
+            start.assert_not_called()

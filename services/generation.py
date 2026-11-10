@@ -22,7 +22,7 @@ class ResultadoGeneracion(str):
 
     @property
     def incompleto(self):
-        return self.estado in {"truncado", "desconectado", "cancelado", "invalido"}
+        return self.estado in {"truncado", "desconectado", "cancelado", "invalido", "vacio"}
 
     def llamadas(self):
         """Solo argumentos completos y válidos pueden llegar a un handler."""

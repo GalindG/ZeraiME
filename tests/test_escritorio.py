@@ -1,5 +1,7 @@
 from unittest import TestCase
 from unittest.mock import patch
+from services.run_context import RunContext, usar
+import tempfile
 
 from .helpers import importar
 
@@ -48,3 +50,14 @@ class EscritorioTests(TestCase):
     def test_permiso_siempre_confirma(self):
         permisos = importar("services.tools.permisos", self)
         self.assertTrue(permisos.requiere_confirmacion("ui_escritorio", {}))
+
+    def test_old_run_cannot_select_a_desktop_session(self):
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear('desktop', td, {})):
+            with patch.object(self.mod, '_SESIONES', {'old': {'id': 'old', 'titulo': 'Mi App', 'run_id': 'previous'}}):
+                with self.assertRaises(self.mod._ErrorGUI):
+                    self.mod._resolver_sesion({'sesion': 'old'})
+
+    def test_screenshots_use_the_validated_cancellable_capture(self):
+        with patch('services.tools.verificador_visual.capturar_pantalla_real', return_value='capture.png') as capture:
+            self.assertEqual(self.mod._capturar('screen'), 'capture.png')
+            capture.assert_called_once_with('screen')

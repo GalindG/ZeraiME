@@ -57,6 +57,23 @@ def es_vigente():
     return not run or cargar().get('run_started', 0) <= run.started
 
 
+def objetivo_proyecto(actual_request):
+    """Conservar el contrato inicial entre correcciones, reinicios y recortes."""
+    run = actual()
+    if not run:
+        return actual_request
+    from services.tools import cache_proyecto as cache
+    data = cargar()
+    original = data.get('objetivo_proyecto')
+    if not original:
+        # Migrar sesiones anteriores desde su primera petición técnica guardada.
+        technical = [message.get('texto') for message in cache.cargar_mensajes_sesion(run.session_id)
+                     if message.get('rol') == 'usuario' and message.get('canal') == 'tecnico' and message.get('texto')]
+        original = technical[0] if technical else (cache.cargar_sesion() or {}).get('objetivo') or actual_request
+        actualizar(objetivo_proyecto=original)
+    return original
+
+
 def _firma(tool, params):
     return hashlib.sha256(json.dumps([tool, {k: v for k, v in params.items() if not k.startswith('_')}], sort_keys=True, default=str).encode()).hexdigest()
 

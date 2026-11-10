@@ -100,6 +100,24 @@ class GenerationRuntimeTests(TestCase):
         self.assertEqual(len(calls), 3)
         self.assertTrue(result.incompleto)
 
+    def test_empty_stop_is_retried_and_reported_as_incomplete(self):
+        calls = []
+        def generate(messages):
+            calls.append(messages)
+            return ResultadoGeneracion('', finish_reason='stop', reasoning_content='reasoning only')
+        result = completar_generacion(generate, [])
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(result.estado, 'vacio')
+        self.assertTrue(result.incompleto)
+
+    def test_native_clone_preserves_code_profile_context_and_capabilities(self):
+        client = ClienteAPIOnline('', 'http://localhost/v1', 'coder',
+            context_window=65536, rol='codigo', tools_mode='si')
+        clone = client.con_tools([{'type': 'function'}])
+        self.assertEqual(clone.rol, 'codigo')
+        self.assertEqual(clone.context_window, 65536)
+        self.assertEqual(clone.tools_mode, 'si')
+
     def test_native_roles_survive_serialization(self):
         messages = [{"role": "assistant", "content": "", "tool_calls": [{"id": "x"}], "reasoning_content": "r"},
                     {"role": "tool", "tool_call_id": "x", "content": "done"}]

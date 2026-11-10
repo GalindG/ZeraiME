@@ -420,11 +420,8 @@ def _info_proceso(pid):
 def _mismo_proyecto(pid, ruta: str) -> bool:
     info = _info_proceso(pid)
     objetivo = os.path.normcase(os.path.abspath(ruta)).lower()
-    cmd = str(info.get("cmdline") or "").lower()
-    cwd = str(info.get("cwd") or "").lower()
-    if objetivo and (objetivo in cmd or objetivo in cwd):
-        return True
-    return False
+    cwd = str(info.get("cwd") or "")
+    return bool(cwd and objetivo == os.path.normcase(os.path.abspath(cwd)).lower())
 
 
 def _puerto_libre(preferido=None) -> int:
@@ -728,6 +725,8 @@ def _h_procesos_agente(p: dict) -> str:
         return "No hay procesos en segundo plano lanzados por el agente."
     lineas = []
     for pid, datos in list(_PROCESOS.items()):
+        if actual() and datos.get("run_id") != actual().run_id:
+            continue
         proc = datos.get("proc")
         vivo = bool(proc and proc.poll() is None)
         if not vivo:
@@ -750,6 +749,8 @@ def _h_procesos_agente(p: dict) -> str:
 def listar_procesos() -> list[dict]:
     vivos = []
     for pid, datos in list(_PROCESOS.items()):
+        if actual() and datos.get("run_id") != actual().run_id:
+            continue
         proc = datos.get("proc")
         if proc and proc.poll() is None:
             vivos.append({"pid": proc.pid, "comando": datos.get("comando"),

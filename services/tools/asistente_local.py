@@ -5,7 +5,7 @@ Aquí viven, en funciones puras y testeables:
   - detección de olvido + recordatorio de estado (🧭)
   - verificación estática / con Piston (🩺)
   - recorte de duplicados de continuación
-  - bucle de auto-continuación ILIMITADO (corta la cerca ``` o el usuario)
+  - continuación acotada de bloques de código cortados
 """
 
 import ast
@@ -31,7 +31,8 @@ def necesita_recordatorio(num_turnos: int, chars_scratchpad: int,
 def construir_recordatorio(objetivo: str, plan_texto: str = "",
                            archivos_tocados=None, ultimo_resultado: str = "",
                            archivos_rotos=None) -> str:
-    partes = [f"RECORDATORIO DE ESTADO - Objetivo: {objetivo or '(sin especificar)'}."]
+    current = (objetivo or '(sin especificar)').split('\n\nPetición actual:\n', 1)[-1]
+    partes = [f"RECORDATORIO DE ESTADO - Petición actual: {current[:400]}."]
     if plan_texto:
         partes.append(f"Plan:\n{plan_texto}")
     if archivos_rotos:
@@ -47,7 +48,7 @@ def construir_recordatorio(objetivo: str, plan_texto: str = "",
                           "tool editar con el fragmento exacto.")
     if ultimo_resultado:
         partes.append("Último resultado: " + ultimo_resultado[:300])
-    partes.append("Continúa con el siguiente paso pendiente.")
+    partes.append("Prioriza la petición actual; ajusta el plan si sus pendientes ya no corresponden.")
     return "\n".join(partes)
 
 
@@ -133,13 +134,10 @@ def verificar_estatico(lenguaje: str, codigo: str):
 def verificar(lenguaje: str, codigo: str):
     """Node (JS) / Piston (sandbox real) / verificación estática."""
     if (lenguaje or "").lower() in ("javascript", "js"):
-        # Verificación REAL con Node: sintaxis + ejecución simulada con DOM
-        # (arnés). Es lo que caza el clásico rectángulo negro (getContext
-        # sobre un <div>, funciones undefined, crashes del primer tick).
+        # La ejecución de DOM necesita navegador real. Aquí solo sintaxis.
         try:
             from services.tools import verificador_js
-            resultado = verificador_js.verificar_js(
-                codigo, verificador_js.buscar_html_referencia())
+            resultado = verificador_js.verificar_sintaxis_js(codigo)
             if resultado is not None:
                 return resultado
         except Exception:
@@ -186,10 +184,10 @@ def lineas_nuevas(previo: str, continuacion: str) -> int:
 
 def completar_codigo(texto: str, generar_continuacion, debe_detenerse=None,
                      emitir=None, max_rondas=3) -> str:
-    """Auto-continuación ILIMITADA hasta cerrar la cerca o que el usuario pare.
+    """Continuación acotada hasta cerrar la cerca o que el usuario pare.
 
-    ``generar_continuacion(ancla) -> str`` produce la continuación. El único
-    cortafuegos es el anti-bucle: si una ronda aporta ~0 líneas nuevas, se
+    ``generar_continuacion(ancla) -> str`` produce la continuación. Además del límite de rondas,
+    el anti-bucle: si una ronda aporta ~0 líneas nuevas, se
     detiene con aviso.
     """
     def _emitir(ev):

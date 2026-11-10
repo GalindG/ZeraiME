@@ -40,6 +40,17 @@ class ResumenTests(TestCase):
         self.assertEqual(d["total"], 3)
         self.assertEqual(d["failed"], 1)
 
+    def test_zero_tests_or_all_skipped_is_not_a_successful_verification(self):
+        for text in ('Ran 0 tests in 0.0s\nOK', 'Ran 2 tests in 0.0s\nOK (skipped=2)'):
+            result = self.mod.resumir_salida(text, 0)
+            self.assertFalse(result['ok'])
+            self.assertEqual(result['passed'], 0)
+
+    def test_skipped_tests_are_reported_separately(self):
+        result = self.mod.resumir_salida('Ran 3 tests in 0.1s\nOK (skipped=1)', 0)
+        self.assertEqual(result['passed'], 2)
+        self.assertEqual(result['skipped'], 1)
+
     def test_jest(self):
         d = self.mod.resumir_salida(
             "Tests: 1 failed, 4 passed, 5 total", 1)

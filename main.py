@@ -53,6 +53,7 @@ def _activar_dpi_awareness():
 _activar_dpi_awareness()
 
 import threading
+import queue
 import customtkinter as ctk
 from view.app_window import InterfazZerai
 from services.ollama_launcher import asegurar_ollama_activo
@@ -118,27 +119,46 @@ def iniciar_app():
     app.withdraw()
 
     splash = SplashCarga(app)
+    eventos = queue.SimpleQueue()
 
     def _finalizar(exito):
         splash.cerrar()
-        if exito:
-            app.deiconify()
-        else:
-            app.destroy()
+        app.deiconify()
+        if not exito:
+            print("[SISTEMA] Motor local no disponible; la interfaz permite configurar API o corregir Ollama.")
 
     def _tarea():
         print("[SISTEMA] Verificando motor de IA...")
-        resultado = asegurar_ollama_activo(
-            callback_progreso=lambda porcentaje, mensaje: splash.after(
-                0, splash.actualizar, porcentaje, mensaje
+        from model.config_manager import cargar_configuracion
+        cfg = cargar_configuracion()
+        if cfg.get("modo_api_chat") and cfg.get("modo_api_codigo"):
+            eventos.put(("fin", True))
+            return
+        try:
+            resultado = asegurar_ollama_activo(
+                callback_progreso=lambda porcentaje, mensaje: eventos.put(
+                    ("progreso", (porcentaje, mensaje))
+                )
             )
-        )
-        splash.after(0, _finalizar, bool(resultado))
+        except Exception as exc:
+            print(f"[SISTEMA] Motor local no disponible: {exc}")
+            resultado = False
+        eventos.put(("fin", resultado is True))
+
+    def _drenar():
+        while not eventos.empty():
+            tipo, valor = eventos.get()
+            if tipo == "fin":
+                _finalizar(valor)
+                return
+            splash.actualizar(*valor)
+        app.after(50, _drenar)
 
     def _lanzar_hilo():
         threading.Thread(target=_tarea, daemon=True).start()
 
     splash.after(150, _lanzar_hilo)
+    app.after(50, _drenar)
     app.mainloop()
 
 

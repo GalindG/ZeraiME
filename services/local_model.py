@@ -11,6 +11,35 @@ _active = {}
 _lock = threading.Lock()
 
 
+def preparar_herramienta_pesada():
+    """Liberar nuestro modelo de texto antes de abrir un navegador con poca RAM."""
+    import psutil
+    from model.runtime_settings import obtener_ajustes
+    from services.ai_agent import _generacion_lock
+    from services.run_context import comprobar
+    settings = obtener_ajustes()
+    url = settings['ollama_url']
+    if psutil.virtual_memory().available >= 768 * 2 ** 20 or url not in _active:
+        return False
+    comprobar()
+    if not _generacion_lock.acquire(timeout=0.05):
+        return False
+    try:
+        with _lock:
+            model = _active.get(url)
+            if not model:
+                return False
+            comprobar()
+            response = requests.post(url + '/api/generate', json={'model': model, 'keep_alive': 0}, timeout=3)
+            response.raise_for_status()
+            _active.pop(url, None)
+            return True
+    except requests.RequestException:
+        return False
+    finally:
+        _generacion_lock.release()
+
+
 class ClienteLocal:
     def __init__(self, backend, factory, kwargs, other_model):
         self.backend, self.factory, self.kwargs = backend, factory, dict(kwargs)
@@ -18,6 +47,17 @@ class ClienteLocal:
 
     def __getattr__(self, name):
         return getattr(self.backend, name)
+
+    def con_formato(self, schema):
+        kwargs = {**self.kwargs, 'format': schema}
+        return type(self)(self.factory(**kwargs), self.factory, kwargs, self.other_model)
+
+    def opciones_peticion(self):
+        # ChatOllama no expone todas las opciones de Ollama como campos.
+        # Pasarlas explícitamente evita que Pydantic ignore num_batch.
+        from ollama import Options
+        return {key: value for key, value in self.kwargs.items()
+                if key in Options.model_fields and value is not None}
 
     def _activate(self):
         url, model = self.kwargs['base_url'], self.kwargs['model']
@@ -33,7 +73,8 @@ class ClienteLocal:
 
     def invoke(self, messages):
         self._activate()
-        return self.backend.invoke(messages)
+        options = self.opciones_peticion()
+        return self.backend.invoke(messages, **({'options': options} if options else {}))
 
     def stream(self, messages):
         self._activate()
@@ -44,7 +85,8 @@ class ClienteLocal:
         async def read():
             # Clientes HTTP de vida acotada; no reutilizar pools entre event loops.
             backend = self.factory(**self.kwargs)
-            generator = backend.astream(messages)
+            options = self.opciones_peticion()
+            generator = backend.astream(messages, **({'options': options} if options else {}))
             try:
                 async for chunk in generator:
                     events.put(('chunk', chunk))

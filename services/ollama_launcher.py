@@ -153,8 +153,16 @@ def _liberar_puerto_si_es_incorrecto(ejecutable: str, puerto: int = 11434):
     time.sleep(1.5)
 
 
-def _iniciar_ollama_en_segundo_plano(ejecutable: str):
+def _iniciar_ollama_en_segundo_plano(ejecutable: str, url_base=None):
     env = os.environ.copy()
+    from model.runtime_settings import obtener_ajustes
+    settings = obtener_ajustes()
+    env["OLLAMA_HOST"] = url_base or settings["ollama_url"]
+    # El runner llama-server reciente admite hasta 8 GiB de copias de prompts
+    # por defecto, además del modelo/KV; un agente con muchos turnos los llena.
+    env['LLAMA_ARG_CACHE_RAM'] = str(settings['cache_prompts_mb'])
+    env.setdefault("OLLAMA_MAX_LOADED_MODELS", "1")
+    env.setdefault("OLLAMA_NUM_PARALLEL", "1")
     env.pop("HSA_OVERRIDE_GFX_VERSION", None)
     env.pop("OLLAMA_LLM_LIBRARY", None)
 
@@ -175,14 +183,17 @@ def _iniciar_ollama_en_segundo_plano(ejecutable: str):
     )
     log_file.flush()
 
-    return subprocess.Popen(
-        [ejecutable, "serve"],
-        creationflags=CREATE_NO_WINDOW,
-        stdout=log_file,
-        stderr=subprocess.STDOUT,
-        env=env,
-        cwd=cwd,
-    )
+    try:
+        return subprocess.Popen(
+            [ejecutable, "serve"],
+            creationflags=CREATE_NO_WINDOW,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            env=env,
+            cwd=cwd,
+        )
+    finally:
+        log_file.close()
 
 
 def verificar_modelos_descargados(url_base: str = "http://localhost:11434") -> list:
@@ -264,11 +275,11 @@ def asegurar_modelos_descargados(url_base: str = "http://localhost:11434", callb
     return exito_total
 
 
-def asegurar_ollama_activo(callback_progreso=None):
-    url_base = "http://localhost:11434"
+def asegurar_ollama_activo(callback_progreso=None, descargar=False, url_base=None):
+    from model.runtime_settings import obtener_ajustes
+    url_base = url_base or obtener_ajustes()["ollama_url"]
     ejecutable = _resolver_ejecutable_ollama()
 
-    _liberar_puerto_si_es_incorrecto(ejecutable)
 
     try:
         resp = requests.get(f"{url_base}/", timeout=1)
@@ -276,7 +287,8 @@ def asegurar_ollama_activo(callback_progreso=None):
             print("[SISTEMA] Ollama ya se encuentra activo en segundo plano.")
             if callback_progreso:
                 callback_progreso(None, "Verificando modelos...")
-            asegurar_modelos_descargados(url_base, callback_progreso=callback_progreso)
+            if descargar:
+                asegurar_modelos_descargados(url_base, callback_progreso=callback_progreso)
             return True
     except requests.RequestException:
         pass
@@ -286,7 +298,10 @@ def asegurar_ollama_activo(callback_progreso=None):
         callback_progreso(None, "Iniciando servidor de Ollama...")
 
     try:
-        _iniciar_ollama_en_segundo_plano(ejecutable)
+        from urllib.parse import urlsplit
+        if urlsplit(url_base).hostname not in ('localhost', '127.0.0.1', '::1'):
+            return False
+        _iniciar_ollama_en_segundo_plano(ejecutable, url_base)
 
         for intento in range(1, 11):
             try:
@@ -295,7 +310,8 @@ def asegurar_ollama_activo(callback_progreso=None):
                     print(f"[SISTEMA] Ollama iniciado con éxito (Intento {intento}/10).")
                     if callback_progreso:
                         callback_progreso(None, "Verificando modelos...")
-                    asegurar_modelos_descargados(url_base, callback_progreso=callback_progreso)
+                    if descargar:
+                        asegurar_modelos_descargados(url_base, callback_progreso=callback_progreso)
                     return True
             except requests.RequestException:
                 time.sleep(1)

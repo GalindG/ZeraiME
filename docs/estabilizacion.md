@@ -111,3 +111,77 @@ sin tratar el protocolo incompleto como respuesta concluida en el prompt.
 Verificación: 730 pruebas, 721 aprobadas, 0 fallos/errores y 9 omisiones;
 72,05 segundos. Incluye 13 pruebas de sesiones/concurrencia y 3 pruebas con
 widgets Tk reales (enviar, parar/reenviar, retomar y configuración de proveedor).
+
+
+## Fase 6 — aceptación integral (en curso)
+
+Se añadió `run/acceptance_agent.py`: peticiones y validación independiente, sin
+plantillas de código de la app. Trabaja en carpetas de evaluación, aisla AppData,
+conserva mensajes/checkpoints, usa el proveedor real sin guardar su credencial y
+registra RAM/tiempo. Comprueba CRUD, validación, reinicio SQLite, migración de una
+base anterior y recorrido Playwright con capturas, prioridad y filtros.
+
+API real (deepseek-flash): creación 326,77 s, ampliación sobre la misma sesión
+252,06 s. La comprobación independiente pasó ambas. Una auditoría posterior
+retomó la sesión, ejecutó 28 unittest del proyecto y UI reales sin editar sus
+archivos (117,28 s incluido el validador). La migración conserva filas previas
+con prioridad normal; el filtro se probó tanto en API como desde la UI.
+
+El primer recorrido Qwen local no pasó aceptación: dejó cuatro archivos,
+agotó 1800 s de generación y GET / devolvió 404. No se considera una app válida.
+La prueba descubrió fallos adicionales del producto y del motor:
+
+- La receta de entorno proponía crear un venv y después usaba ese intérprete
+  inexistente para probar. Ahora separa instalación propuesta de runtime real
+  y elige unittest/pytest por evidencia en los tests.
+- El DOM simulado de Node produjo falsos errores en selectores/templates.
+  La sintaxis se comprueba con Node; la ejecución de UI exige Playwright real.
+- Los comandos textuales perdían la comilla final o el punto de cwd. Solo se
+  quitan comillas externas emparejadas; la coincidencia difusa tampoco puede
+  ejecutarse por una ruta lateral del parser.
+- Un módulo creado permitía marcar otros archivos inexistentes. Cada archivo
+  necesita evidencia propia; al retomar, los pasos se reconcilian con disco.
+- El motor instalado (Ollama 0.32.6, llama-server) archivaba copias de prompts
+  con un techo de 8192 MiB. El registro mostró 952,487 MiB en seis copias,
+  además de modelo, contexto y cómputo. El servidor iniciado por Zerai usa
+  `LLAMA_ARG_CACHE_RAM=0` inicialmente (configurable). Un servidor externo
+  necesita aplicar ese entorno al reiniciarse; Zerai no lo mata.
+- ChatOllama 1.1.0 ignora `num_batch` en el constructor. Se envía mediante
+  `options` en la petición. El motor real confirmó `-b 128 -ub 128`.
+- Acciones JSON guiadas opcionales, con argumentos obligatorios por herramienta
+  desde el mismo registro. Código y comandos no se vuelven a parsear como
+  protocolo. Los patrones regex del esquema formal se validan en el registro,
+  pero se omiten en la gramática GBNF: este motor no admite escapes como `\d`.
+  Smoke real: Qwen emitió `listar` con argumentos válidos en 6,48 s.
+- Recordatorio de estado único y compacto, consultas separadas de modificaciones,
+  resultados de pruebas sin contar omisiones como aprobaciones y cancelación de
+  verificaciones finales. Captura de escritorio por el worker común validado.
+
+La máquina tiene 7896 MiB utilizables. En los intentos con aplicaciones y
+regresión concurrentes hubo mínimos de 1–17 MiB disponibles: esos recorridos
+no demuestran el criterio de memoria. El monitor distingue RSS de Python
+(aproximadamente 100 MiB en el runner sin voz/Whisper) de memoria total disponible; no atribuye toda la RAM
+al proceso Python. La evaluación final local se repite sin suite completa concurrente.
+
+Fuentes del motor: [opciones de llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md),
+[caché de prompts reportada en Ollama](https://github.com/ollama/ollama/issues/18264),
+[paso de NumBatch a llama-server](https://github.com/ollama/ollama/blob/main/llm/llama_server.go).
+
+Última regresión completa: 753 pruebas, 744 aprobadas, 0 fallos/errores y
+9 omisiones (74,95 s); siguen verificaciones específicas de los hallazgos nuevos.
+
+
+Cierre de la regresión de código: 767 pruebas, 758 aprobadas, 0 fallos/errores,
+9 omisiones justificadas, 70,34 s. En la repetición con lote 128 y caché de
+prompts desactivada: Qwen conservó los ocho archivos esperados durante 1200 s,
+RSS del runner 108 MiB y mínimo 246 MiB libres. Aún dejó implementación
+incompleta; ese recorrido tampoco se presenta como aceptación aprobada.
+Se fijó después el objetivo inicial en el checkpoint y en el presupuesto del
+prompt, se eliminaron los recordatorios duplicados y la reparación dejó de
+imponer dibujo/ausencia de fetch. Un borrador vacío puede recibir una propuesta
+concreta del mismo modelo, comprobada sin sustituirlo por plantillas de la app.
+
+Regresión final de las correcciones anteriores: 768 pruebas, 759 aprobadas,
+0 fallos/errores y 9 omisiones; 66,72 s. El contexto de archivos se fragmenta
+por módulo para conservar el más relevante aunque el proyecto completo no quepa.
+El objetivo original permanece fijado también en un segundo recorte de contexto.

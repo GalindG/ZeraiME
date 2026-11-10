@@ -29,6 +29,18 @@ class SessionRuntimeTests(TestCase):
         copy['agente']['codigo_ctx'] = 4096
         self.assertEqual(run.config['agente']['codigo_ctx'], 8192)
 
+    def test_original_project_goal_survives_new_turns_and_session_reload(self):
+        sid = cache.nueva_sesion()
+        original = 'Crea la API con POST /api/items y persistencia SQLite.'
+        cache.agregar_mensaje_sesion(sid, 'usuario', original, 'usuario', 'tecnico')
+        first = RunContext.crear(sid, self.root, {})
+        with usar(first):
+            self.assertEqual(checkpoint.objetivo_proyecto('Corrige el GET'), original)
+        second = RunContext.crear(sid, self.root, {})
+        with usar(second):
+            checkpoint.actualizar(objetivo='Añade filtros')
+            self.assertEqual(checkpoint.objetivo_proyecto('Añade filtros'), original)
+
     def test_cancelled_generation_cannot_write(self):
         from utils.workspace import crear_archivo_ws
         run = RunContext.crear('s', self.root, {})

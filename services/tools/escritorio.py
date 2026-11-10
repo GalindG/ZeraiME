@@ -209,14 +209,10 @@ def _datos_ventana(win) -> dict:
 
 
 def _capturar(nombre: str) -> str:
-    pyautogui = _pyautogui()
-    base = workspace.ruta_base()
-    carpeta = os.path.join(base, "cache", "capturas")
-    os.makedirs(carpeta, exist_ok=True)
-    limpio = "".join(c if c.isalnum() or c in "-_" else "_"
-                     for c in str(nombre or "escritorio"))[:50]
-    ruta = os.path.join(carpeta, f"gui_{limpio}_{int(time.time())}.png")
-    pyautogui.screenshot(ruta)
+    from services.tools import verificador_visual as visual
+    ruta = visual.capturar_pantalla_real(nombre)
+    if not ruta:
+        raise _ErrorGUI(visual._ULTIMO_ERROR_CAPTURA or 'No se obtuvo una captura válida')
     return ruta
 
 
@@ -285,16 +281,20 @@ def _abrir(accion: dict) -> dict:
 
 
 def _resolver_sesion(accion: dict) -> dict:
+    disponibles = {key: value for key, value in _SESIONES.items()
+                   if not actual() or value.get('run_id') == actual().run_id}
     sid = str(accion.get("sesion") or accion.get("id") or "").strip()
-    if sid and sid in _SESIONES:
-        return _SESIONES[sid]
+    if sid:
+        if sid not in disponibles:
+            raise _ErrorGUI('La sesión de escritorio no pertenece a esta ejecución')
+        return disponibles[sid]
     titulo = str(accion.get("titulo") or "").strip()
     if titulo:
-        for sesion in _SESIONES.values():
+        for sesion in disponibles.values():
             if _titulo_coincide(sesion.get("titulo"), titulo):
                 return sesion
-    if len(_SESIONES) == 1:
-        return next(iter(_SESIONES.values()))
+    if len(disponibles) == 1:
+        return next(iter(disponibles.values()))
     raise _ErrorGUI("indica 'sesion' o 'titulo' de la app abierta")
 
 

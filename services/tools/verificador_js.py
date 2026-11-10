@@ -892,7 +892,7 @@ def verificar_sintaxis_js(codigo: str):
                 donde = f" (línea {linea})" if linea else ""
                 return False, (f"Error de sintaxis en JavaScript{donde}: "
                                f"{_formatear_error_node(proc.stderr)}")
-            return True, "Sintaxis JS OK."
+            return True, "Sintaxis JS OK (sin ejecutar; UI pendiente de navegador real)."
     except Exception:
         return None
 

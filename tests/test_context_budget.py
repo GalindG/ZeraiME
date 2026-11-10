@@ -6,11 +6,59 @@ import time
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from services.context_budget import preparar_contexto, estimar_tokens, contexto_archivos
+from services.context_budget import preparar_contexto, estimar_tokens, contexto_archivos, mensajes_archivos
 from services.intent import detectar
 
 
 class ContextBudgetTests(TestCase):
+    def test_local_client_cache_respects_frozen_server_and_cpu_settings(self):
+        from model.runtime_settings import DEFAULTS
+        from model.constantes import MODELO_CODIGO
+        from services import ai_agent
+        ai_agent.invalidar_cache_llm()
+
+        with patch.object(ai_agent, '_rol_api_para_modelo', return_value=None), patch.object(
+            ai_agent, 'ChatOllama'
+        ), patch.object(ai_agent, 'obtener_ajustes', return_value={**DEFAULTS, 'ollama_url': 'http://localhost:10001'}):
+            first = ai_agent._obtener_llm(MODELO_CODIGO, 0, num_ctx=8192)
+        with patch.object(ai_agent, '_rol_api_para_modelo', return_value=None), patch.object(
+            ai_agent, 'ChatOllama'
+        ), patch.object(ai_agent, 'obtener_ajustes', return_value={**DEFAULTS, 'ollama_url': 'http://localhost:10002', 'solo_cpu': False}):
+            second = ai_agent._obtener_llm(MODELO_CODIGO, 0, num_ctx=8192)
+        self.assertIsNot(first, second)
+        self.assertEqual(first.kwargs['base_url'], 'http://localhost:10001')
+        self.assertEqual(first.kwargs['num_gpu'], 0)
+        self.assertEqual(first.kwargs['num_batch'], 128)
+        self.assertEqual(second.kwargs['base_url'], 'http://localhost:10002')
+        ai_agent.invalidar_cache_llm()
+
+    def test_browser_preparation_only_unloads_a_model_owned_by_this_client(self):
+        from services import ai_agent  # cargar antes de parchear dependencias importadas
+        from services import local_model
+        url = 'http://localhost:11435'
+        with patch.object(local_model, '_active', {url: 'owned-coder'}), patch(
+            'model.runtime_settings.obtener_ajustes', return_value={'ollama_url': url}
+        ), patch('psutil.virtual_memory', return_value=Mock(available=128 * 2 ** 20)), patch.object(
+            local_model.requests, 'post'
+        ) as post:
+            self.assertTrue(local_model.preparar_herramienta_pesada())
+            self.assertEqual(post.call_args.kwargs['json'], {'model': 'owned-coder', 'keep_alive': 0})
+            self.assertNotIn(url, local_model._active)
+
+    def test_installed_backend_actually_sends_the_configured_batch_and_context(self):
+        from langchain_ollama import ChatOllama
+        from langchain_core.messages import HumanMessage
+        from services.local_model import ClienteLocal
+        kwargs = {'model': 'coder', 'base_url': 'http://localhost:11435', 'num_batch': 128,
+                  'num_ctx': 8192, 'num_predict': 1536, 'num_gpu': 0}
+        backend = ChatOllama(**kwargs)
+        local = ClienteLocal(backend, ChatOllama, kwargs, 'chat')
+        payload = backend._chat_params([HumanMessage(content='test')], options=local.opciones_peticion())
+        self.assertEqual(payload['options']['num_batch'], 128)
+        self.assertEqual(payload['options']['num_ctx'], 8192)
+        self.assertEqual(payload['options']['num_gpu'], 0)
+        self.assertEqual(payload['options']['num_predict'], 1536)
+
     def test_long_history_stays_inside_budget_and_preserves_request(self):
         messages = [{'role': 'system', 'content': 'instructions'}]
         for i in range(20):
@@ -31,6 +79,25 @@ class ContextBudgetTests(TestCase):
         result = preparar_contexto(messages, 8192, 512)
         self.assertEqual([m['tool_call_id'] for m in result if m.get('tool_call_id')], ['a', 'b'])
 
+    def test_original_contract_survives_subsequent_context_trimming(self):
+        original = 'POST /api/items requires only title; DELETE returns 204.'
+        messages = [{'role': 'system', 'content': 'agent'}, {'role': 'system', 'content': 'style'},
+                    {'role': 'user', 'content': 'corrige el último error'}]
+        prepared = preparar_contexto(messages, 4096, 1024, objetivo=original)
+        prepared += [{'role': 'assistant', 'content': 'x' * 8000}, {'role': 'user', 'content': 'tool output'}]
+        trimmed = preparar_contexto(prepared, 4096, 1024)
+        self.assertTrue(any(original in m.get('content', '') for m in trimmed))
+
+    def test_file_context_can_keep_relevant_module_without_fitting_the_whole_project(self):
+        context = contexto_archivos(['target.py', 'other.py'],
+            lambda name: ('def target():\n    return 42\n' if name == 'target.py' else '# details\n' * 300),
+            'target', max_total=5000, max_por_archivo=3500)
+        messages = [{'role': 'system', 'content': 'agent'}, {'role': 'system', 'content': 'style'},
+                    {'role': 'user', 'content': 'corrige target.py'}, *mensajes_archivos(context)]
+        trimmed = preparar_contexto(messages, 2048, 1024)
+        self.assertTrue(any('def target()' in m['content'] for m in trimmed))
+        self.assertFalse(any('--- other.py' in m['content'] for m in trimmed))
+
     def test_oversized_request_is_explicit_instead_of_silent_truncation(self):
         with self.assertRaises(ValueError):
             preparar_contexto([{'role': 'user', 'content': 'x' * 16000}], 4096, 1024)
@@ -49,6 +116,11 @@ class ContextBudgetTests(TestCase):
         self.assertEqual(detectar('corrige los autos').capacidad, 'chat')
         self.assertTrue(detectar('corrígelo', sesion={'archivos': ['a.py']}).seguimiento)
         self.assertFalse(detectar('crea una nueva web', sesion={'archivos': ['a.py']}).seguimiento)
+
+    def test_code_mode_does_not_turn_a_review_into_a_write_request(self):
+        self.assertEqual(detectar('Analiza main.py y verifica sus pruebas', True).operacion, 'consultar')
+        self.assertEqual(detectar('Crea una API de música', True).operacion, 'crear')
+        self.assertEqual(detectar('Añade filtros a la aplicación', True).operacion, 'modificar')
 
     def test_chat_content_and_format_survive(self):
         from services.ai_agent import limpiar_formato_chat

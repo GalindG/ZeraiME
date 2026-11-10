@@ -105,6 +105,15 @@ def con_ejecucion(function):
             checkpoint.actualizar(estado='generando', objetivo=objective,
                 backend={role: {'perfil': value.get('perfil'), 'modelo': value.get('modelo_codigo' if role == 'codigo' else 'modelo_chat')}
                          for role, value in run.config.get('_proveedores', {}).items()})
+            callback = kwargs.get('on_token')
+            if callback:
+                last_save = [0.0]
+                def token(snapshot):
+                    if not run.cancel_event.is_set() and time.monotonic() - last_save[0] >= 1:
+                        checkpoint.actualizar(respuesta_parcial=snapshot)
+                        last_save[0] = time.monotonic()
+                    callback(snapshot)
+                kwargs['on_token'] = token
             try:
                 response = function(*args, **kwargs)
                 data = checkpoint.cargar()

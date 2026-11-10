@@ -301,15 +301,17 @@ def _receta_python(raiz: str, archivos: list[str], entrada: str,
                    instalado: bool) -> dict:
     py = _python_proyecto(raiz) if instalado else "python"
     instalar = []
+    py_instalar = py
     if _hay(archivos, "requirements.txt") or _hay(archivos, "pyproject.toml"):
         if not os.path.isdir(os.path.join(raiz, ".venv")) and \
                 not os.path.isdir(os.path.join(raiz, "venv")) and instalado:
             instalar.append("python -m venv .venv")
-            py = ".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python"
+            # La instalación propuesta aún no existe: no usarla para probar.
+            py_instalar = ".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python"
         if _hay(archivos, "requirements.txt"):
-            instalar.append(f"{py} -m pip install -r requirements.txt")
+            instalar.append(f"{py_instalar} -m pip install -r requirements.txt")
         if _hay(archivos, "pyproject.toml"):
-            instalar.append(f"{py} -m pip install -e .")
+            instalar.append(f"{py_instalar} -m pip install -e .")
     probar = []
     # Scripts de test propios en la raíz (p. ej. test_mcp.py --verbose):
     # no son pytest/unittest, así que se ejecutan directamente y PRIMERO.
@@ -321,8 +323,14 @@ def _receta_python(raiz: str, archivos: list[str], entrada: str,
         if "--verbose" in texto_test or "sys.argv" in texto_test:
             probar.append(f"{py} {rel} --verbose")
     if _tests_detectados(archivos):
-        probar.append(f"{py} -m pytest -q")
-        probar.append(f"{py} -m unittest discover -q")
+        fuentes_test = "\n".join(_leer_texto(os.path.join(raiz, a), 60_000)
+                                  for a in archivos if re.search(r"(^|/)(test_[^/]+|[^/]+_test)\.py$", a))
+        usa_unittest = bool(re.search(r"(?:import|from)\s+unittest\b", fuentes_test))
+        usa_pytest = bool(re.search(r"(?:import|from)\s+pytest\b|^def test_", fuentes_test, re.M))
+        if usa_unittest:
+            probar.append(f"{py} -m unittest discover -q")
+        if usa_pytest or not usa_unittest:
+            probar.append(f"{py} -m pytest -q")
     ejecutar = []
     if entrada:
         ejecutar.append(f"{py} {entrada}")

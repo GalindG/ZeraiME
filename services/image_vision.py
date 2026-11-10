@@ -134,11 +134,9 @@ def _modelos_cargados_ajenos_a_vision() -> list:
     respuesta_ps = requests.get(_endpoint("ps"), timeout=5)
     respuesta_ps.raise_for_status()
     cargados = respuesta_ps.json().get("models", [])
-    nombre_base_vision = MODELO_VISION.split(":")[0]
-    return [
-        m.get("name", "") for m in cargados
-        if m.get("name", "") and m.get("name", "").split(":")[0] != nombre_base_vision
-    ]
+    from model.constantes import MODELO_CHAT, MODELO_CODIGO
+    managed = {MODELO_CHAT.split(':')[0], MODELO_CODIGO.split(':')[0]}
+    return [m['name'] for m in cargados if m.get('name', '').split(':')[0] in managed]
 
 
 def _liberar_modelos_texto():
@@ -150,12 +148,15 @@ def _liberar_modelos_texto():
         if not ajenos:
             return
 
+        from services.run_context import comprobar
         for nombre in ajenos:
-            requests.post(OLLAMA_URL, json={"model": nombre, "keep_alive": 0}, timeout=5)
+            comprobar()
+            requests.post(_endpoint('generate'), json={"model": nombre, "keep_alive": 0}, timeout=2)
 
         inicio = time.monotonic()
         while time.monotonic() - inicio < TIMEOUT_ESPERA_VRAM_SEGUNDOS:
-            time.sleep(INTERVALO_POLL_VRAM_SEGUNDOS)
+            comprobar()
+            time.sleep(min(0.1, INTERVALO_POLL_VRAM_SEGUNDOS))
             try:
                 if not _modelos_cargados_ajenos_a_vision():
                     return
@@ -169,40 +170,49 @@ def _liberar_modelos_texto():
 def analizar_imagen(ruta_imagen: str,
                     prompt: str = PROMPT_DESCRIPCION,
                     tamano_maximo: int = TAMANO_MAXIMO_IMAGEN) -> str:
-    _liberar_modelos_texto()
-    imagen_b64 = _codificar_imagen_base64(ruta_imagen, tamano_maximo)
-
-    payload = {
-        "model": MODELO_VISION,
-        "prompt": prompt,
-        "images": [imagen_b64],
-        "stream": False,
-        "keep_alive": KEEP_ALIVE_VISION,
-        "options": {
-            "num_ctx": 512,
-            "num_predict": 150,
-        },
-    }
-
-    respuesta = requests.post(OLLAMA_URL, json=payload, timeout=TIMEOUT_SEGUNDOS)
+    from langchain_ollama import ChatOllama
+    from langchain_core.messages import HumanMessage
+    from services.ai_agent import _generacion_lock
+    from services.local_model import ClienteLocal
+    from services.run_context import comprobar
+    from model.runtime_settings import obtener_ajustes
+    from model.constantes import MODELO_CHAT
+    start = time.monotonic()
+    while not _generacion_lock.acquire(timeout=0.05):
+        comprobar()
+        if time.monotonic() - start > TIMEOUT_SEGUNDOS:
+            raise TimeoutError('Tiempo de espera del modelo visual agotado')
+    stream = None
     try:
-        respuesta.raise_for_status()
-    except requests.exceptions.HTTPError as e:
-        detalle_servidor = ""
-        try:
-            detalle_servidor = respuesta.text[:800]
-        except Exception:
-            pass
-        raise RuntimeError(
-            f"{e} | Respuesta cruda de Ollama: {detalle_servidor}"
-        ) from e
-    datos = respuesta.json()
+        comprobar()
+        _liberar_modelos_texto()
+        comprobar()
+        imagen_b64 = _codificar_imagen_base64(ruta_imagen, tamano_maximo)
+        settings = obtener_ajustes()
+        kwargs = dict(model=MODELO_VISION, base_url=settings['ollama_url'],
+            num_ctx=1024, num_predict=300, keep_alive=0, temperature=0,
+            num_gpu=0 if settings['solo_cpu'] else None,
+            client_kwargs={'timeout': TIMEOUT_SEGUNDOS})
+        local = ClienteLocal(ChatOllama(**kwargs), ChatOllama, kwargs, MODELO_CHAT)
+        stream = local.stream([HumanMessage(content=[{'type': 'text', 'text': prompt},
+            {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + imagen_b64}}])])
+        parts = []
+        for chunk in stream:
+            comprobar()
+            if time.monotonic() - start > TIMEOUT_SEGUNDOS:
+                raise TimeoutError('El análisis visual superó el tiempo límite')
+            content = getattr(chunk, 'content', '')
+            if content:
+                parts.append(content)
+        texto = ''.join(parts).strip()
+        if not texto:
+            raise ValueError('El modelo visual no devolvió descripción')
+        return texto
+    finally:
+        if stream is not None:
+            stream.close()
+        _generacion_lock.release()
 
-    texto = (datos.get("response") or "").strip()
-    print(f"\n[DEBUG VISION RAW]: {texto}\n")
-    if not texto:
-        raise ValueError("El modelo de vision no devolvio ninguna descripcion.")
-    return texto
 
 
 def _api_vision_activa():

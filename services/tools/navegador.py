@@ -112,6 +112,9 @@ def ejecutar_ui(archivo: str = "", url: str = "", acciones=None,
                 pregunta: str = "", analizar: bool = False,
                 navegador: str = "chromium", headless: bool = True,
                 timeout: int = 120, capturas: bool = True) -> dict:
+    comprobar()
+    from services.local_model import preparar_herramienta_pesada
+    preparar_herramienta_pesada()
     base = workspace.ruta_base()
     servidor = None
     try:

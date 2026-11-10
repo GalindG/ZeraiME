@@ -1,0 +1,62 @@
+"""Acciones JSON guiadas para modelos pequeños; adaptación al protocolo textual."""
+import json
+import uuid
+
+from services.generation import ResultadoGeneracion
+
+
+def esquema():
+    from services.tools.registro import todos
+    def compact(value):
+        if isinstance(value, dict):
+            # El compilador GBNF de algunas versiones no acepta escapes regex
+            # de JSON Schema (p. ej. \d). El registro valida los rangos después.
+            return {key: compact(item) for key, item in value.items() if key not in ('description', 'pattern')}
+        if isinstance(value, list):
+            return [compact(item) for item in value]
+        return value
+    variants = []
+    for tool in todos():
+        params = compact(tool.esquema_json()['function']['parameters'])
+        params['additionalProperties'] = False
+        for name in params.get('required', []):
+            if params['properties'][name].get('type') == 'string':
+                params['properties'][name]['minLength'] = 1
+        variants.append({'type': 'object', 'properties': {
+            'herramienta': {'const': tool.nombre}, 'argumentos': params,
+            'respuesta': {'const': ''}}, 'required': ['herramienta', 'argumentos', 'respuesta'],
+            'additionalProperties': False})
+    variants.append({'type': 'object', 'properties': {'herramienta': {'const': 'responder'},
+        'argumentos': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+        'respuesta': {'type': 'string', 'minLength': 1}},
+        'required': ['herramienta', 'argumentos', 'respuesta'], 'additionalProperties': False})
+    return {'oneOf': variants}
+
+
+def adaptar(result):
+    """Solo un sobre completo puede transformarse en una llamada ejecutable."""
+    if result.incompleto:
+        return result
+    try:
+        value = json.loads(str(result))
+        name, params = value['herramienta'], value['argumentos']
+        if not isinstance(params, dict) or name not in {v['properties']['herramienta']['const'] for v in esquema()['oneOf']}:
+            raise ValueError('Herramienta o argumentos inválidos')
+        if name == 'responder':
+            content = str(value.get('respuesta') or '')
+            calls = []
+        else:
+            from services.tools.registro import obtener
+            tool = obtener(name)
+            unknown = set(params) - set(tool.params)
+            if unknown:
+                raise ValueError('Parámetros desconocidos: ' + ', '.join(sorted(unknown)))
+            # No volver a parsear código como protocolo: puede contener [/TOOL],
+            # nombres de parámetros o comandos entre comillas como literales.
+            content = str(result)
+            calls = [{'id': 'local_' + uuid.uuid4().hex[:12], 'type': 'function',
+                      'function': {'name': name, 'arguments': json.dumps(params, ensure_ascii=False)}}]
+        return ResultadoGeneracion(content, tool_calls=calls,
+            finish_reason=result.finish_reason, usage=result.usage)
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        return ResultadoGeneracion(str(result), estado='invalido', error='Acción JSON inválida: ' + str(exc))

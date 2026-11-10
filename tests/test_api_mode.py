@@ -330,7 +330,7 @@ class RuteoAPITests(TestCase):
              patch.object(self.mod, "obtener_chiste") as chiste_mock:
             texto, _ = self._capturar_llm("dame una receta de pastel de chocolate")
         self.assertFalse(receta_mock.called)
-        self.assertIn("pidió una receta", texto)
+        self.assertIn("dame una receta de pastel de chocolate", texto)
 
     def test_chiste_con_api_lo_cuenta_la_api(self):
         with patch.object(self.mod, "obtener_chiste") as chiste_mock:

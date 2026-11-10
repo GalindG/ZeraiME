@@ -14,10 +14,15 @@ def estimar_tokens(value):
 def preparar_contexto(messages, num_ctx, salida, *, tools=None, objetivo=""):
     """Mantiene instrucciones y petición; pares assistant/tools son indivisibles."""
     messages = [dict(m) for m in messages]
+    if objetivo:
+        messages = [m for m in messages if not (m.get('role') == 'system' and str(m.get('content', '')).startswith('Objetivo vigente: '))]
     limit = int(num_ctx) - int(salida) - 128 - estimar_tokens(tools or [])
     first_system = [i for i, m in enumerate(messages) if m.get("role") == "system"][:2]
     users = [i for i, m in enumerate(messages) if m.get("role") == "user"]
     pinned = set(first_system + users[-1:])
+    goals = [i for i, m in enumerate(messages) if m.get('role') == 'system' and str(m.get('content', '')).startswith('Objetivo vigente: ')]
+    if goals:
+        pinned.add(goals[-1])
     chosen = {i: messages[i] for i in pinned}
     used = sum(estimar_tokens(m) for m in chosen.values())
     goal = {"role": "system", "content": "Objetivo vigente: " + objetivo} if objetivo else None
@@ -99,3 +104,10 @@ def contexto_archivos(files, read, objetivo="", max_total=8000, max_por_archivo=
         parts.append(output)
         remaining -= len(output) + 2
     return "\n\n".join(parts)[:max_total]
+
+
+def mensajes_archivos(text):
+    """Recortar archivos por separado; priorizar los primeros, más relevantes."""
+    blocks = [block.strip() for block in re.split(r'(?m)(?=^--- .+\(contenido ACTUAL, líneas numeradas\))', text) if block.strip()]
+    # El presupuesto recorre desde el final: el archivo más relevante va último.
+    return [{'role': 'system', 'content': block} for block in reversed(blocks)]

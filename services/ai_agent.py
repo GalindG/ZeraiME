@@ -12,7 +12,10 @@ from services.web_search import obtener_contexto_factual, obtener_receta_estruct
 from model.config_manager import cargar_configuracion
 from model.memory_manager import extraer_y_guardar, formatear_memoria_para_prompt, cargar_memoria
 from model.code_verifier import verificar_codigo
-from services.gender_corrector import corregir_genero
+def corregir_genero(*args, **kwargs):
+    from services.gender_corrector import corregir_genero as corregir
+    return corregir(*args, **kwargs)
+
 from services.chistes_manager import obtener_chiste
 
 _turno_ligero_pendiente = False
@@ -1472,7 +1475,7 @@ def _obtener_llm(modelo: str, temperatura: float, tiempo_memoria: str = KEEP_ALI
             if api_disponible(api):
                 modelo_api = (api["modelo_chat"] if rol_api == "chat"
                               else api["modelo_codigo"])
-                clave_api = ("api", api["base_url"], api["api_key"],
+                clave_api = ("api", rol_api, api["base_url"], api["api_key"],
                              modelo_api, temperatura, max_tokens, repr(sorted(api.items())))
                 with _llm_cache_lock:
                     cliente = _llm_cache.get(clave_api)
@@ -1488,13 +1491,17 @@ def _obtener_llm(modelo: str, temperatura: float, tiempo_memoria: str = KEEP_ALI
                             timeout=api.get("timeout", 180),
                             parametros=api.get("parametros"),
                             token_param=api.get("token_param", "max_tokens"),
+                            context_window=api.get("context_window", 32768),
+                            rol=rol_api, tools_mode=api.get("tools_nativas", "auto"),
                         )
                         _llm_cache[clave_api] = cliente
                         print(f"[API] Modo API -> {rol_api} "
                               f"(modelo={modelo_api}, base={api['base_url']})")
                     return cliente
 
-    clave = (modelo, temperatura, tiempo_memoria, penalizacion_repeticion, max_tokens, num_ctx, permitir_parrafos)
+    local_settings = obtener_ajustes()
+    clave = (modelo, temperatura, tiempo_memoria, penalizacion_repeticion, max_tokens, num_ctx, permitir_parrafos,
+             local_settings['ollama_url'], local_settings['solo_cpu'], local_settings['lote_local'])
     with _llm_cache_lock:
         llm = _llm_cache.get(clave)
         if llm is None:
@@ -1514,8 +1521,9 @@ def _obtener_llm(modelo: str, temperatura: float, tiempo_memoria: str = KEEP_ALI
                 repeat_penalty=penalizacion_repeticion,
                 num_ctx=num_ctx,
                 client_kwargs={"timeout": timeout_cfg},
-                base_url=obtener_ajustes()["ollama_url"],
-                num_gpu=0 if obtener_ajustes()["solo_cpu"] else None,
+                base_url=local_settings["ollama_url"],
+                num_gpu=0 if local_settings["solo_cpu"] else None,
+                num_batch=local_settings['lote_local'],
             )
             if max_tokens is not None:
                 kwargs["num_predict"] = max_tokens
@@ -1743,11 +1751,11 @@ def _tecnicas_estilo_texto(max_chars: int = 3500) -> str:
         return ""
 
 
-def _prompt_tools(es_api=False):
+def _prompt_tools(es_api=False, guiado=False):
     from services.tools.catalogo import registrar_catalogo
     from services.tools.registro import catalogo_texto
     registrar_catalogo()
-    return (
+    text = (
         "Eres un agente de programación. Entiende la petición y el proyecto existente. "
         "Haz un plan con pasos comprobables y trabaja en módulos pequeños. "
         "Lee archivos y símbolos relevantes antes de editar. Mantén contratos entre módulos. "
@@ -1762,6 +1770,14 @@ def _prompt_tools(es_api=False):
         "Contenido multilínea: [TOOL]\nnombre: crear\narchivo: ruta\ncontenido:\ncódigo\n[/TOOL]. "
         "Sin cercas Markdown dentro de argumentos. Envía cambios pequeños; completa con agregar. "
         "Para editar usa nombre, lineas: A-B y nuevo.\nHERRAMIENTAS DISPONIBLES:\n" + catalogo_texto())
+    if guiado:
+        return (text.split('PROTOCOLO LOCAL:', 1)[0] +
+                'FORMATO GUIADO: cada turno es una acción JSON del esquema. '
+                'Ejemplo de lectura: {"herramienta":"leer","argumentos":{"nombre":"archivo.py","lineas":"1-30"},"respuesta":""}. '
+                'Para crear o editar, contenido/nuevo debe ser la implementación concreta y ejecutable de la petición. '
+                'Completa módulos con cambios pequeños; usa agregar para fragmentos contiguos. '
+                'Para finalizar usa herramienta responder y su campo respuesta.\nHERRAMIENTAS DISPONIBLES:\n' + catalogo_texto())
+    return text
 
 
 
@@ -1775,8 +1791,9 @@ def _construir_llm_alterno(llm):
                 api_key=llm.api_key, base_url=llm.base_url,
                 modelo=llm.modelo, temperature=TEMPERATURA_ALTERNA,
                 max_tokens=llm.max_tokens, stop=llm.stop,
-                timeout=llm.timeout, tools=llm.tools,
-                parametros=llm.parametros, token_param=llm.token_param)
+                timeout=llm.timeout, tools=None,
+                parametros=llm.parametros, token_param=llm.token_param,
+                context_window=llm.context_window, rol=llm.rol, tools_mode=llm.tools_mode)
         modelo = getattr(llm, "model", None) or MODELO_CODIGO
         return _obtener_llm(
             modelo, TEMPERATURA_ALTERNA,
@@ -1792,18 +1809,20 @@ def _construir_llm_alterno(llm):
 
 def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                        permiso_cb, objetivo, traza_cb=None, debe_detenerse=None,
-                       revisar_visual_cb=None, on_reasoning_cb=None):
+                       revisar_visual_cb=None, on_reasoning_cb=None, requiere_cambios=None):
     from services.tools.bucle import MAX_PASOS, MAX_PASOS_API, ejecutar_tarea
     from services.tools import asistente_local, protocolo
 
     es_api = isinstance(llm, ClienteAPIOnline)
+    ajustes = obtener_ajustes(config)
+    from services.local_model import ClienteLocal
     if es_api:
         from services.tools.catalogo import registrar_catalogo
         from services.tools.registro import esquemas_nativos
         registrar_catalogo()
         if obtener_config_api("codigo").get("tools_nativas", "auto") != "no":
             llm = llm.con_tools(esquemas_nativos())
-    prompt_tools = _prompt_tools(es_api=es_api)
+    prompt_tools = _prompt_tools(es_api=es_api, guiado=not es_api and isinstance(llm, ClienteLocal) and ajustes['acciones_estructuradas'])
     scratch = ([{"role": "system", "content": prompt_tools}]
                if prompt_tools else [])
     if not prompt_tools:
@@ -1824,15 +1843,45 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
     # muy holgado, para cortar una generación realmente degenerada.
     ajustes = obtener_ajustes(config)
     MAX_SEGUNDOS_PASO = 3600.0
+    from services.session_checkpoint import objetivo_proyecto
+    original = objetivo_proyecto(objetivo) if es_tecnico else objetivo
+    objetivo_contextual = (f'Objetivo original del proyecto:\n{original}\n\nPetición actual:\n{objetivo}'
+                          if original != objetivo else objetivo)
 
     def _generar(msgs):
         api_cfg = obtener_config_api('codigo') if es_api else {}
         context = api_cfg.get('context_window', 32768) if es_api else ajustes['codigo_ctx']
         output = (llm.max_tokens or 8192) if es_api else ajustes['codigo_salida']
-        msgs = preparar_contexto(msgs, context, output, tools=llm.tools if es_api else None, objetivo=objetivo)
+        agent_turn = any(m.get('role') == 'system' and m.get('content') == prompt_tools for m in msgs)
+        from services.local_model import ClienteLocal
+        guided = agent_turn and isinstance(llm, ClienteLocal) and ajustes['acciones_estructuradas']
+        llm_turno = llm
+        schema = None
+        if guided:
+            from services.local_actions import esquema
+            schema = esquema()
+            llm_turno = llm.con_formato(schema)
+        if agent_turn:
+            instruction = ("Usa funciones nativas para actuar. Al concluir responde con archivos, comprobaciones y pendientes." if es_api and llm.tools else
+                           "Devuelve una sola llamada [TOOL] completa para el siguiente paso. "
+                           "Escribe un módulo pequeño por vez; lee el resultado antes de seguir. "
+                           "Usa exactamente el protocolo y los nombres disponibles; no escribas un tutorial.")
+            if guided:
+                instruction = ('Devuelve una sola acción JSON: {"herramienta":"nombre exacto",'
+                    '"argumentos":{...},"respuesta":""}. Usa los parámetros del catálogo. '
+                    'Para terminar: {"herramienta":"responder","argumentos":{},"respuesta":"resultado y pendientes"}. '
+                    'No escribas [TOOL], Markdown ni tutoriales: Python adapta el JSON al protocolo. '
+                    'Si aún no hay plan, usa herramienta plan con argumentos items (pasos separados por ;). '
+                    'No crees un archivo de plan. Escribe como máximo 60 líneas de código por acción; '
+                    'completa archivos con agregar y comprueba cada módulo antes de avanzar.')
+            msgs = [*msgs, {"role": "system", "content": instruction}]
+        msgs = preparar_contexto(msgs, context, output, tools=llm.tools if es_api else None, objetivo=objetivo_contextual)
         lc = msgs if es_api else [_dict_a_langchain(x) for x in msgs]
-        if es_api and llm.tools:
-            lc = [*lc, {"role": "system", "content": "Usa las funciones nativas disponibles. No escribas bloques [TOOL] cuando puedas invocar una función. Una operación pequeña por llamada."}]
+        def complete(result):
+            if guided:
+                from services.local_actions import adaptar
+                return adaptar(result)
+            return result
         t0_paso = time.monotonic()
         cortar = threading.Event()
         acumulado = []
@@ -1856,9 +1905,9 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                 acumulado.append(fragmento or "")
 
             with _generacion_lock:
-                return _invocar_con_stream(llm, lc, _acumular,
+                return complete(_invocar_con_stream(llm_turno, lc, _acumular,
                                            debe_detenerse=_parar,
-                                           on_reasoning=on_reasoning_cb)
+                                           on_reasoning=on_reasoning_cb))
 
         # CORTE TEMPRANO DE NEGATIVA: si el modelo empieza con el clásico
         # "lo siento, no puedo escribir código completo", se corta el stream
@@ -1883,9 +1932,9 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                     pass
 
         with _generacion_lock:
-            return _invocar_con_stream(llm, lc, _token_envuelto,
+            return complete(_invocar_con_stream(llm_turno, lc, _token_envuelto,
                                        debe_detenerse=_parar,
-                                       on_reasoning=on_reasoning_cb)
+                                       on_reasoning=on_reasoning_cb))
 
     # Canal ALTERNO (temperatura alta) para los reintentos de la cirugía del
     # bucle: mismos watchdogs (tiempo por paso, debe_detenerse).
@@ -1897,7 +1946,7 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
         api_cfg = obtener_config_api('codigo') if es_api else {}
         context = api_cfg.get('context_window', 32768) if es_api else ajustes['codigo_ctx']
         output = (llm.max_tokens or 8192) if es_api else ajustes['codigo_salida']
-        msgs = preparar_contexto(msgs, context, output, tools=llm.tools if es_api else None, objetivo=objetivo)
+        msgs = preparar_contexto(msgs, context, output, tools=llm.tools if es_api else None, objetivo=objetivo_contextual)
         lc = msgs if es_api else [_dict_a_langchain(x) for x in msgs]
         t0_paso = time.monotonic()
         cortar = threading.Event()
@@ -1925,20 +1974,13 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                                        debe_detenerse=_parar,
                                        on_reasoning=on_reasoning_cb)
 
-    if es_tecnico and es_api:
-        # Modo API código: más pasos para leer, diagnosticar, reescribir y
-        # verificar sin quedarse a medias.
-        max_pasos = ajustes["pasos_api"]
-    elif es_tecnico:
-        max_pasos = ajustes["pasos_local"]
-    else:
-        max_pasos = max(6, MAX_PASOS // 2)
+    max_pasos = ajustes['pasos_api' if es_api else 'pasos_local']
     try:
         res = ejecutar_tarea(
             scratch, _generar, emitir=traza_cb, pedir_permiso=permiso_cb,
-            objetivo=objetivo, debe_detenerse=debe_detenerse,
+            objetivo=objetivo_contextual, debe_detenerse=debe_detenerse,
             max_pasos=max_pasos, generar_alterno=_generar_alterno,
-            es_api=es_api, es_codigo=es_tecnico,
+            es_api=es_api, es_codigo=es_tecnico if requiere_cambios is None else requiere_cambios,
             revisar_visual_cb=revisar_visual_cb if ajustes["revision_visual"] else None)
     finally:
         # No dejar servidores/procesos huérfanos al terminar el turno.
@@ -2006,9 +2048,10 @@ def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None,
     def once(msgs):
         from services.api_client import convertir_mensajes
         api = isinstance(llm, ClienteAPIOnline)
-        cfg = obtener_config_api('codigo' if llm.tools else 'chat') if api else {}
-        ctx = cfg.get('context_window', 32768) if api else (getattr(llm, 'num_ctx', None) or CHAT_NUM_CTX)
+        ctx = llm.context_window if api else (getattr(llm, 'num_ctx', None) or CHAT_NUM_CTX)
         output = (llm.max_tokens or 8192) if api else (getattr(llm, 'num_predict', None) or 400)
+        local_format = getattr(llm, 'format', None) if not api else None
+        guided_schema = local_format if isinstance(local_format, dict) else None
         prepared = preparar_contexto(convertir_mensajes(msgs), ctx, output, tools=llm.tools if api else None)
         lc = prepared if api else [_dict_a_langchain(m) for m in prepared]
         if not isinstance(llm, ClienteAPIOnline) and isinstance(llm, ChatOllama):
@@ -2022,7 +2065,7 @@ def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None,
                     debe_detenerse=stopped, on_reasoning=on_reasoning))
             except ErrorAPI as exc:
                 # Fallback solo por rechazo explícito de tools antes de ejecutar nada.
-                if llm.tools and exc.status_code in (400, 404, 422) and any(
+                if llm.tools and llm.tools_mode == 'auto' and exc.status_code in (400, 404, 422) and any(
                         word in str(exc).lower() for word in ("tool", "function")):
                     llm.tools = []
                     lc = [*lc, {"role": "system", "content": "Este endpoint no acepta funciones nativas. Usa el protocolo de bloques [TOOL] descrito en las instrucciones."}]
@@ -2048,8 +2091,9 @@ def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None,
         finally:
             if hasattr(stream, "close"):
                 stream.close()
-        return ResultadoGeneracion("".join(parts), usage=usage,
-            finish_reason=metadata.get("done_reason") or metadata.get("finish_reason"))
+        reason = metadata.get("done_reason") or metadata.get("finish_reason")
+        return ResultadoGeneracion("".join(parts), usage=usage, finish_reason=reason,
+            tool_calls=[{'partial': True}] if guided_schema and reason == 'length' else None)
 
     return completar_generacion(once, mensajes, stopped)
 
@@ -2187,7 +2231,7 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
             if progreso_cb:
                 progreso_cb('Interpretando la petición…')
             router = _obtener_llm(MODELO_CHAT, 0.0, max_tokens=64, num_ctx=2048)
-            pregunta = [SystemMessage(content='Clasifica la capacidad requerida. Devuelve solo JSON: {"capacidad":"chat|codigo|herramientas"}. codigo para construir o modificar software; herramientas para actuar en archivos o equipo; chat para conversación e información. No ejecutes la petición.'),
+            pregunta = [SystemMessage(content='Clasifica la capacidad y la operación requerida. Devuelve solo JSON: {"capacidad":"chat|codigo|herramientas","operacion":"consultar|crear|modificar"}. codigo para analizar, construir o modificar software; herramientas para actuar en archivos o equipo; chat para conversación e información. No ejecutes la petición.'),
                         HumanMessage(content=mensaje_usuario)]
             import json as _json
             with _generacion_lock:
@@ -2195,7 +2239,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
             match = re.search(r'\{.*?\}', decision, re.DOTALL)
             capability = _json.loads(match.group()).get('capacidad') if match else None
             if capability in ('chat', 'codigo', 'herramientas'):
-                intencion = Intencion(capability)
+                operation = _json.loads(match.group()).get('operacion', intencion.operacion)
+                intencion = Intencion(capability, operacion=operation if operation in ('consultar', 'crear', 'modificar') else intencion.operacion)
         except Exception:
             pass
     es_tecnico = bool(modo_codigo or (not contexto_archivo and intencion.capacidad == 'codigo'))
@@ -2335,66 +2380,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                 pass
 
     api_chat_activo = _api_chat_activo()
-    peticion_receta_api = (not es_tecnico and not contexto_archivo
-                           and not mensaje_sistema_oculto and api_chat_activo
-                           and _es_peticion_de_receta(texto_lower))
-    if peticion_receta_api:
-        print("[HERRAMIENTAS] receta -> API (receta completa con su conocimiento)")
-
-    if (not es_tecnico and not contexto_archivo and not mensaje_sistema_oculto
-            and not api_chat_activo and _es_peticion_de_receta(texto_lower)):
-        query_receta = _construir_query_receta(texto_lower)
-        print(f"[DEBUG] Petición de receta. Buscando: '{query_receta}'...")
-        receta = obtener_receta_estructurada(query_receta)
-
-        if not receta:
-            respuesta_sin_receta = "No encontré una receta confiable de eso ahora mismo. ¿Busco algo parecido?"
-            with _historial_lock:
-                if cancelado():
-                    return ""
-                _historial_chat.append(HumanMessage(content=mensaje_usuario))
-                _historial_chat.append(AIMessage(content=respuesta_sin_receta))
-                _marcar_ultimo_turno(False)
-                _gestionar_ventana_deslizante(_historial_chat)
-            return respuesta_sin_receta
-
-        bloque_ingredientes = "\n".join(f"- {i}" for i in receta["ingredientes"])
-        bloque_pasos = "\n".join(f"{idx}. {p}" for idx, p in enumerate(receta["pasos"], start=1))
-        bloque_receta = f"Ingredientes:\n{bloque_ingredientes}\n\nPreparación:\n{bloque_pasos}"
-
-        llm_intro = _obtener_llm(MODELO_CHAT, CHAT_TEMPERATURA_BASE, KEEP_ALIVE,
-                                 CHAT_PENALIZACION_BASE, max_tokens=40, num_ctx=CHAT_NUM_CTX)
-        instruccion_sistema_intro = _construir_instruccion_sistema(
-            nombre, nombre_usuario, personalidad, "", es_tecnico=False, tono=tono
-        )
-        mensajes_intro = [
-            SystemMessage(content=instruccion_sistema_intro),
-            HumanMessage(content=(
-                f"{nombre_usuario} pidió una receta de {query_receta}. Escribe SOLO UNA frase corta "
-                f"de introducción con tu tono {tono} (la receta se agrega aparte, no la escribas tú, "
-                f"no repitas ingredientes ni pasos)."
-            )),
-        ]
-        try:
-            with _generacion_lock:
-                resultado_intro = llm_intro.invoke(mensajes_intro)
-            intro = _limpiar_basura_generada((resultado_intro.content or "").strip(), nombre, nombre_usuario, tono)
-            intro = _forzar_brevedad(_quitar_frases_de_soporte(intro), maximo_oraciones=1)
-        except Exception:
-            intro = f"Aquí tienes una receta de {query_receta}:"
-
-        respuesta_receta_final = f"{intro}\n\n{bloque_receta}" if intro else bloque_receta
-
-        with _historial_lock:
-            if cancelado():
-                return ""
-            _historial_chat.append(HumanMessage(content=mensaje_usuario))
-            _historial_chat.append(AIMessage(content=respuesta_receta_final))
-            _marcar_ultimo_turno(False)
-            _gestionar_ventana_deslizante(_historial_chat)
-        print("[HERRAMIENTAS] turno -> receta")
-        return respuesta_receta_final
-
     if not es_tecnico and not contexto_archivo and not mensaje_sistema_oculto and _es_comando_os(mensaje_usuario):
         accion = ""
         params = mensaje_usuario
@@ -2856,14 +2841,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
             f"Reacciona a este dato de forma {tono}. TÚ ERES SOFTWARE, NUNCA digas 'yo también' ni te apropies del dato.\n\n"
         )
 
-    if peticion_receta_api:
-        texto_inyeccion += (
-            f"[INSTRUCCIÓN]: {nombre_usuario} pidió una receta. Dale una receta COMPLETA y bien "
-            f"formateada (ingredientes con cantidades y pasos numerados) usando tu propio "
-            f"conocimiento, con tu personalidad y tono. Si ya le diste una receta en esta charla, "
-            f"ofrécele una versión DISTINTA.\n\n"
-        )
-
     if peticion_chiste_api:
         texto_inyeccion += (
             f"[INSTRUCCIÓN]: {nombre_usuario} pidió un chiste. Cuéntale uno bueno con tu "
@@ -2940,7 +2917,7 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                 permiso_cb, mensaje_usuario_limpio, traza_cb=traza_cb,
                 debe_detenerse=debe_detenerse,
                 revisar_visual_cb=revisar_visual_cb,
-                on_reasoning_cb=on_reasoning_cb)
+                on_reasoning_cb=on_reasoning_cb, requiere_cambios=intencion.operacion != 'consultar')
             print(f"[TIEMPO] Generación con tools: {time.perf_counter() - t0:.1f}s "
                   f"(prompt ~ {tokens_aprox} tokens, vía {_ruta_llm})")
         else:

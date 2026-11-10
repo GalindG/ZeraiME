@@ -40,7 +40,8 @@ def convertir_mensajes(mensajes):
 class ClienteAPIOnline:
     def __init__(self, api_key, base_url, modelo, temperature=0.7,
                  max_tokens=None, stop=None, timeout=180.0, tools=None,
-                 parametros=None, token_param="max_tokens"):
+                 parametros=None, token_param="max_tokens", context_window=32768,
+                 rol="chat", tools_mode="auto"):
         self.api_key = (api_key or "").strip()
         self.base_url = (base_url or "").strip().rstrip("/")
         self.modelo, self.temperature = modelo, temperature
@@ -48,6 +49,7 @@ class ClienteAPIOnline:
         self.timeout, self.tools = timeout, tools or []
         self.parametros = dict(parametros or {})
         self.token_param = token_param
+        self.context_window, self.rol, self.tools_mode = context_window, rol, tools_mode
         self._sesion = requests.Session()
 
     def _url(self):
@@ -75,7 +77,8 @@ class ClienteAPIOnline:
     def con_tools(self, tools):
         return type(self)(self.api_key, self.base_url, self.modelo, self.temperature,
                           self.max_tokens, self.stop, self.timeout, tools,
-                          self.parametros, self.token_param)
+                          self.parametros, self.token_param, self.context_window,
+                          self.rol, self.tools_mode)
 
     def _error_http(self, response):
         try:
