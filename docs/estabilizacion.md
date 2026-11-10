@@ -364,3 +364,31 @@ completa: **801 pruebas, 792 aprobadas, 0 fallos/errores y 9 omisiones**, 119,84
 Las omisiones siguen siendo Piston no disponible y ocho búsquedas externas
 opcionales. Antes de la nueva medición local se confirmaron 2685 MiB disponibles
 y ningún modelo residente en el servidor aislado.
+
+### Medición con RAM liberada y estancamiento del agente
+
+El siguiente recorrido retomó la sesión local con 2497 MiB disponibles. Duró
+894,03 s; mínimo disponible 278 MiB, RSS máximo de Python 104 MiB (el proceso
+de inferencia separado ocupó aproximadamente 2210 MiB). Qwen leyó backend,
+almacenamiento y tests, pero terminó repitiendo el plan sin modificar código.
+El contrato independiente falló en GET /. **Este recorrido no está aceptado**;
+la RAM estable permite distinguir este estancamiento de los intentos anteriores.
+
+Se amplió la asistencia existente: si una tarea de modificación local se estanca,
+puede pedir al mismo modelo una propuesta para el último archivo que realmente
+leyó. Mantiene los límites por archivo, la comprobación de sintaxis, la guarda
+contra cambios concurrentes y la obligación de verificar funcionalidad. Las
+propuestas cortadas por longitud usan hasta tres fragmentos sin aplicar ninguno
+antes de completar y validar el resultado. El cierre sin modificaciones siempre
+conserva el pendiente y no entrega el JSON interno de una llamada nativa.
+
+Se retiró otro ejemplo fijo de archivo/rango del reintento de protocolo textual.
+Tres regresiones nuevas cubren continuación de código sin aplicación parcial,
+propuesta tras planes repetidos y cierre sin JSON. El primer pase detectó una
+indentación introducida al editar, corregida antes de continuar; repetición de
+las 242 pruebas específicas: todas aprobadas, 87,00 s.
+
+Regresión completa: 804 pruebas, 795 aprobadas, 0 fallos/errores y 9 omisiones;
+140,09 s. La prueba de continuidad se verificó además con el cliente del agente
+(tres casos, 1,91 s), aprovechando su presupuesto existente de tres generaciones
+sin añadir una segunda capa de reintentos.

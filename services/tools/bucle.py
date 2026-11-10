@@ -2268,6 +2268,7 @@ def _respuesta_cierre(archivos: list, ultima_respuesta: str) -> str:
     util = (bool(palabras) and len(palabras) >= 3
             and "```" not in limpia and "[TOOL" not in limpia.upper()
             and "[RESULTADO" not in limpia.upper()
+            and not getattr(ultima_respuesta, 'tool_calls', None)
             and not any(eco in bajo for eco in _ECOS_SISTEMA)
             and not _anuncia_continuacion(limpia))
     if util:
@@ -2624,6 +2625,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     ultima_firma_escritura = None
     escrituras_identicas = 0
     ultima_firma_lectura = None
+    ultimo_archivo_leido = None
     lecturas_repetidas = 0
     pasos_solo_lectura = 0
     fallo_generacion = False
@@ -2787,10 +2789,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     "cierre ']' o sin [/TOOL]) y no se pudo ejecutar. "
                     "Reenvíala COMPLETA usando el formato de bloque, que "
                     "acepta código de varias líneas:\n"
-                    "[TOOL]\nnombre: editar\narchivo: juego.js\n"
-                    "lineas: 45-50\nnuevo:\n...código real aquí...\n[/TOOL]\n"
-                    "NO pongas el código entre ``` cercas dentro de la "
-                    "llamada.")})
+                    "Indica el nombre real del archivo, el rango de líneas "
+                    "actual y el código de sustitución en nuevo. Cierra con "
+                    "[/TOOL]. No pongas cercas Markdown dentro de la llamada.")})
                 continue
             # El modelo NARRA su próxima acción sin ejecutarla ("los leo",
             # "voy a revisar..."): no se corta el turno — se le exige actuar
@@ -2818,6 +2819,19 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             # exige construcción real (máximo 2 veces; luego cierre honesto).
             plan_terminado = bool(p.items) and all(
                 it["hecho"] for it in p.items)
+            if (es_construccion and not es_api and not archivos_tocados
+                    and ultimo_archivo_leido and salidas_falsas):
+                proposed = _proponer_modulo_verificado(ultimo_archivo_leido,
+                    'El agente leyó este módulo pero intenta finalizar sin aplicar la modificación solicitada.',
+                    objetivo, generar_medido, alterno_medido, tr, paso, presupuesto, debe_detenerse)
+                if proposed:
+                    archivos_tocados.append(proposed)
+                    ultimo_paso_con_progreso = paso
+                    scratch.append({'role': 'system', 'content': (
+                        f'Se aplicó una propuesta del modelo para {proposed} con sintaxis válida. '
+                        'Comprueba ahora los contratos y las pruebas reales; la funcionalidad sigue pendiente.')})
+                    checkpoint.actualizar(archivos=archivos_tocados, estado='generando')
+                    continue
             if (es_construccion and not archivos_tocados and salidas_falsas < 2
                     and not _cumple(debe_detenerse)
                     and not (es_seguimiento and plan_terminado)):
@@ -3078,6 +3092,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             res_str = str(res)
             ok = res.ok if hasattr(res, "ok") else _tool_resultado_ok(nombre, res_str)
             tr.tool_fin(nombre, ok, res_str, time.monotonic() - t0, paso)
+            if ok and nombre == 'leer':
+                ultimo_archivo_leido = params.get('nombre')
             if ok and nombre in ('leer', 'listar', 'buscar', 'simbolos', 'localizar', 'buscar_archivos', 'entorno'):
                 signature = ('lectura', nombre, hashlib.sha256(res_str.encode('utf-8')).hexdigest())
                 if signature not in evidencias_vistas:
@@ -3626,7 +3642,19 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             convergido = not bool(problemas) if es_construccion else True
             break
         if sin_progreso >= 3:
-            # El modelo gira sin avanzar y no hay archivos: corte por estancamiento.
+            if es_construccion and not es_api and not archivos_tocados and ultimo_archivo_leido:
+                proposed = _proponer_modulo_verificado(ultimo_archivo_leido,
+                    'El agente repite lecturas o planes sin modificar código. Implementa la petición sobre este módulo leído.',
+                    objetivo, generar_medido, alterno_medido, tr, paso, presupuesto, debe_detenerse)
+                if proposed:
+                    archivos_tocados.append(proposed)
+                    ultimo_paso_con_progreso = paso
+                    scratch.append({'role': 'system', 'content': (
+                        f'Se aplicó una propuesta independiente para {proposed}; sintaxis válida. '
+                        'Verifica funcionamiento y continúa los módulos pendientes del objetivo.')})
+                    checkpoint.actualizar(archivos=archivos_tocados, estado='generando')
+                    continue
+            # No hay progreso ni propuesta válida: conservar el pendiente.
             ultima_respuesta = _respuesta_cierre(archivos_tocados, ultima_respuesta)
             break
 
@@ -3640,6 +3668,10 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             "No pude terminar por un problema al contactar la IA "
             f"({ultimo_error_gen}). No se guardó ningún archivo. Revisa tu "
             "clave/conexión y vuelve a decirme \"corrígelo\" para continuar.")
+    elif es_construccion and not archivos_tocados:
+        ultima_respuesta = _cierre_con_problemas([], [
+            'La modificación solicitada no tiene cambios de archivos confirmados en esta ejecución.'
+        ], ultima_respuesta)
     elif es_construccion and archivos_tocados and not convergido:
         problemas = _puerta_de_calidad(
             archivos_tocados, tr, paso_actual,

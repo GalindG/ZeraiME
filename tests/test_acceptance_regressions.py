@@ -182,6 +182,66 @@ class AcceptanceRegressions(TestCase):
                 generate, '', traza.Traza(guardar_log=False), 1, {'max_candidatos': 1}))
             self.assertEqual(leer_archivo_ws('module.py')['texto'], proposal)
 
+    def test_module_proposal_continues_length_without_applying_partial_code(self):
+        from types import SimpleNamespace
+        from services.ai_agent import _invocar_con_stream
+        from services.tools import bucle, traza
+        from utils.workspace import crear_archivo_ws, leer_archivo_ws
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear('continue-proposal', td, {})):
+            crear_archivo_ws('value.py', 'value = 1\n')
+            turns = iter([('def update():\n    return ', 'length'), ('return 2\n', 'stop')])
+            calls = []
+            owner = self
+            class Client:
+                num_ctx, num_predict, format = 8192, 1536, None
+                def stream(self, messages):
+                    owner.assertEqual(leer_archivo_ws('value.py')['texto'], 'value = 1\n')
+                    calls.append(messages)
+                    content, reason = next(turns)
+                    yield SimpleNamespace(content=content, response_metadata={'done_reason': reason})
+            def generate(messages):
+                return _invocar_con_stream(Client(), messages, lambda _: None)
+            self.assertTrue(bucle._regenerar_archivo_completo('value.py', 'corrige', 'conserva contratos',
+                generate, '', traza.Traza(guardar_log=False), 1, {'max_candidatos': 1}))
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(leer_archivo_ws('value.py')['texto'], 'def update():\n    return 2\n')
+            self.assertEqual(calls[1][-2].type, 'ai')
+
+    def test_stagnating_local_agent_can_propose_the_module_it_actually_read(self):
+        from services.tools import bucle, cache_proyecto as cache
+        from utils.workspace import crear_archivo_ws, leer_archivo_ws
+        with tempfile.TemporaryDirectory() as td, patch('utils.workspace.ruta_base', return_value=td):
+            sid = cache.nueva_sesion()
+            with usar(RunContext.crear(sid, td, {})):
+                crear_archivo_ws('value.py', 'value = 1\n')
+                cache.guardar_sesion({'archivos': ['value.py']})
+                turns = iter(['[TOOL: leer | nombre: value.py]',
+                    '[TOOL: plan | items: Revisar módulo]',
+                    '[TOOL: plan | items: Revisar módulo]',
+                    '[TOOL: plan | items: Revisar módulo]',
+                    'value = 2\n', 'Cambio aplicado y comprobado.'])
+                with patch.object(bucle, '_puerta_de_calidad', return_value=[]):
+                    result = bucle.ejecutar_tarea([], lambda _: next(turns), objetivo='actualiza value.py',
+                        es_codigo=True, max_pasos=5)
+                self.assertEqual(leer_archivo_ws('value.py')['texto'], 'value = 2\n')
+                self.assertEqual(result['archivos'], ['value.py'])
+                self.assertEqual(result['respuesta'], 'Cambio aplicado y comprobado.')
+
+    def test_stagnation_without_confirmed_changes_preserves_pending_without_native_json(self):
+        import json
+        from services.generation import ResultadoGeneracion
+        from services.tools import bucle, cache_proyecto as cache
+        from services import session_checkpoint
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear('stalled-native', td, {})):
+            result = ResultadoGeneracion('{"herramienta":"plan","argumentos":{"items":"Revisar"},"respuesta":""}',
+                tool_calls=[{'id': 'p', 'type': 'function', 'function': {
+                    'name': 'plan', 'arguments': json.dumps({'items': 'Revisar'})}}])
+            response = bucle.ejecutar_tarea([], lambda _: result, objetivo='crea un módulo', es_codigo=True, max_pasos=3)
+            self.assertTrue(response['agotado'])
+            self.assertNotIn('herramienta', response['respuesta'])
+            self.assertIn('pendiente', response['respuesta'])
+            self.assertEqual(session_checkpoint.cargar()['estado'], 'pendiente')
+
     def test_module_proposal_does_not_overwrite_an_edit_made_during_generation(self):
         from services.tools import bucle, traza
         from utils.workspace import crear_archivo_ws, leer_archivo_ws
