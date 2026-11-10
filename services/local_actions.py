@@ -35,6 +35,9 @@ def esquema(permitidas=None):
             for branch in alternatives[1:]:
                 for name in set(branch.get('required', [])) - set(selected):
                     params['properties'].pop(name, None)
+        # llama.cpp también usa el orden de required al compilar la gramática.
+        required = set(params.get('required', []))
+        params['required'] = [name for name in params['properties'] if name in required]
         for name in params.get('required', []):
             if params['properties'][name].get('type') == 'string':
                 params['properties'][name]['minLength'] = 1

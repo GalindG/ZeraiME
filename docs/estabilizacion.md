@@ -271,3 +271,24 @@ real y comprueba HTTP con ambas variantes; 46 pruebas específicas aprobadas.
 
 Regresión completa: 783 pruebas, 774 aprobadas, 0 fallos/errores y 9 omisiones
 justificadas; 88,84 s.
+
+### Asistencia directa por módulo ante acciones truncadas
+
+La evaluación siguiente se detuvo a los 289,05 s sin una edición confirmada;
+Qwen todavía copiaba código. El orden de `required` de la gramática también se
+alinea con archivo, rango y contenido. Ese recorrido empezó con solo 715 MiB
+disponibles y llegó a 39 MiB libres; no satisface la aceptación de memoria.
+Al descargar únicamente el modelo del servidor de evaluación se midieron
+2224 MiB disponibles. No se cerraron aplicaciones del usuario.
+
+Si una acción local de escritura sobre un módulo existente agota continuaciones,
+se permite una propuesta independiente del mismo modelo, una vez por archivo y
+ejecución. No se ejecutan los argumentos parciales. El prompt de propuesta recibe
+la fuente, diagnóstico, objetivo y contexto de módulos relacionados. Se rechazan
+propuestas incompletas, idénticas o con sintaxis inválida; el registro aplica la
+escritura validada y conserva el journal. No se activa con cancelación ni con
+escrituras de resultado desconocido. La comprobación funcional sigue pendiente
+de los tests y del recorrido real. 50 pruebas específicas aprobadas.
+
+Regresión completa: 786 pruebas, 777 aprobadas, 0 fallos/errores y 9 omisiones
+justificadas; 86,14 s.

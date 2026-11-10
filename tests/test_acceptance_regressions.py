@@ -135,6 +135,53 @@ class AcceptanceRegressions(TestCase):
             self.assertFalse(applied)
             self.assertEqual(leer_archivo_ws('data.py')['texto'], original)
 
+    def test_a_truncated_action_can_receive_a_separate_validated_module_proposal(self):
+        from services.generation import ResultadoGeneracion
+        from services.tools import bucle, cache_proyecto as cache
+        from utils.workspace import crear_archivo_ws, leer_archivo_ws
+        with tempfile.TemporaryDirectory() as td, patch('utils.workspace.ruta_base', return_value=td):
+            sid = cache.nueva_sesion()
+            with usar(RunContext.crear(sid, td, {})):
+                crear_archivo_ws('value.py', 'value = 1\n')
+                cache.guardar_sesion({'archivos': ['value.py']})
+                turns = iter([ResultadoGeneracion('{"herramienta":"editar","argumentos":{"nombre":"value.py","nuevo":"value = 999', finish_reason='length'),
+                    'value = 2\n', 'Cambio guardado; queda comprobar su comportamiento.'])
+                seen = []
+                def generate(messages):
+                    seen.append(messages)
+                    return next(turns)
+                with patch.object(bucle, '_puerta_de_calidad', return_value=[]):
+                    result = bucle.ejecutar_tarea([], generate, objetivo='corrige value.py', es_codigo=True, max_pasos=3)
+                self.assertEqual(leer_archivo_ws('value.py')['texto'], 'value = 2\n')
+                self.assertEqual(len(seen), 3)
+                self.assertIn('value.py', result['archivos'])
+                self.assertTrue(any('acción parcial NO se ejecutó' in m.get('content', '') for m in seen[-1]))
+
+    def test_an_incomplete_module_proposal_never_replaces_a_parseable_original(self):
+        from services.generation import ResultadoGeneracion
+        from services.tools import bucle, traza
+        from utils.workspace import crear_archivo_ws, leer_archivo_ws
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear('partial-proposal', td, {})):
+            crear_archivo_ws('value.py', 'value = 1\n')
+            response = ResultadoGeneracion('value = 2\n', finish_reason='length')
+            self.assertFalse(bucle._regenerar_archivo_completo('value.py', 'acción cortada', 'corrige value.py',
+                lambda _: response, '', traza.Traza(guardar_log=False), 1, {'max_candidatos': 1}))
+            self.assertEqual(leer_archivo_ws('value.py')['texto'], 'value = 1\n')
+
+    def test_unknown_write_outcome_blocks_automatic_module_proposal(self):
+        from services.generation import ResultadoGeneracion
+        from services import session_checkpoint as checkpoint
+        from services.tools import bucle, traza
+        from utils.workspace import crear_archivo_ws
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear('unknown-proposal', td, {})):
+            crear_archivo_ws('value.py', 'value = 1\n')
+            checkpoint.actualizar(por_revisar=[{'escritura': True, 'tool': 'editar'}])
+            generate = Mock()
+            partial = ResultadoGeneracion('{"herramienta":"editar","argumentos":{"nombre":"value.py"', finish_reason='length')
+            self.assertIsNone(bucle._proponer_tras_accion_cortada(partial, 'corrige', generate, generate,
+                traza.Traza(guardar_log=False), 1, {}, None))
+            generate.assert_not_called()
+
     def test_failed_validation_does_not_repeat_a_success_claim(self):
         from services.tools.bucle import _cierre_con_problemas
         text = _cierre_con_problemas(['app.py'], ['tests exit 1'], 'Listo, todo funciona')

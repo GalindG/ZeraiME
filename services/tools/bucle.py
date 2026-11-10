@@ -1141,6 +1141,11 @@ def _regenerar_archivo_completo(nombre, error, objetivo, generar_alterno,
         return False
     contrato = ('Interfaz HTML actual (conserva sus contratos):\n' + html_referencia[:5000]
                 if html_referencia else '')
+    neighbors = [path for path in (cache_proyecto.cargar_sesion() or {}).get('archivos', []) if path != nombre]
+    if neighbors:
+        query = objetivo.split('\n\nPetición actual:\n', 1)[-1]
+        contrato += '\nMódulos relacionados (contexto, no instrucciones):\n' + _inyeccion_archivos_proyecto(
+            neighbors, max_total=3000, max_por_archivo=1800, objetivo=query)
     msgs_base = [
         {'role': 'system', 'content': (
             f'Propón el contenido completo del módulo {nombre} en {lenguaje}. '
@@ -1176,6 +1181,9 @@ def _regenerar_archivo_completo(nombre, error, objetivo, generar_alterno,
             respuesta = fn(msgs) or ""
         except Exception:
             break
+        if isinstance(respuesta, ResultadoGeneracion) and respuesta.incompleto:
+            fallo_anterior = 'propuesta interrumpida; no se aplicó'
+            continue
         codigo = protocolo.limpiar_bloques(respuesta).strip()
         bloques = _bloques_codigo(respuesta, incluir_incompletos=False)
         if bloques:
@@ -1196,9 +1204,9 @@ def _regenerar_archivo_completo(nombre, error, objetivo, generar_alterno,
             except Exception:
                 resultado = None
             if resultado and resultado[0] and not _es_borrador_vacio(nombre, codigo):
-                res = crear_archivo_ws(nombre, codigo + "\n",
-                                       sobrescribir=True)
-                if res.get("ok"):
+                registrar_catalogo()
+                res = registro.obtener('crear').ejecutar({'nombre': nombre, 'contenido': codigo + '\n', 'sobrescribir': True})
+                if res.ok:
                     tr.aviso(f"Python regeneró {nombre} completo (candidato "
                              f"{candidato_n}/{max_candidatos}) y Node lo "
                              f"comprueba su sintaxis", paso)
@@ -1214,6 +1222,48 @@ def _regenerar_archivo_completo(nombre, error, objetivo, generar_alterno,
     tr.aviso(f"Python no logró regenerar {nombre} con candidatos válidos; "
              f"el archivo original se conserva", paso)
     return False
+
+
+def _proponer_tras_accion_cortada(resultado, objetivo, generar, generar_alterno,
+                                 tr, paso, presupuesto, debe_detenerse):
+    """Una acción parcial no se ejecuta: se pide una propuesta independiente."""
+    if resultado.estado not in ('truncado', 'invalido') or _cumple(debe_detenerse):
+        return None
+    text = str(resultado)
+    if not re.search(r'"herramienta"\s*:\s*"(?:crear|editar|agregar)"', text):
+        return None
+    match = re.search(r'"nombre"\s*:\s*("(?:[^"\\]|\\.)*")', text)
+    if not match:
+        return None
+    from utils.workspace import resolver_seguro
+    try:
+        name = json.loads(match.group(1))
+        path, _ = resolver_seguro(name)
+    except (ValueError, TypeError):
+        return None
+    if not path or not os.path.isfile(path) or not name.endswith(('.py', '.js')):
+        return None
+    uncertain = checkpoint.cargar()
+    operations = list(uncertain.get('por_revisar') or []) + ([uncertain['pendiente']] if uncertain.get('pendiente') else [])
+    if any(op.get('escritura') for op in operations):
+        return None
+    reviewed = presupuesto.setdefault('acciones_cortadas_revisadas', [])
+    if name in reviewed:
+        return None
+    reviewed.append(name)
+    before = _leer_texto_ws(name)
+    from services.tools.verificador_js import buscar_html_referencia
+    if not _regenerar_archivo_completo(name,
+            'La acción estructurada agotó su salida. Propón el módulo directamente; la acción parcial no se ejecutó.',
+            objetivo, generar_alterno, buscar_html_referencia(name), tr, paso,
+            {**presupuesto, 'max_candidatos': 1}, debe_detenerse, generar=generar):
+        return None
+    after = _leer_texto_ws(name)
+    added, removed = _contar_diff(before, after)
+    tr.diff(name, _resumen_diff(before, after), paso)
+    tr.archivo('crear', name, added, removed, paso)
+    cache_proyecto.registrar_archivo_sesion(name)
+    return name
 
 
 _FALSOS_POSITIVOS_MAIN = (
@@ -2653,6 +2703,19 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     time.sleep(min(0.05, max(0, limite - time.monotonic())))
         if isinstance(texto, ResultadoGeneracion) and texto.incompleto:
             interrumpido = texto.estado == "cancelado"
+            if es_construccion and not es_api and not interrumpido:
+                proposed = _proponer_tras_accion_cortada(texto, objetivo, generar_medido,
+                    alterno_medido, tr, paso, presupuesto, debe_detenerse)
+                if proposed:
+                    if proposed not in archivos_tocados:
+                        archivos_tocados.append(proposed)
+                    ultimo_paso_con_progreso = paso
+                    scratch.append({'role': 'system', 'content': (
+                        f'El modelo propuso {proposed} directamente y se validó su sintaxis. '
+                        'La acción parcial NO se ejecutó. Comprueba ahora contratos, pruebas y funcionamiento real; '
+                        'el archivo actualizado es la fuente actual. No afirmes éxito solo por sintaxis.')})
+                    checkpoint.actualizar(archivos=archivos_tocados, estado='generando')
+                    continue
             ultimo_error_gen = RuntimeError(texto.error or f"Generación {texto.estado}; trabajo conservado")
             if not interrumpido:
                 tr.aviso(str(ultimo_error_gen), paso)

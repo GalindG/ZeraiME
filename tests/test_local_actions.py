@@ -48,6 +48,8 @@ class LocalActionTests(TestCase):
     def test_decoding_schema_requires_the_actual_tool_arguments(self):
         from jsonschema import Draft7Validator, ValidationError
         validator = Draft7Validator(esquema())
+        edit = next(v['properties']['argumentos'] for v in esquema()['oneOf'] if v['properties']['herramienta']['const'] == 'editar')
+        self.assertEqual(edit['required'], ['nombre', 'lineas', 'nuevo'])
         with self.assertRaises(ValidationError):
             validator.validate({'herramienta': 'editar', 'argumentos': {'nombre': 'a.py'}, 'respuesta': ''})
         with self.assertRaises(ValidationError):
