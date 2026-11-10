@@ -392,3 +392,27 @@ Regresión completa: 804 pruebas, 795 aprobadas, 0 fallos/errores y 9 omisiones;
 140,09 s. La prueba de continuidad se verificó además con el cliente del agente
 (tres casos, 1,91 s), aprovechando su presupuesto existente de tres generaciones
 sin añadir una segunda capa de reintentos.
+
+### Feedback funcional durante la modificación local
+
+El siguiente recorrido local se detuvo con checkpoint a los 723,36 s (2455 MiB
+al iniciar, mínimo 245 MiB, Python 104 MiB). Aplicó dos ediciones sintácticamente
+válidas que copiaban el backend y duplicaban el arranque, sin implementar el
+contrato. No está aceptado. La asistencia no intervenía porque los fallos se
+buscaban al entregar y entre pasos solo se verificaba sintaxis.
+
+Al modificar un proyecto local retomado, si tiene receta de tests, el agente
+ejecuta ahora sus pruebas tras editar cada módulo. Usa el intérprete/runner
+detectado y el timeout cancelable de probar; no instala ni arranca servidores.
+Devuelve al modelo los fallos reales. Tras dos ediciones con pruebas fallidas
+puede proponer el módulo mediante el canal de código limpio, y vuelve a ejecutar
+las pruebas después. Ningún resultado de sintaxis sustituye este feedback.
+
+Una regresión ejecuta unittest reales: dos propuestas parsean pero fallan el
+contrato, el modelo recibe AssertionError y propone una tercera que pasa la
+prueba. 17,86 s. Se corrigió también una referencia residual al detector de
+negativas eliminado, dentro del rescate de código.
+
+Regresión completa: **805 pruebas, 796 aprobadas, 0 fallos/errores y 9
+omisiones**, 196,33 s. Incluye la ejecución real de las pruebas después de las
+ediciones, además de las verificaciones completas anteriores.

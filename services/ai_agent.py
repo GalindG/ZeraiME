@@ -2012,8 +2012,7 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                         "archivos": guardados,
                         "resumen": "rescate tras auto-continuación de código",
                     })
-                    if _bucle.es_negativa_construccion(respuesta):
-                        respuesta = _bucle._respuesta_cierre(guardados, "")
+                    respuesta = _bucle._respuesta_cierre(guardados, "")
         except Exception as e:
             print(f"[TOOLS] El rescate final de código falló: {e}")
 

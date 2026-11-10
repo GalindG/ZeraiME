@@ -1933,6 +1933,22 @@ def _verificacion_ui_web(archivos: list, tr, paso) -> list:
     return unicos[:3]
 
 
+def _pruebas_tras_edicion(archivos, tr, paso, debe_detenerse):
+    """Feedback ejecutable temprano, sin arrancar servidores ni instalar nada."""
+    if _cumple(debe_detenerse):
+        return 'Verificación interrumpida; checkpoint conservado.'
+    from services.tools import entorno, pruebas
+    raiz = _raiz_proyecto(archivos)
+    datos = entorno.detectar(raiz or '.', detallado=True)
+    if not datos.get('ok') or not (datos.get('receta') or {}).get('probar'):
+        return None
+    salida = pruebas._h_probar({'cwd': raiz or '.'}) or ''
+    ok = salida.startswith('OK')
+    tr.verificacion(ok, 'Pruebas tras editar: ' + salida.split('\n', 1)[0][:250], paso)
+    checkpoint.actualizar(verificacion_modulo={'ok': ok, 'detalle': salida[:4000]})
+    return '' if ok else salida[:4000] or 'No hubo resultado de las pruebas.'
+
+
 def _verificacion_ejecutable(archivos: list, tr, paso) -> list:
     """Build/tests/run reales según la receta detectada (Modo API)."""
     problemas = []
@@ -2635,6 +2651,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     ultima_firma_error = None
     archivos_rotos = {}
     fallos_verif = {}
+    fallos_pruebas = {}
     reintentos_llamada = 0
     continuaciones_truncado = 0
     salidas_falsas = 0
@@ -3328,6 +3345,30 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                                        'del modelo, aplicada tras comprobar sintaxis. Falta comprobar funcionamiento y contratos.')
                             ultimo_resultado = res_str[:300]
                             resultados.append('[sistema] ' + res_str)
+                    if (not es_api and es_seguimiento and es_construccion
+                            and ver and ver[0] and not _cumple(debe_detenerse)):
+                        error_pruebas = _pruebas_tras_edicion(
+                            _lista_proyecto(archivos_tocados, sesion_previa.get('archivos')),
+                            tr, paso, debe_detenerse)
+                        if error_pruebas:
+                            escritura_ok_paso = False
+                            fallos_pruebas[rel_real] = fallos_pruebas.get(rel_real, 0) + 1
+                            resultados.append('[sistema] La edición está aplicada, pero las pruebas fallaron:\n' + error_pruebas)
+                            ultimo_resultado = error_pruebas[:300]
+                            if fallos_pruebas[rel_real] >= 2:
+                                proposed = _proponer_modulo_verificado(rel_real,
+                                    'Las pruebas siguen fallando tras dos ediciones. Diagnóstico ejecutable:\n' + error_pruebas,
+                                    objetivo, generar_medido, alterno_medido, tr, paso, presupuesto, debe_detenerse)
+                                if proposed:
+                                    restantes = _pruebas_tras_edicion(
+                                        _lista_proyecto(archivos_tocados, sesion_previa.get('archivos')),
+                                        tr, paso, debe_detenerse)
+                                    escritura_ok_paso = restantes == ''
+                                    resultados.append('[sistema] Propuesta del modelo aplicada; ' + (
+                                        'pruebas del proyecto aprobadas. Faltan las demás verificaciones del objetivo.'
+                                        if restantes == '' else 'verificación pendiente: ' + str(restantes)))
+                        elif error_pruebas == '':
+                            fallos_pruebas.pop(rel_real, None)
                 if not ok and nombre in ("crear", "editar", "agregar"):
                     # contenido largo atrapado en params malformados → rescate
                     for v in params.values():

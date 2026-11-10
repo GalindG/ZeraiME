@@ -321,6 +321,35 @@ class AcceptanceRegressions(TestCase):
                 self.assertIn('Dos ediciones fallaron', calls[2][-1]['content'])
                 self.assertEqual(result['respuesta'], 'Cambio guardado para comprobar.')
 
+    def test_local_module_edits_receive_real_test_failures_before_trying_another_copy(self):
+        from services.tools import bucle, cache_proyecto as cache
+        from services import session_checkpoint
+        from utils.workspace import crear_archivo_ws, leer_archivo_ws
+        with tempfile.TemporaryDirectory() as td, patch('utils.workspace.ruta_base', return_value=td):
+            sid = cache.nueva_sesion()
+            with usar(RunContext.crear(sid, td, {})):
+                crear_archivo_ws('value.py', 'value = 1\n')
+                crear_archivo_ws('test_value.py', 'import unittest\nimport value\n'
+                    'class Values(unittest.TestCase):\n'
+                    '    def test_contract(self):\n        self.assertEqual(value.value, 2)\n')
+                cache.guardar_sesion({'archivos': ['value.py', 'test_value.py']})
+                cache.marcar_continuacion()
+                turns = iter(['[TOOL: editar | nombre: value.py | lineas: 1-1 | nuevo: value = 300]',
+                    '[TOOL: editar | nombre: value.py | lineas: 1-1 | nuevo: value = 4000]',
+                    'value = 2\n', 'Valor corregido y pruebas aprobadas.'])
+                calls = []
+                def generate(messages):
+                    calls.append(list(messages))
+                    return next(turns)
+                with patch.object(bucle, '_puerta_de_calidad', return_value=[]):
+                    result = bucle.ejecutar_tarea([], generate, objetivo='value.py debe devolver el valor 2',
+                        es_codigo=True, max_pasos=4)
+                self.assertEqual(leer_archivo_ws('value.py')['texto'], 'value = 2\n')
+                self.assertIn('AssertionError', '\n'.join(m.get('content', '') for m in calls[1]))
+                self.assertIn('Diagnóstico ejecutable', calls[2][-1]['content'])
+                self.assertTrue(session_checkpoint.cargar()['verificacion_modulo']['ok'])
+                self.assertEqual(result['respuesta'], 'Valor corregido y pruebas aprobadas.')
+
     def test_editing_context_refreshes_line_numbers_after_a_change(self):
         from services.tools import bucle, cache_proyecto as cache
         from utils.workspace import crear_archivo_ws, leer_archivo_ws
