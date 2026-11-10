@@ -19,9 +19,14 @@ class ResultadoHerramienta:
         if isinstance(value, cls):
             return value
         if isinstance(value, dict):
-            return cls(bool(value.get('ok')), json.dumps(value, ensure_ascii=False, default=str),
-                       value.get('estado', 'completo' if value.get('ok') else 'error'), tuple(value.get('artefactos') or ()))
+            state = ('cancelado' if value.get('cancelled') else 'timeout' if value.get('timed_out') else
+                     value.get('estado') or ('completo' if value.get('ok') else 'error'))
+            ok = bool(value.get('ok')) and state not in ('cancelado', 'timeout', 'error', 'invalido')
+            return cls(ok, json.dumps(value, ensure_ascii=False, default=str),
+                       state, tuple(value.get('artefactos') or value.get('capturas') or ()))
         text = str(value or '')
         failed = not text.strip() or bool(re.match(r'\s*(ERROR|FALL[ÓO]|TIMEOUT|CANCELADO|NO DISPONIBLE)', text, re.I))
         failed |= bool(re.search(r'^exit\s+(?!0\b)-?\d+', text, re.I))
-        return cls(not failed, text, 'timeout' if text.startswith('TIMEOUT') else 'error' if failed else 'completo')
+        prefix = text.lstrip().upper()
+        return cls(not failed, text, 'cancelado' if prefix.startswith('CANCELADO') else
+                   'timeout' if prefix.startswith('TIMEOUT') else 'error' if failed else 'completo')

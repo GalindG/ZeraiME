@@ -29,6 +29,19 @@ class AcceptanceRegressions(TestCase):
                 self.assertTrue(bucle._verificar_silencioso('app.js')[0])
             simulated.assert_not_called()
 
+    def test_mixed_suite_never_passes_by_ignoring_pytest_functions(self):
+        from services.tools.pruebas import _h_probar
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear('mixed-tests', td, {})):
+            Path(td, 'test_mixed.py').write_text(
+                'import unittest\nclass Unit(unittest.TestCase):\n'
+                '    def test_ok(self): self.assertTrue(True)\n'
+                'def test_function():\n    assert False, "must not be ignored"\n', encoding='utf-8')
+            result = _h_probar({})
+            # Tanto el fallo real como la ausencia de pytest son fallos;
+            # ejecutar solo TestCase daría un éxito parcial engañoso.
+            self.assertTrue(result.startswith('FALLÓ'), result)
+            self.assertIn('pytest', result)
+
     def test_query_strings_do_not_make_real_scripts_look_missing(self):
         from services.tools import bucle
         from utils.workspace import crear_archivo_ws
@@ -110,6 +123,23 @@ class AcceptanceRegressions(TestCase):
         self.assertIn('pendiente', text)
         self.assertIn('tests exit 1', text)
 
+    def test_a_modification_without_edits_is_saved_as_pending(self):
+        from services.tools import bucle, cache_proyecto as cache
+        from services.tools.plan import Plan
+        from services import session_checkpoint
+        from utils.workspace import crear_archivo_ws
+        with tempfile.TemporaryDirectory() as td, patch('utils.workspace.ruta_base', return_value=td):
+            sid = cache.nueva_sesion()
+            with usar(RunContext.crear(sid, td, {})):
+                crear_archivo_ws('value.py', 'value = 1')
+                cache.guardar_sesion({'archivos': ['value.py']})
+                plan = Plan.from_dict({'items': [{'texto': 'Crear value.py', 'hecho': True}]})
+                result = bucle.ejecutar_tarea([], lambda _: 'Listo, todo cambiado.',
+                    objetivo='corrige value.py', es_codigo=True, plan=plan, max_pasos=2)
+                self.assertIn('pendiente', result['respuesta'])
+                self.assertNotIn('Listo', result['respuesta'])
+                self.assertEqual(session_checkpoint.cargar()['estado'], 'pendiente')
+
     def test_distinct_execution_checks_count_as_progress(self):
         from services.tools import bucle
         from services.tools import cache_proyecto as cache
@@ -124,6 +154,27 @@ class AcceptanceRegressions(TestCase):
                 self.assertEqual(result['respuesta'], 'Verificación completada.', [e for e in events if e['tipo'] == 'tool_fin'])
                 self.assertEqual(result['pasos'], 5)
                 self.assertIn('existing.py', cache.cargar_sesion()['archivos'])
+
+    def test_unchanged_read_results_trigger_action_guidance_without_blocking_real_edits(self):
+        from services.tools import bucle, cache_proyecto as cache
+        from utils.workspace import crear_archivo_ws, leer_archivo_ws
+        with tempfile.TemporaryDirectory() as td, patch('utils.workspace.ruta_base', return_value=td):
+            sid = cache.nueva_sesion()
+            with usar(RunContext.crear(sid, td, {})):
+                crear_archivo_ws('value.py', 'value = 1\n')
+                cache.guardar_sesion({'archivos': ['value.py']})
+                seen = []
+                def generate(messages):
+                    seen.append(list(messages))
+                    if len(seen) <= 3:
+                        return '[TOOL: leer | nombre: value.py]'
+                    if len(seen) == 4:
+                        return '[TOOL: editar | nombre: value.py | lineas: 1-1 | nuevo: value = 2]'
+                    return 'Cambio aplicado y guardado.'
+                with patch.object(bucle, '_puerta_de_calidad', return_value=[]):
+                    bucle.ejecutar_tarea([], generate, objetivo='corrige value.py', es_codigo=True, max_pasos=5)
+                self.assertTrue(any(m.get('content', '').startswith('CONTROL DE PROGRESO:') for m in seen[3]))
+                self.assertIn('value = 2', leer_archivo_ws('value.py')['texto'])
 
     def test_existing_ollama_does_not_download_or_kill_processes(self):
         from services import ollama_launcher as launcher

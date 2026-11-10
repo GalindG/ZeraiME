@@ -327,10 +327,12 @@ def _receta_python(raiz: str, archivos: list[str], entrada: str,
                                   for a in archivos if re.search(r"(^|/)(test_[^/]+|[^/]+_test)\.py$", a))
         usa_unittest = bool(re.search(r"(?:import|from)\s+unittest\b", fuentes_test))
         usa_pytest = bool(re.search(r"(?:import|from)\s+pytest\b|^def test_", fuentes_test, re.M))
-        if usa_unittest:
-            probar.append(f"{py} -m unittest discover -q")
+        # Pytest también recoge TestCase. En suites mixtas, detenerse tras
+        # unittest dejaría sin ejecutar las funciones de pytest.
         if usa_pytest or not usa_unittest:
             probar.append(f"{py} -m pytest -q")
+        else:
+            probar.append(f"{py} -m unittest discover -q")
     ejecutar = []
     if entrada:
         ejecutar.append(f"{py} {entrada}")

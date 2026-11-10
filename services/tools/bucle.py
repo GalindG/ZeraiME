@@ -2213,8 +2213,9 @@ def _cierre_con_problemas(archivos: list, problemas: list,
     """Cierre HONESTO: se agotaron las rondas de corrección y aún hay
     errores. Nunca se entrega un 'Listo' falso."""
     nombres = ", ".join(str(a) for a in archivos[:8])
+    base = f'Trabajo guardado en {nombres}.' if nombres else 'No se confirmaron cambios de archivos.'
     detalle = "\n".join(f"- {p}" for p in problemas[:4])
-    return (f"Trabajo guardado en {nombres}. La tarea sigue pendiente. "
+    return (base + " La tarea sigue pendiente. "
             "AVISO IMPORTANTE: la verificación detecta estos problemas:\n"
             + detalle + "\nEl checkpoint conserva los pendientes; puedes pedir que corrija los errores.")
 
@@ -2598,6 +2599,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     pidio_plan = bool(p.items)
     ultimo_paso_con_progreso = 0
     evidencias_vistas = set()
+    lecturas_sin_novedad = 0
     convergido = False
     servidor_codigo_tocado = False
     servidor_reiniciado = False
@@ -2804,6 +2806,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             # un proyecto roto en funcional). Las rondas de corrección del
             # modelo solo se piden si no se está deteniendo.
             problemas = []
+            if es_construccion and es_codigo is True and not archivos_tocados:
+                problemas.append('La modificación solicitada no tiene cambios de archivos confirmados en esta ejecución.')
+                texto = _cierre_con_problemas([], problemas, texto)
             if es_construccion and archivos_tocados:
                 deteniendo = _cumple(debe_detenerse)
                 problemas = _puerta_de_calidad(
@@ -2904,6 +2909,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         lecturas_nuevas_paso = 0
         lecturas_paso = 0
         verificaciones_nuevas_paso = 0
+        lecturas_efectivas_paso = 0
         for ll in llamadas:
             ll["_event_start"] = len(tr.eventos)
             if _cumple(debe_detenerse):
@@ -3024,6 +3030,16 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             res_str = str(res)
             ok = res.ok if hasattr(res, "ok") else _tool_resultado_ok(nombre, res_str)
             tr.tool_fin(nombre, ok, res_str, time.monotonic() - t0, paso)
+            if ok and nombre in ('leer', 'listar', 'buscar', 'simbolos', 'localizar', 'buscar_archivos', 'entorno'):
+                signature = ('lectura', nombre, hashlib.sha256(res_str.encode('utf-8')).hexdigest())
+                if signature not in evidencias_vistas:
+                    evidencias_vistas.add(signature)
+                    lecturas_efectivas_paso += 1
+                    lecturas_sin_novedad = 0
+                else:
+                    lecturas_sin_novedad += 1
+            elif ok and nombre in ('crear', 'editar', 'agregar', 'ejecutar', 'probar', 'ui_web'):
+                lecturas_sin_novedad = 0
             if ok and nombre in ('ejecutar', 'probar', 'ui_web', 'ui_escritorio', 'capturar_pagina', 'entorno'):
                 signature = (nombre, repr(sorted(params.items())))
                 if signature not in evidencias_vistas:
@@ -3388,8 +3404,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         hubo_progreso = (escritura_ok_paso or bool(rescatados)
                          or pendientes_despues < pendientes_antes
                          or verificaciones_nuevas_paso > 0
-                         or lecturas_paso > 0
-                         or lecturas_nuevas_paso > 0)
+                         or lecturas_efectivas_paso > 0)
         if hubo_progreso:
             ultimo_paso_con_progreso = paso
         sin_progreso = paso - ultimo_paso_con_progreso
@@ -3423,6 +3438,17 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         else:
             scratch.append({"role": "assistant", "content": texto_scratch})
             scratch.append({"role": "tool", "content": "\n".join(resultados) or "(sin resultados)"})
+
+        if es_construccion and lecturas_sin_novedad >= 2:
+            scratch.append({'role': 'system', 'content': (
+                'CONTROL DE PROGRESO: repetiste lecturas con el mismo resultado. '
+                'Esa evidencia ya está disponible y no ha cambiado. '
+                'Aplica un cambio concreto o ejecuta una comprobación; también puedes '
+                'finalizar indicando exactamente el bloqueo y los pendientes. No vuelvas '
+                'a leer los mismos datos para aplazar la acción.')})
+            tr.aviso('Lecturas repetidas sin nueva evidencia; se solicita una acción verificable.', paso)
+            lecturas_sin_novedad = 0
+            continue
 
         # Narró su intención pero solo leyó: se le exige actuar en el siguiente
         # paso (en vez de dejarlo leyendo indefinidamente).

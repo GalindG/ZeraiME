@@ -1773,7 +1773,8 @@ def _prompt_tools(es_api=False, guiado=False):
     if guiado:
         return (text.split('PROTOCOLO LOCAL:', 1)[0] +
                 'FORMATO GUIADO: cada turno es una acción JSON del esquema. '
-                'Ejemplo de lectura: {"herramienta":"leer","argumentos":{"nombre":"archivo.py","lineas":"1-30"},"respuesta":""}. '
+                'herramienta selecciona una función del catálogo y argumentos contiene sus parámetros reales. '
+                'En herramientas de archivos, nombre es la ruta del archivo (por ejemplo modulo.py), no una función. '
                 'Para crear o editar, contenido/nuevo debe ser la implementación concreta y ejecutable de la petición. '
                 'Completa módulos con cambios pequeños; usa agregar para fragmentos contiguos. '
                 'Para finalizar usa herramienta responder y su campo respuesta.\nHERRAMIENTAS DISPONIBLES:\n' + catalogo_texto())
@@ -1858,8 +1859,11 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
         llm_turno = llm
         schema = None
         if guided:
-            from services.local_actions import esquema
-            schema = esquema()
+            from services.local_actions import esquema, ACCIONES_DE_PROGRESO
+            last_action = max((i for i, m in enumerate(msgs) if m.get('role') == 'assistant'), default=-1)
+            force_action = any(i > last_action and m.get('role') == 'system'
+                and str(m.get('content', '')).startswith('CONTROL DE PROGRESO:') for i, m in enumerate(msgs))
+            schema = esquema(ACCIONES_DE_PROGRESO if force_action else None)
             llm_turno = llm.con_formato(schema)
         if agent_turn:
             instruction = ("Usa funciones nativas para actuar. Al concluir responde con archivos, comprobaciones y pendientes." if es_api and llm.tools else

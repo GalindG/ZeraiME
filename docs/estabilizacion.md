@@ -185,3 +185,32 @@ Regresión final de las correcciones anteriores: 768 pruebas, 759 aprobadas,
 0 fallos/errores y 9 omisiones; 66,72 s. El contexto de archivos se fragmenta
 por módulo para conservar el más relevante aunque el proyecto completo no quepa.
 El objetivo original permanece fijado también en un segundo recorte de contexto.
+
+### Continuación: progreso y argumentos ejecutables
+
+Las lecturas con el mismo resultado ya no cuentan como progreso, aunque cambie
+el rango solicitado. Tras dos repeticiones se solicita una acción verificable;
+el esquema local permite modificar, comprobar o finalizar con un bloqueo real.
+Una petición de modificación sin cambios confirmados se conserva pendiente.
+Los resultados de herramientas preservan cancelación, timeout y capturas como
+artefactos, incluso si un handler heredado devuelve un `ok` contradictorio.
+
+El smoke de Qwen descubrió dos huecos adicionales: crear admitía omitir contenido
+y editar admitía omitir la región a reemplazar. El registro compartido exige
+contenido explícito y anterior o líneas, respectivamente. Los archivos vacíos
+siguen disponibles explícitamente por la herramienta pública. La gramática local
+usa alternativas completas para imponer los mismos contratos. Se quitó el único
+ejemplo de lectura del prompt porque sesgaba al modelo hacia leer continuamente.
+
+Smoke real con Qwen 2.5 Coder 3B, CPU, contexto 8192, lote 128: modificó un módulo
+sintético mediante `editar`, con texto anterior y nuevo completos; la herramienta
+aplicó el cambio y la función pasó de devolver 6 a devolver 9 para la entrada 3.
+79,95 s, incluyendo carga y procesamiento de las instrucciones reales del agente.
+Esta prueba pequeña no sustituye la aceptación de la aplicación completa.
+
+Regresión: 775 pruebas, 766 aprobadas, 0 fallos/errores y las mismas 9 omisiones
+(92,47 s). La revalidación independiente API volvió a pasar CRUD, reinicio,
+migración de prioridad, filtros y flujo real de navegador/capturas (9,72 s).
+La receta Python usa pytest cuando hay suites mixtas para no entregar un éxito
+parcial de unittest ignorando funciones de test; 32 pruebas específicas aprobadas
+tras incorporar este caso.

@@ -11,6 +11,13 @@ from services.run_context import RunContext, usar
 
 
 class ToolRuntimeTests(TestCase):
+    def test_legacy_tool_results_keep_cancel_timeout_and_artifact_states(self):
+        from services.tools.result import ResultadoHerramienta
+        self.assertEqual(ResultadoHerramienta.de_legacy('CANCELADO: detenido').estado, 'cancelado')
+        self.assertEqual(ResultadoHerramienta.de_legacy({'ok': False, 'timed_out': True}).estado, 'timeout')
+        self.assertFalse(ResultadoHerramienta.de_legacy({'ok': True, 'estado': 'completo', 'timed_out': True}).ok)
+        self.assertEqual(ResultadoHerramienta.de_legacy({'ok': True, 'capturas': ['capture.png']}).artefactos, ('capture.png',))
+
     def test_nonexistent_executable_is_not_success(self):
         from services.tools.ejecutar import ejecutar_sync
         with tempfile.TemporaryDirectory() as td, patch('utils.workspace.ruta_base', return_value=td):
@@ -68,6 +75,18 @@ class ToolRuntimeTests(TestCase):
             self.skipTest('jsonschema no instalado para validar los esquemas formalmente')
         for schema in registro.esquemas_nativos():
             Draft7Validator.check_schema(schema['function']['parameters'])
+
+    def test_edit_requires_a_target_in_native_schema_and_before_handler(self):
+        from jsonschema import Draft7Validator, ValidationError
+        from services.tools import registro, catalogo
+        catalogo.registrar_catalogo()
+        tool = registro.obtener('editar')
+        args = {'nombre': 'module.py', 'nuevo': 'value = 2'}
+        with self.assertRaises(ValidationError):
+            Draft7Validator(tool.esquema_json()['function']['parameters']).validate(args)
+        with patch.object(tool, 'handler') as handler:
+            self.assertEqual(tool.ejecutar(args).estado, 'invalido')
+            handler.assert_not_called()
 
     def test_process_with_same_basename_is_not_owned(self):
         from services.tools.ejecutar import _mismo_proyecto

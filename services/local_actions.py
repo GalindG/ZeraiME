@@ -5,7 +5,11 @@ import uuid
 from services.generation import ResultadoGeneracion
 
 
-def esquema():
+ACCIONES_DE_PROGRESO = frozenset({'crear', 'editar', 'agregar', 'mover', 'mkdir', 'eliminar',
+    'ejecutar', 'ejecutar_python', 'probar', 'verificar', 'ui_web', 'ui_escritorio'})
+
+
+def esquema(permitidas=None):
     from services.tools.registro import todos
     def compact(value):
         if isinstance(value, dict):
@@ -17,11 +21,19 @@ def esquema():
         return value
     variants = []
     for tool in todos():
+        if permitidas is not None and tool.nombre not in permitidas:
+            continue
         params = compact(tool.esquema_json()['function']['parameters'])
         params['additionalProperties'] = False
         for name in params.get('required', []):
             if params['properties'][name].get('type') == 'string':
                 params['properties'][name]['minLength'] = 1
+        alternatives = params.pop('anyOf', None)
+        if alternatives:
+            # GBNF necesita objetos completos en cada alternativa; no depender
+            # de que combine propiedades hermanas con un anyOf de required.
+            params = {'anyOf': [{**params, 'required': list(dict.fromkeys(
+                params.get('required', []) + branch.get('required', [])))} for branch in alternatives]}
         variants.append({'type': 'object', 'properties': {
             'herramienta': {'const': tool.nombre}, 'argumentos': params,
             'respuesta': {'const': ''}}, 'required': ['herramienta', 'argumentos', 'respuesta'],

@@ -24,6 +24,7 @@ class Tool:
     aliases: tuple = ()
     riesgo: str = "auto"                  # "auto" | "confirmar"
     umbral: float = 0.62                  # umbral fuzzy propio (desempate)
+    requiere_uno: tuple = ()              # al menos uno de estos parámetros
 
     def ejecutar(self, params):
         """Un punto de validación para llamadas textuales y nativas."""
@@ -32,9 +33,11 @@ class Tool:
             unknown = set(params) - set(self.params)
             if any(not key.startswith("_") for key in unknown):
                 return ResultadoHerramienta(False, "ERROR: parámetros desconocidos: " + ", ".join(sorted(unknown)), "invalido")
+            if self.requiere_uno and not any(params.get(name) for name in self.requiere_uno):
+                return ResultadoHerramienta(False, 'ERROR: falta uno de: ' + ', '.join(self.requiere_uno), 'invalido')
             for name, meta in self.params.items():
                 value = params.get(name)
-                if meta.get('requerido') and (value is None or value == ''):
+                if meta.get('requerido') and (value is None or (value == '' and not meta.get('permitir_vacio'))):
                     return ResultadoHerramienta(False, f'ERROR: falta {name}', 'invalido')
                 if value is None:
                     continue
@@ -80,16 +83,15 @@ class Tool:
                 props[nombre]["pattern"] = r"^\d+\s*-\s*\d+$"
             if meta.get("requerido"):
                 requeridos.append(nombre)
+        parametros = {"type": "object", "properties": props, "required": requeridos}
+        if self.requiere_uno:
+            parametros['anyOf'] = [{'required': [name]} for name in self.requiere_uno]
         return {
             "type": "function",
             "function": {
                 "name": self.nombre,
                 "description": self.descripcion,
-                "parameters": {
-                    "type": "object",
-                    "properties": props,
-                    "required": requeridos,
-                },
+                "parameters": parametros,
             },
         }
 

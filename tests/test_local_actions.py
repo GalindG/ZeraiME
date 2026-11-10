@@ -50,4 +50,38 @@ class LocalActionTests(TestCase):
         validator = Draft7Validator(esquema())
         with self.assertRaises(ValidationError):
             validator.validate({'herramienta': 'editar', 'argumentos': {'nombre': 'a.py'}, 'respuesta': ''})
+        with self.assertRaises(ValidationError):
+            validator.validate({'herramienta': 'editar', 'argumentos': {'nombre': 'a.py', 'nuevo': 'print(1)'}, 'respuesta': ''})
         validator.validate({'herramienta': 'editar', 'argumentos': {'nombre': 'a.py', 'nuevo': 'print(1)', 'lineas': '1-1'}, 'respuesta': ''})
+        validator.validate({'herramienta': 'editar', 'argumentos': {'nombre': 'a.py', 'nuevo': 'print(1)', 'anterior': 'print(0)'}, 'respuesta': ''})
+
+    def test_repeated_reads_can_be_restricted_to_progress_or_an_honest_final_response(self):
+        from services.local_actions import ACCIONES_DE_PROGRESO
+        names = {v['properties']['herramienta']['const'] for v in esquema(ACCIONES_DE_PROGRESO)['oneOf']}
+        self.assertNotIn('leer', names)
+        self.assertIn('editar', names)
+        self.assertIn('probar', names)
+        self.assertIn('responder', names)
+
+    def test_guided_creation_requires_code_and_runtime_rejects_missing_content(self):
+        from jsonschema import Draft7Validator, ValidationError
+        from services.tools.registro import obtener
+        validator = Draft7Validator(esquema())
+        for args in ({'nombre': 'modulo.py'}, {'nombre': 'modulo.py', 'contenido': ''}):
+            with self.assertRaises(ValidationError):
+                validator.validate({'herramienta': 'crear', 'argumentos': args, 'respuesta': ''})
+        validator.validate({'herramienta': 'crear', 'argumentos': {
+            'nombre': 'modulo.py', 'contenido': 'def triple(x):\n    return x * 3\n'}, 'respuesta': ''})
+        result = obtener('crear').ejecutar({'nombre': 'modulo.py'})
+        self.assertFalse(result.ok)
+        self.assertEqual(result.estado, 'invalido')
+
+    def test_explicit_empty_files_remain_supported_by_the_public_tool(self):
+        import tempfile
+        from pathlib import Path
+        from services.run_context import RunContext, usar
+        from services.tools.registro import obtener
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear('empty-file', td, {})):
+            result = obtener('crear').ejecutar({'nombre': '__init__.py', 'contenido': ''})
+            self.assertTrue(result.ok, str(result))
+            self.assertEqual((Path(td) / '__init__.py').read_bytes(), b'')
