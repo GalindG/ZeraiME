@@ -161,6 +161,17 @@ class ContextBudgetTests(TestCase):
         text = 'Zerai: **Hola** (a mi manera). 😊\n\n¿En qué puedo ayudarte?'
         self.assertEqual(limpiar_formato_chat(text, 'Zerai'), text.removeprefix('Zerai: '))
 
+    def test_read_only_requests_do_not_become_construction_from_negated_verbs(self):
+        for text in ('Audita la aplicación sin modificar archivos.',
+                     'Ejecuta pruebas. No hagas navegador ni escribas archivos.',
+                     'No quiero que cambies el código; solo analiza.',
+                     'Revisa sin crear ni editar archivos.'):
+            self.assertEqual(detectar(text, True).operacion, 'consultar', text)
+        self.assertEqual(detectar('No edites la UI; corrige el backend.', True).operacion, 'modificar')
+        self.assertEqual(detectar('Corrige el backend sin cambiar el diseño.', True).operacion, 'modificar')
+        self.assertEqual(detectar('Sin librerías externas crea una API.', True).operacion, 'crear')
+        self.assertEqual(detectar('No olvides implementar la validación.', True).operacion, 'crear')
+
     def test_quality_does_not_invent_business_logic(self):
         from services.tools import bucle
         from services.tools.traza import Traza

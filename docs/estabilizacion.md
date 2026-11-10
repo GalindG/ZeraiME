@@ -292,3 +292,12 @@ de los tests y del recorrido real. 50 pruebas específicas aprobadas.
 
 Regresión completa: 786 pruebas, 777 aprobadas, 0 fallos/errores y 9 omisiones
 justificadas; 86,14 s.
+
+La auditoría real también detectó que «no escribas archivos» activaba la intención
+de crear por una palabra negada. La operación distingue negación directa y
+coordinada de una petición afirmativa; no altera modelo ni personalidad del chat.
+118 pruebas específicas aprobadas. Repetida con la API, la auditoría produjo su
+informe final con 28 pruebas aprobadas y sin escrituras de código; el validador
+independiente pasó de nuevo CRUD, migración, persistencia y UI (24,48 s total).
+Regresión completa: 787 pruebas, 778 aprobadas, 0 fallos/errores y 9 omisiones;
+89,86 s. La aceptación integral Qwen local sigue pendiente.

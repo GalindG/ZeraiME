@@ -18,8 +18,18 @@ def normalizar(text):
 
 def detectar(text, modo_codigo=False, sesion=None):
     value = normalizar(text)
-    modificar = bool(re.search(r'\b(agreg\w*|anad\w*|cambi\w*|modific\w*|edit\w*|corrig\w*|arregl\w*|termin\w*|continua\w*)\b', value))
-    crear = bool(re.search(r'\b(crea\w*|constru\w*|desarroll\w*|implement\w*|gener\w*|haz\w*|escrib\w*)\b', value))
+    def afirmativa(pattern):
+        # Una prohibición de escribir no es una solicitud de cambios. Acotar
+        # a la cláusula evita que «no edites; corrige X» niegue ambos verbos.
+        for match in re.finditer(pattern, value):
+            prefix = re.split(r'[.;:\n!?]', value[:match.start()][-160:])[-1]
+            direct = re.search(r'\b(?:no|sin|evita|evitar)\s+(?:(?:quiero|que|te|debes|deberias|debo|hagas|hacer|tener|tengas|de)\s+){0,5}$', prefix)
+            coordinated = re.search(r'\b(?:no|sin|evita|evitar)\b[^,;:.!?\n]*\bni\s*$', prefix)
+            if not (direct or coordinated):
+                return True
+        return False
+    modificar = afirmativa(r'\b(agreg\w*|anad\w*|cambi\w*|modific\w*|edit\w*|corrig\w*|arregl\w*|termin\w*|continua\w*)\b')
+    crear = afirmativa(r'\b(crea\w*|constru\w*|desarroll\w*|implement\w*|gener\w*|haz\w*|escrib\w*)\b')
     operacion = 'modificar' if modificar else 'crear' if crear else 'consultar'
     if modo_codigo:
         return Intencion("codigo", bool(sesion and sesion.get("archivos")), operacion=operacion)
