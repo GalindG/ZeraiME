@@ -3398,8 +3398,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         else:
             pasos_solo_lectura = 0
 
-        # Convergencia: si ya hay archivos y el plan terminó (o no hay
-        # progreso), se corta el bucle en vez de quemar otra generación.
+        # Convergencia por falta de progreso. El plan histórico completo no
+        # determina si la petición actual está terminada.
         pendientes_despues = sum(1 for it in p.items if not it["hecho"])
         hubo_progreso = (escritura_ok_paso or bool(rescatados)
                          or pendientes_despues < pendientes_antes
@@ -3408,7 +3408,6 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         if hubo_progreso:
             ultimo_paso_con_progreso = paso
         sin_progreso = paso - ultimo_paso_con_progreso
-        plan_completo = bool(p.items) and pendientes_despues == 0
 
         if reensamblados_paso:
             # Que el modelo NO vea su bloque truncado en el historial: lo
@@ -3470,7 +3469,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                                                  ultima_respuesta)
             break
 
-        if archivos_tocados and (plan_completo or sin_progreso >= 2):
+        # Un plan heredado completo no demuestra que la petición actual haya
+        # terminado. Dar oportunidad de continuar, verificar y responder.
+        if archivos_tocados and sin_progreso >= 2:
             # Si el modelo acaba de anunciar que sigue trabajando, NO se
             # converge: se le exige actuar (máximo 2 veces por turno).
             if narra and narraciones < 2 and not _cumple(debe_detenerse):

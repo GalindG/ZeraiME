@@ -444,8 +444,8 @@ def _sustituir_puerto(comando: str, puerto: int) -> str:
     cmd = str(comando or "")
     cmd = cmd.replace("{puerto}", str(puerto)).replace(
         "%PUERTO%", str(puerto))
-    cmd = re.sub(r"(--port[= ]+)\d+", rf"\g<1>{puerto}", cmd)
-    cmd = re.sub(r"(\s-p[= ]+)\d+", rf"\g<1>{puerto}", cmd)
+    cmd = re.sub(r"(--port[= ]+)(?:\d+|auto|libre)(?=\s|$)", rf"\g<1>{puerto}", cmd, flags=re.I)
+    cmd = re.sub(r"(\s-p[= ]+)(?:\d+|auto|libre)(?=\s|$)", rf"\g<1>{puerto}", cmd, flags=re.I)
     return cmd
 
 

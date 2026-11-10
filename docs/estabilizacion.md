@@ -248,3 +248,26 @@ presupuesto real; 40 pruebas específicas aprobadas.
 
 Regresión completa de esta continuación: 781 pruebas, 772 aprobadas, 0 fallos/
 errores y 9 omisiones; 74,23 s.
+
+### Cierre prematuro heredado y recetas de ejecución
+
+La auditoría API con el esquema actualizado ejecutó 28 unittest aprobadas y el
+validador independiente volvió a pasar CRUD, migración, prioridad, persistencia
+y navegador (48,45 s en total). Descubrió que el bucle podía cerrar tras una
+escritura al ver completo el plan histórico, aunque la petición actual todavía
+no hubiera terminado. Se elimina ese criterio; el modelo puede seguir
+trabajando, verificar y responder dentro del presupuesto configurable.
+
+El caso mínimo aplica dos cambios y una comprobación real antes de la respuesta
+final. Reveló otra pérdida de comillas en contenido inline del protocolo textual;
+ahora todas las claves usan comillas externas emparejadas, sin amputar las de
+código. 189 pruebas específicas de herramientas aprobadas después de corregirlo.
+
+`--port auto` y `--port=auto` se sustituyen por el puerto reservado, igual que
+`{puerto}`. La receta Python identifica por AST la instancia FastAPI y su módulo
+sin importar el proyecto, incluidos alias, y propone Uvicorn con puerto dinámico.
+La entrada HTML deja de usarse como script Python. Una prueba inicia un backend
+real y comprueba HTTP con ambas variantes; 46 pruebas específicas aprobadas.
+
+Regresión completa: 783 pruebas, 774 aprobadas, 0 fallos/errores y 9 omisiones
+justificadas; 88,84 s.

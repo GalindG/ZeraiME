@@ -363,10 +363,7 @@ def _parsear_una_linea(cuerpo: str):
         if m:
             clave = _normalizar_clave(m.group(1).strip().strip("\"'`"))
             valor = m.group(2)
-            if clave not in _CLAVES_CONTENIDO:
-                valor = _limpiar_valor_corto(valor)
-            else:
-                valor = valor.strip().strip("\"'`")
+            valor = _limpiar_valor_corto(valor)
         else:
             clave, valor = "nombre", parte.strip().strip("\"'`")
         if clave in _CLAVES_NOMBRE and not nombre:

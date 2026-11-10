@@ -7,6 +7,7 @@ Así el bucle deja de adivinar el lenguaje y puede verificar de verdad.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -297,6 +298,43 @@ def _script_package(raiz: str, nombre: str) -> str:
 
 # ------------------------------------------------------------------ recetas
 
+def _comando_asgi(raiz, archivos, py):
+    """Descubre una instancia FastAPI real sin importar ni ejecutar el proyecto."""
+    preferred = _entrada(archivos, 'python')
+    ordered = ([preferred] if preferred else []) + [rel for rel in archivos if rel != preferred]
+    for rel in ordered:
+        parts = rel.replace('\\', '/').split('/')
+        if any(part in ('tests', 'test') for part in parts[:-1]) or parts[-1].startswith('test_'):
+            continue
+        if not rel.endswith('.py') or not all(part.isidentifier() for part in rel[:-3].replace('\\', '/').split('/')):
+            continue
+        source = _leer_texto(os.path.join(raiz, rel))
+        if 'fastapi' not in source:
+            continue
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            continue
+        factories, modules = set(), set()
+        for node in tree.body:
+            if isinstance(node, ast.ImportFrom) and node.module == 'fastapi':
+                factories.update(alias.asname or alias.name for alias in node.names if alias.name == 'FastAPI')
+            elif isinstance(node, ast.Import):
+                modules.update(alias.asname or alias.name for alias in node.names if alias.name == 'fastapi')
+        for node in tree.body:
+            value = getattr(node, 'value', None)
+            if not isinstance(node, (ast.Assign, ast.AnnAssign)) or not isinstance(value, ast.Call):
+                continue
+            fn = value.func
+            constructor = (isinstance(fn, ast.Name) and fn.id in factories or
+                isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) and fn.value.id in modules and fn.attr == 'FastAPI')
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if constructor and len(targets) == 1 and isinstance(targets[0], ast.Name):
+                module = rel[:-3].replace('\\', '.').replace('/', '.')
+                return f'{py} -m uvicorn {module}:{targets[0].id} --host 127.0.0.1 --port {{puerto}}'
+    return ''
+
+
 def _receta_python(raiz: str, archivos: list[str], entrada: str,
                    instalado: bool) -> dict:
     py = _python_proyecto(raiz) if instalado else "python"
@@ -334,8 +372,12 @@ def _receta_python(raiz: str, archivos: list[str], entrada: str,
         else:
             probar.append(f"{py} -m unittest discover -q")
     ejecutar = []
-    if entrada:
-        ejecutar.append(f"{py} {entrada}")
+    asgi = _comando_asgi(raiz, archivos, py)
+    backend = entrada if entrada.endswith(('.py', '.pyw')) else _entrada(archivos, 'python')
+    if asgi:
+        ejecutar.append(asgi)
+    elif backend:
+        ejecutar.append(f"{py} {backend}")
     return {
         "instalar": instalar,
         "compilar": [f"{py} -m compileall -q ."],

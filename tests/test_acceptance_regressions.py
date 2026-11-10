@@ -73,6 +73,25 @@ class AcceptanceRegressions(TestCase):
             result = extraer_llamadas('[TOOL: ejecutar | comando: ' + command + ']')
             self.assertEqual(result[0]['params']['comando'], command)
 
+    def test_asgi_recipe_starts_the_real_backend_with_an_automatic_port(self):
+        import requests
+        from services.tools import entorno, ejecutar
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear('asgi-recipe', td, {})):
+            Path(td, 'backend.py').write_text(
+                'from fastapi import FastAPI as Server\napplication = Server()\n'
+                '@application.get("/health")\ndef health(): return {"status": "ready"}\n', encoding='utf-8')
+            recipe = entorno._receta_python(td, ['backend.py', 'static/index.html'], 'static/index.html', True)
+            command = recipe['ejecutar'][0]
+            for flag in ('{puerto}', 'auto'):
+                try:
+                    result = ejecutar.iniciar_segundo_plano(command.replace('{puerto}', flag),
+                        puerto='auto', esperar=8, persistente=False)
+                    self.assertTrue(result.get('ok') and result.get('puerto_listo'), result)
+                    response = requests.get(f"http://127.0.0.1:{result['puerto']}/health", timeout=3)
+                    self.assertEqual(response.json(), {'status': 'ready'})
+                finally:
+                    ejecutar.detener_todos(True)
+
     def test_plan_tracks_style_and_documentation_files_too(self):
         from services.tools.bucle import _archivos_en_paso
         self.assertEqual(_archivos_en_paso('Crear static/style.css y README.md'), ['static/style.css', 'README.md'])
@@ -139,6 +158,31 @@ class AcceptanceRegressions(TestCase):
                 self.assertIn('pendiente', result['respuesta'])
                 self.assertNotIn('Listo', result['respuesta'])
                 self.assertEqual(session_checkpoint.cargar()['estado'], 'pendiente')
+
+    def test_completed_historical_plan_does_not_end_a_new_change_after_one_write(self):
+        from services.tools import bucle, cache_proyecto as cache
+        from services.tools.plan import Plan
+        from utils.workspace import crear_archivo_ws, leer_archivo_ws
+        with tempfile.TemporaryDirectory() as td, patch('utils.workspace.ruta_base', return_value=td):
+            sid = cache.nueva_sesion()
+            with usar(RunContext.crear(sid, td, {})):
+                crear_archivo_ws('value.py', 'value = 1\n')
+                cache.guardar_sesion({'archivos': ['value.py']})
+                plan = Plan.from_dict({'items': [{'texto': 'Crear value.py', 'hecho': True}]})
+                turns = iter([
+                    '[TOOL: editar | nombre: value.py | lineas: 1-1 | nuevo: value = 2]',
+                    '[TOOL: agregar | nombre: value.py | contenido: label = "ready"]',
+                    '[TOOL: ejecutar | comando: python -c "import value; assert value.value == 2; assert value.label == \'ready\'" ]',
+                    'Cambio y comprobación completados.'
+                ])
+                with patch.object(bucle, '_puerta_de_calidad', return_value=[]):
+                    result = bucle.ejecutar_tarea([], lambda _: next(turns),
+                        objetivo='añade funcionalidad a value.py', es_codigo=True, plan=plan,
+                        pedir_permiso=lambda *_: True, max_pasos=5)
+                self.assertEqual(result['pasos'], 4, [e for e in result['eventos'] if e.get('tipo') in ('tool_fin', 'aviso', 'fin')])
+                self.assertIn('label = "ready"', leer_archivo_ws('value.py')['texto'])
+                self.assertTrue(any(e.get('tipo') == 'tool_fin' and e.get('nombre') == 'ejecutar' and e.get('ok') for e in result['eventos']))
+                self.assertEqual(result['respuesta'], 'Cambio y comprobación completados.')
 
     def test_distinct_execution_checks_count_as_progress(self):
         from services.tools import bucle
