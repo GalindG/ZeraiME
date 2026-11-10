@@ -1007,8 +1007,8 @@ def registrar_catalogo():
     registrar(Tool("editar", "Reemplaza texto exacto (anterior/nuevo) o un "
                              "rango de líneas (lineas: 10-20 + nuevo) en un "
                              "archivo.",
-                   _h_editar, {"nombre": E, "anterior": O, "nuevo": E,
-                               "lineas": R},
+                   _h_editar, {"nombre": E, "lineas": R, "anterior": O,
+                               "nuevo": E},
                    ("edit",), riesgo="auto", requiere_uno=("lineas", "anterior")))
     registrar(Tool("agregar", "Agrega contenido al final de un archivo.",
                    _h_agregar, {"nombre": E, "contenido": E}, ("append",),

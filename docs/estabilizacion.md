@@ -237,3 +237,14 @@ esas llamadas siguen sin ser ejecutables. 45 pruebas específicas aprobadas.
 
 Regresión completa tras estas correcciones: 780 pruebas, 771 aprobadas,
 0 fallos/errores, 9 omisiones justificadas; 74,86 s.
+
+El siguiente intento se canceló con checkpoint a los 534,44 s (mínimo libre
+457 MiB, RSS de Python 106 MiB): seguía copiando el código completo como nuevo.
+La gramática emitía el cuerpo antes de seleccionar el rango; el registro se
+reordenó para decidir archivo y líneas antes del código. En los turnos guiados
+la petición actual se coloca después del contexto de archivos, sin duplicarla.
+Una prueba del pipeline completo con backend aislado verifica ese orden y el
+presupuesto real; 40 pruebas específicas aprobadas.
+
+Regresión completa de esta continuación: 781 pruebas, 772 aprobadas, 0 fallos/
+errores y 9 omisiones; 74,23 s.

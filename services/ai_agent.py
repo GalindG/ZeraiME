@@ -1879,6 +1879,13 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                     'Si aún no hay plan, usa herramienta plan con argumentos items (pasos separados por ;). '
                     'No crees un archivo de plan. Escribe como máximo 60 líneas de código por acción; '
                     'completa archivos con agregar y comprueba cada módulo antes de avanzar.')
+            if guided:
+                # Los archivos llegan después de la pregunta en scratch. El
+                # modelo pequeño debe ver la tarea actual al final, sin otra
+                # copia que consuma presupuesto o desplace el código relevante.
+                last_user = max((i for i, message in enumerate(msgs) if message.get('role') == 'user'), default=-1)
+                if last_user >= 0:
+                    msgs = [message for i, message in enumerate(msgs) if i != last_user] + [msgs[last_user]]
             msgs = [*msgs, {"role": "system", "content": instruction}]
         msgs = preparar_contexto(msgs, context, output, tools=llm.tools if es_api else None, objetivo=objetivo_contextual)
         lc = msgs if es_api else [_dict_a_langchain(x) for x in msgs]

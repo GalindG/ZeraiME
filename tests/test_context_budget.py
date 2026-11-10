@@ -11,6 +11,40 @@ from services.intent import detectar
 
 
 class ContextBudgetTests(TestCase):
+    def test_guided_turn_keeps_current_request_after_sources_without_duplicating_it(self):
+        import json
+        from langchain_core.messages import AIMessageChunk, HumanMessage, SystemMessage
+        from services import ai_agent
+        from services.local_model import ClienteLocal
+        from services.run_context import RunContext, usar
+        from services.tools import cache_proyecto as cache
+        seen = []
+        class Backend:
+            def __init__(self, **kwargs): self.__dict__.update(kwargs)
+            async def astream(self, messages, **kwargs):
+                seen.extend(messages)
+                yield AIMessageChunk(content=json.dumps({'herramienta': 'responder',
+                    'argumentos': {}, 'respuesta': 'Análisis pendiente.'}), response_metadata={'done_reason': 'stop'})
+        kwargs = {'base_url': 'http://local-test', 'model': 'coder', 'num_ctx': 8192, 'num_predict': 512}
+        model = ClienteLocal(Backend(**kwargs), Backend, kwargs, 'chat')
+        request = 'Analiza modulo.py y explica sus contratos.'
+        with tempfile.TemporaryDirectory() as td, patch('utils.workspace.ruta_base', return_value=td):
+            sid = cache.nueva_sesion()
+            config = {'ruta_archivos': td, 'agente': {'pasos_local': 2}}
+            with usar(RunContext.crear(sid, td, config)):
+                Path(td, 'modulo.py').write_text('value = 1\n', encoding='utf-8')
+                cache.guardar_sesion({'archivos': ['modulo.py']})
+                cache.marcar_continuacion()
+                with patch.object(ClienteLocal, '_activate'), patch.object(ai_agent, '_construir_llm_alterno', return_value=None):
+                    ai_agent._invocar_con_tools(model, [SystemMessage(content='Agente de código.'),
+                        HumanMessage(content=request)], True, lambda _: None, config, None, request,
+                        requiere_cambios=False)
+        request_indices = [i for i, message in enumerate(seen) if message.content == request]
+        self.assertEqual(len(request_indices), 1)
+        source_indices = [i for i, message in enumerate(seen) if 'contenido ACTUAL' in message.content]
+        self.assertTrue(source_indices)
+        self.assertLess(max(source_indices), request_indices[0])
+
     def test_local_client_cache_respects_frozen_server_and_cpu_settings(self):
         from model.runtime_settings import DEFAULTS
         from model.constantes import MODELO_CODIGO
