@@ -191,6 +191,42 @@ class GenerationRuntimeTests(TestCase):
 
 
 class ProviderConfigurationTests(TestCase):
+    def test_profile_output_limit_caps_requested_tokens_but_allows_smaller_requests(self):
+        from services import ai_agent
+        profile = {'api_key': 'fixture-key', 'base_url': 'http://127.0.0.1:1234/v1',
+            'modelo_chat': 'chat', 'modelo_codigo': 'coder', 'max_tokens': 512}
+        ai_agent.invalidar_cache_llm()
+        try:
+            with patch.object(ai_agent, '_rol_api_para_modelo', return_value='codigo'), patch.object(
+                ai_agent, 'obtener_config_api', return_value=profile):
+                self.assertEqual(ai_agent._obtener_llm('coder', 0, max_tokens=5000).max_tokens, 512)
+                self.assertEqual(ai_agent._obtener_llm('coder', 0, max_tokens=64).max_tokens, 64)
+        finally:
+            ai_agent.invalidar_cache_llm()
+
+    def test_basic_chat_tools_use_chat_profile_and_do_not_require_code_files(self):
+        from langchain_core.messages import HumanMessage
+        from services import ai_agent
+        from services.tools import bucle
+        client = ClienteAPIOnline('', 'http://localhost/v1', 'chat', rol='chat', tools_mode='no', max_tokens=128)
+        roles = []
+        def profile(role):
+            roles.append(role)
+            return {'tools_nativas': 'no' if role == 'chat' else 'si', 'context_window': 8192}
+        def task(messages, generate, **kwargs):
+            self.assertFalse(kwargs['es_codigo'])
+            generate(messages)
+            return {'respuesta': 'Recordatorio registrado correctamente.'}
+        with patch.object(ai_agent, 'obtener_config_api', side_effect=profile), patch.object(
+            ai_agent, '_construir_llm_alterno', return_value=None), patch.object(
+            ai_agent, '_invocar_con_stream', return_value=ResultadoGeneracion('Respuesta.')), patch.object(
+            bucle, 'ejecutar_tarea', side_effect=task), patch.object(client, 'con_tools', wraps=client.con_tools) as native:
+            result = ai_agent._invocar_con_tools(client, [HumanMessage(content='Crea un recordatorio.')],
+                False, lambda _: None, {}, None, 'Crea un recordatorio.', requiere_cambios=True)
+        self.assertEqual(result, 'Recordatorio registrado correctamente.')
+        self.assertEqual(set(roles), {'chat'})
+        native.assert_not_called()
+
     def test_migration_and_role_selection_preserve_legacy(self):
         from model import constantes
         from model.provider_config import guardar_perfil_api, obtener_config_api

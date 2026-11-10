@@ -149,7 +149,7 @@ class ChatTab(ctk.CTkFrame):
         self._set_estado_modelo("dormido")
         self.monitor = SystemMonitor(self._mostrar_alerta_autonoma)
 
-        self._precalentar_ubicacion()
+        threading.Thread(target=self._precalentar_ubicacion, daemon=True).start()
         threading.Thread(target=self._hilo_preparar_voz, daemon=True).start()
         self.caja_rapida_externa = None
         self.clipboard_watcher = ClipboardWatcher(on_click_callback=self._abrir_reparacion_rapida)

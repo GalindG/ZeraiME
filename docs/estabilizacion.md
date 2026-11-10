@@ -343,3 +343,24 @@ reservar un puerto, y el handle de log se cierra incluso si falla Popen.
 Regresión completa: 796 pruebas, 787 aprobadas, 0 fallos/errores y 9 omisiones;
 133,06 s. Después se verificó que una respuesta vacía también sea incompleta
 cuando el servidor omite finish_reason: 120 pruebas específicas aprobadas.
+
+### Propuestas por módulo y configuración por rol
+
+Después de dos ediciones locales que fallen su validación, el agente puede pedir
+una propuesta independiente del módulo al mismo modelo. No ejecuta argumentos
+parciales ni inventa reparaciones. Comprueba sintaxis, conserva las pruebas
+funcionales pendientes y limita esta alternativa a una propuesta por archivo y
+ejecución. Si el archivo cambia durante la generación, descarta la propuesta.
+Una edición revertida no cuenta como cambio confirmado.
+
+Las herramientas de chat API toman el perfil de chat y no exigen archivos de
+código para completar servicios básicos. El máximo de salida del perfil limita
+las peticiones; se conservan los límites menores solicitados. El precalentamiento
+de ubicación se hace fuera del hilo de interfaz.
+
+Cinco regresiones nuevas cubren propuesta tras errores repetidos, cambios
+concurrentes, edición revertida y configuración API por rol/límite. Regresión
+completa: **801 pruebas, 792 aprobadas, 0 fallos/errores y 9 omisiones**, 119,84 s.
+Las omisiones siguen siendo Piston no disponible y ocho búsquedas externas
+opcionales. Antes de la nueva medición local se confirmaron 2685 MiB disponibles
+y ningún modelo residente en el servidor aislado.

@@ -1168,12 +1168,16 @@ def _regenerar_archivo_completo(nombre, error, objetivo, generar_alterno,
             except Exception:
                 resultado = None
             if resultado and resultado[0] and not _es_borrador_vacio(nombre, codigo):
+                current = leer_archivo_ws(nombre)
+                if not current.get('ok') or current.get('truncado') or current.get('texto') != texto_original:
+                    tr.aviso(f'{nombre} cambió mientras se generaba la propuesta; no se sobrescribe.', paso)
+                    return False
                 registrar_catalogo()
                 res = registro.obtener('crear').ejecutar({'nombre': nombre, 'contenido': codigo + '\n', 'sobrescribir': True})
                 if res.ok:
-                    tr.aviso(f"Python regeneró {nombre} completo (candidato "
-                             f"{candidato_n}/{max_candidatos}) y Node lo "
-                             f"comprueba su sintaxis", paso)
+                    tr.aviso(f"Se aplicó la propuesta del modelo para {nombre} "
+                             f"(candidato {candidato_n}/{max_candidatos}) "
+                             f"tras comprobar su sintaxis", paso)
                     tr.verificacion(True, f"{nombre}: propuesta del modelo aplicada; "
                                     f"sintaxis válida, funcionalidad pendiente de pruebas", paso)
                     return True
@@ -1183,7 +1187,7 @@ def _regenerar_archivo_completo(nombre, error, objetivo, generar_alterno,
                                   else "sin verificación")
         tr.aviso(f"Candidato {candidato_n}/{max_candidatos} para {nombre} "
                  f"descartado: {fallo_anterior[:120]}", paso)
-    tr.aviso(f"Python no logró regenerar {nombre} con candidatos válidos; "
+    tr.aviso(f"El modelo no propuso candidatos válidos para {nombre}; "
              f"el archivo original se conserva", paso)
     return False
 
@@ -1199,26 +1203,37 @@ def _proponer_tras_accion_cortada(resultado, objetivo, generar, generar_alterno,
     match = re.search(r'"nombre"\s*:\s*("(?:[^"\\]|\\.)*")', text)
     if not match:
         return None
-    from utils.workspace import resolver_seguro
     try:
         name = json.loads(match.group(1))
-        path, _ = resolver_seguro(name)
     except (ValueError, TypeError):
         return None
-    if not path or not os.path.isfile(path) or not name.endswith(('.py', '.js')):
+    return _proponer_modulo_verificado(name,
+        'La acción estructurada agotó su salida. Propón el módulo directamente; la acción parcial no se ejecutó.',
+        objetivo, generar, generar_alterno, tr, paso, presupuesto, debe_detenerse)
+
+
+def _proponer_modulo_verificado(name, diagnostico, objetivo, generar, generar_alterno,
+                               tr, paso, presupuesto, debe_detenerse):
+    from utils.workspace import resolver_seguro
+    if _cumple(debe_detenerse):
+        return None
+    try:
+        path, _ = resolver_seguro(name)
+        if not path or not os.path.isfile(path) or not name.endswith(('.py', '.js')):
+            return None
+    except (OSError, ValueError, TypeError):
         return None
     uncertain = checkpoint.cargar()
     operations = list(uncertain.get('por_revisar') or []) + ([uncertain['pendiente']] if uncertain.get('pendiente') else [])
     if any(op.get('escritura') for op in operations):
         return None
-    reviewed = presupuesto.setdefault('acciones_cortadas_revisadas', [])
+    reviewed = presupuesto.setdefault('propuestas_modulo_revisadas', [])
     if name in reviewed:
         return None
     reviewed.append(name)
     before = _leer_texto_ws(name)
     from services.tools.verificador_js import buscar_html_referencia
-    if not _regenerar_archivo_completo(name,
-            'La acción estructurada agotó su salida. Propón el módulo directamente; la acción parcial no se ejecutó.',
+    if not _regenerar_archivo_completo(name, diagnostico,
             objetivo, generar_alterno, buscar_html_referencia(name), tr, paso,
             {**presupuesto, 'max_candidatos': 1}, debe_detenerse, generar=generar):
         return None
@@ -3130,6 +3145,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                                 if ok and nombre_archivo
                                 and "\n" not in nombre_archivo
                                 and len(nombre_archivo) <= 200 else None)
+                tocado_previamente = rel_real in archivos_tocados
                 if rel_real and rel_real not in archivos_tocados:
                     if nombre in ("crear", "editar", "agregar"):
                         # Solo ARCHIVOS cuentan como construcción: una carpeta
@@ -3204,6 +3220,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                             if restaurado:
                                 escritura_ok_paso = False
                                 archivos_rotos.pop(rel_real, None)
+                                if not tocado_previamente and rel_real in archivos_tocados:
+                                    archivos_tocados.remove(rel_real)
                                 res_str = (f'ERROR: edición revertida en {rel_real}: {ver[1][:300]}. '
                                            'Se restauró la versión anterior; el cambio solicitado NO está aplicado.')
                                 ultimo_resultado = res_str[:300]
@@ -3279,6 +3297,21 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                         archivos_rotos.pop(rel_real, None)
                         fallos_verif.pop(rel_real, None)
                         ultima_firma_error = None
+                    if not es_api and fallos_verif.get(rel_real, 0) >= 2 and not _cumple(debe_detenerse):
+                        proposed = _proponer_modulo_verificado(rel_real,
+                            'Dos ediciones fallaron la validación. Diagnóstico real: ' + str(ver[1]),
+                            objetivo, generar_medido, alterno_medido, tr, paso, presupuesto, debe_detenerse)
+                        if proposed:
+                            escritura_ok_paso = True
+                            if rel_real not in archivos_tocados:
+                                archivos_tocados.append(rel_real)
+                            archivos_rotos.pop(rel_real, None)
+                            fallos_verif.pop(rel_real, None)
+                            ultima_firma_error = None
+                            res_str = (f'REPARACIÓN ASISTIDA: {rel_real} contiene una propuesta independiente '
+                                       'del modelo, aplicada tras comprobar sintaxis. Falta comprobar funcionamiento y contratos.')
+                            ultimo_resultado = res_str[:300]
+                            resultados.append('[sistema] ' + res_str)
                 if not ok and nombre in ("crear", "editar", "agregar"):
                     # contenido largo atrapado en params malformados → rescate
                     for v in params.values():

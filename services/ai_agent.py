@@ -1475,18 +1475,17 @@ def _obtener_llm(modelo: str, temperatura: float, tiempo_memoria: str = KEEP_ALI
             if api_disponible(api):
                 modelo_api = (api["modelo_chat"] if rol_api == "chat"
                               else api["modelo_codigo"])
+                limite_salida = int(api.get('max_tokens') or 8192)
+                salida_api = min(max_tokens or limite_salida, limite_salida)
                 clave_api = ("api", rol_api, api["base_url"], api["api_key"],
-                             modelo_api, temperatura, max_tokens, repr(sorted(api.items())))
+                             modelo_api, temperatura, salida_api, repr(sorted(api.items())))
                 with _llm_cache_lock:
                     cliente = _llm_cache.get(clave_api)
                     if cliente is None:
-                        # max_tokens=None en la API deja el tope por defecto
-                        # del proveedor (DeepSeek: 4096) que TRUNCA respuestas
-                        # multi-archivo del agente; se sube a un techo seguro.
                         cliente = ClienteAPIOnline(
                             api_key=api["api_key"], base_url=api["base_url"],
                             modelo=modelo_api, temperature=temperatura,
-                            max_tokens=max_tokens or api.get("max_tokens", 8192),
+                            max_tokens=salida_api,
                             stop=STOP_API_CHAT if rol_api == "chat" else None,
                             timeout=api.get("timeout", 180),
                             parametros=api.get("parametros"),
@@ -1816,13 +1815,14 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
     from services.tools import asistente_local, protocolo
 
     es_api = isinstance(llm, ClienteAPIOnline)
+    rol_tools = 'codigo' if es_tecnico else 'chat'
     ajustes = obtener_ajustes(config)
     from services.local_model import ClienteLocal
     if es_api:
         from services.tools.catalogo import registrar_catalogo
         from services.tools.registro import esquemas_nativos
         registrar_catalogo()
-        if obtener_config_api("codigo").get("tools_nativas", "auto") != "no":
+        if obtener_config_api(rol_tools).get("tools_nativas", "auto") != "no":
             llm = llm.con_tools(esquemas_nativos())
     prompt_tools = _prompt_tools(es_api=es_api, guiado=not es_api and isinstance(llm, ClienteLocal) and ajustes['acciones_estructuradas'])
     scratch = ([{"role": "system", "content": prompt_tools}]
@@ -1839,10 +1839,8 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
         else:
             scratch.append({"role": "user", "content": getattr(m, "content", "")})
 
-    # Guarda anti-fuga por PASO. NO se limita la cantidad de texto generado:
-    # limitar los caracteres cortaba a mitad las respuestas largas (archivos
-    # grandes) y obligaba a reescribir todo. Solo queda un techo de tiempo,
-    # muy holgado, para cortar una generación realmente degenerada.
+    # Presupuesto de salida por turno y continuaciones acotadas por metadatos;
+    # el watchdog de tiempo también permanece cancelable.
     ajustes = obtener_ajustes(config)
     MAX_SEGUNDOS_PASO = 3600.0
     from services.session_checkpoint import objetivo_proyecto
@@ -1851,7 +1849,7 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                           if original != objetivo else objetivo)
 
     def _generar(msgs):
-        api_cfg = obtener_config_api('codigo') if es_api else {}
+        api_cfg = obtener_config_api(rol_tools) if es_api else {}
         context = api_cfg.get('context_window', 32768) if es_api else ajustes['codigo_ctx']
         output = (llm.max_tokens or 8192) if es_api else ajustes['codigo_salida']
         agent_turn = any(m.get('role') == 'system' and m.get('content') == prompt_tools for m in msgs)
@@ -1925,7 +1923,7 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
     def _generar_alterno(msgs):
         if llm_alterno is None:
             return _generar(msgs)
-        api_cfg = obtener_config_api('codigo') if es_api else {}
+        api_cfg = obtener_config_api(rol_tools) if es_api else {}
         context = api_cfg.get('context_window', 32768) if es_api else ajustes['codigo_ctx']
         output = (llm.max_tokens or 8192) if es_api else ajustes['codigo_salida']
         msgs = preparar_contexto(msgs, context, output, tools=llm.tools if es_api else None, objetivo=objetivo_contextual)
@@ -1962,7 +1960,7 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             scratch, _generar, emitir=traza_cb, pedir_permiso=permiso_cb,
             objetivo=objetivo_contextual, debe_detenerse=debe_detenerse,
             max_pasos=max_pasos, generar_alterno=_generar_alterno,
-            es_api=es_api, es_codigo=es_tecnico if requiere_cambios is None else requiere_cambios,
+            es_api=es_api, es_codigo=bool(es_tecnico and requiere_cambios is not False),
             revisar_visual_cb=revisar_visual_cb if ajustes["revision_visual"] else None)
     finally:
         # No dejar servidores/procesos huérfanos al terminar el turno.
@@ -1978,7 +1976,7 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             pass
     respuesta = protocolo.limpiar_bloques(res.get("respuesta", "") or "").strip()
 
-    # AUTO-CONTINUACIÓN ILIMITADA: si el bloque ``` quedó abierto, sigue.
+    # Continuación acotada si quedó una cerca de código abierta.
     if respuesta and asistente_local.cerca_abierta(respuesta):
         def _gen_cont(ancla):
             lc = [
@@ -2655,7 +2653,7 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     ajustes = obtener_ajustes(config)
     num_ctx_final = ajustes['codigo_ctx'] if (es_tecnico or _usar_tools) else ajustes['chat_ctx']
     if es_tecnico or _usar_tools:
-        max_tokens_respuesta = ajustes['codigo_salida'] if not rol_api else obtener_config_api('codigo').get('max_tokens', 8192)
+        max_tokens_respuesta = ajustes['codigo_salida'] if not rol_api else obtener_config_api(rol_api).get('max_tokens', 8192)
     llm = _obtener_llm(
         modelo_elegido, temperatura_final, KEEP_ALIVE, penalizacion,
         max_tokens_respuesta, num_ctx_final, respuesta_larga_solicitada)

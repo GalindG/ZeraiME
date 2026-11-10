@@ -182,6 +182,18 @@ class AcceptanceRegressions(TestCase):
                 generate, '', traza.Traza(guardar_log=False), 1, {'max_candidatos': 1}))
             self.assertEqual(leer_archivo_ws('module.py')['texto'], proposal)
 
+    def test_module_proposal_does_not_overwrite_an_edit_made_during_generation(self):
+        from services.tools import bucle, traza
+        from utils.workspace import crear_archivo_ws, leer_archivo_ws
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear('concurrent-source', td, {})):
+            crear_archivo_ws('value.py', 'value = 1\n')
+            def generate(_):
+                crear_archivo_ws('value.py', 'value = 3\n', sobrescribir=True)
+                return 'value = 2\n'
+            self.assertFalse(bucle._regenerar_archivo_completo('value.py', 'corrige', 'conserva trabajo',
+                generate, '', traza.Traza(guardar_log=False), 1, {'max_candidatos': 1}))
+            self.assertEqual(leer_archivo_ws('value.py')['texto'], 'value = 3\n')
+
     def test_unknown_write_outcome_blocks_automatic_module_proposal(self):
         from services.generation import ResultadoGeneracion
         from services import session_checkpoint as checkpoint
@@ -226,6 +238,28 @@ class AcceptanceRegressions(TestCase):
                 self.assertEqual(len(seen), 3)
                 self.assertEqual(leer_archivo_ws('value.py')['texto'], 'value = 2\n')
                 self.assertEqual(result['respuesta'], 'Cambio corregido y aplicado.')
+
+    def test_repeated_invalid_edits_can_yield_a_validated_independent_proposal(self):
+        from services.tools import bucle, cache_proyecto as cache
+        from utils.workspace import crear_archivo_ws, leer_archivo_ws
+        with tempfile.TemporaryDirectory() as td, patch('utils.workspace.ruta_base', return_value=td):
+            sid = cache.nueva_sesion()
+            with usar(RunContext.crear(sid, td, {})):
+                crear_archivo_ws('value.py', 'value = 1\n')
+                cache.guardar_sesion({'archivos': ['value.py']})
+                turns = iter(['[TOOL: editar | nombre: value.py | lineas: 1-1 | nuevo: if:]',
+                    '[TOOL: editar | nombre: value.py | lineas: 1-1 | nuevo: if:]',
+                    'value = 2\n', 'Cambio guardado para comprobar.'])
+                calls = []
+                def generate(messages):
+                    calls.append(messages)
+                    return next(turns)
+                with patch.object(bucle, '_puerta_de_calidad', return_value=[]):
+                    result = bucle.ejecutar_tarea([], generate, objetivo='corrige value.py', es_codigo=True, max_pasos=4)
+                self.assertEqual(len(calls), 4)
+                self.assertEqual(leer_archivo_ws('value.py')['texto'], 'value = 2\n')
+                self.assertIn('Dos ediciones fallaron', calls[2][-1]['content'])
+                self.assertEqual(result['respuesta'], 'Cambio guardado para comprobar.')
 
     def test_editing_context_refreshes_line_numbers_after_a_change(self):
         from services.tools import bucle, cache_proyecto as cache
@@ -277,6 +311,26 @@ class AcceptanceRegressions(TestCase):
                 self.assertIn('pendiente', result['respuesta'])
                 self.assertNotIn('Listo', result['respuesta'])
                 self.assertEqual(session_checkpoint.cargar()['estado'], 'pendiente')
+
+    def test_a_reverted_edit_is_not_reported_as_a_confirmed_change(self):
+        from services.tools import bucle, cache_proyecto as cache
+        from services.tools.plan import Plan
+        from utils.workspace import crear_archivo_ws, leer_archivo_ws
+        with tempfile.TemporaryDirectory() as td, patch('utils.workspace.ruta_base', return_value=td):
+            sid = cache.nueva_sesion()
+            with usar(RunContext.crear(sid, td, {})):
+                crear_archivo_ws('value.py', 'value = 1\n')
+                cache.guardar_sesion({'archivos': ['value.py']})
+                cache.marcar_continuacion()
+                plan = Plan.from_dict({'items': [{'texto': 'Crear value.py', 'hecho': True}]})
+                turns = iter(['[TOOL: editar | nombre: value.py | lineas: 1-1 | nuevo: if:]', 'Listo, modificado correctamente.'])
+                with patch.object(bucle, '_puerta_de_calidad', return_value=[]):
+                    result = bucle.ejecutar_tarea([], lambda _: next(turns), objetivo='corrige value.py',
+                        es_codigo=True, plan=plan, max_pasos=3)
+                self.assertEqual(leer_archivo_ws('value.py')['texto'], 'value = 1\n')
+                self.assertEqual(result['archivos'], [])
+                self.assertIn('pendiente', result['respuesta'])
+                self.assertNotIn('Listo', result['respuesta'])
 
     def test_completed_historical_plan_does_not_end_a_new_change_after_one_write(self):
         from services.tools import bucle, cache_proyecto as cache
