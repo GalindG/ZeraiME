@@ -22,6 +22,7 @@ class CuadroRapido:
         self.traza = []
         self.atajo = None
         self.pantalla = None
+        self.orden = None
         self.oculto = True
         self.ventana = ctk.CTkToplevel(root)
         self.ventana.withdraw()
@@ -175,6 +176,8 @@ class CuadroRapido:
             self.atajo.cerrar()
         if self.pantalla:
             self.pantalla.cerrar()
+        if self.orden:
+            self.orden.cerrar()
 
     def _cambiar_api(self):
         rol = "chat" if self.modo.get() == "Chat" else "codigo"
@@ -305,7 +308,14 @@ class CuadroRapido:
         menu = tk.Menu(self.ventana, tearoff=False)
         menu.add_command(label="Preguntar", command=self.mostrar)
         menu.add_command(label="Mirar pantalla", command=self.mirar_pantalla)
+        menu.add_command(label="Ordenar carpeta", command=self.ordenar_carpeta)
+        from services.orden_carpetas import recuperables
+        from utils.paths_utils import carpeta_datos
+        for diario in list(recuperables(carpeta_datos("operaciones_carpetas")))[:8]:
+            menu.add_command(label=f"Recuperar · {Path(diario[1]['carpeta']).name}",
+                             command=lambda d=diario: self.ordenar_carpeta(d))
         menu.add_command(label="Revisar código", command=self.revisar_codigo)
+        menu.add_command(label="Ajustes del avatar", command=self.ajustes_avatar)
         menu.add_command(label="Ajustes del cuadro", command=self.ajustes)
         menu.tk_popup(self.ventana.winfo_pointerx(), self.ventana.winfo_pointery())
 
@@ -316,11 +326,81 @@ class CuadroRapido:
             return
         self.pantalla = PanelPantalla(self, getattr(self.root, "ultima_ventana_externa", None))
 
+    def ordenar_carpeta(self, diario=None):
+        from view.orden_panel import PanelOrden
+        if self.orden:
+            self.orden.ventana.lift()
+            return
+        self.orden = PanelOrden(self, diario)
+
     def revisar_codigo(self):
         self.modo.set("Código")
         self._actualizar_modo()
         self.mostrar()
         self.adjuntar()
+
+    def ajustes_avatar(self):
+        from PIL import Image
+        from model.avatar_assets import cargar_cuadros, importar_avatar, manifest
+        from view.avatar_widget import RUTA_AVATARES_DIR, listar_avatares, ruta_carpeta_avatar
+
+        avatar = self.root.avatar
+        ventana = ctk.CTkToplevel(self.ventana)
+        ventana.title("Avatar de escritorio")
+        ventana.geometry("440x370")
+        ventana.attributes("-topmost", True)
+        opciones = ctk.CTkComboBox(ventana, values=listar_avatares(), state="readonly")
+        opciones.set(avatar.nombre_avatar or "Zerai_Mini")
+        opciones.pack(fill="x", padx=14, pady=(12, 4))
+        vista = ctk.CTkLabel(ventana, text="")
+        vista.pack(pady=4)
+        aviso = ctk.CTkLabel(ventana, text="")
+        aviso.pack()
+
+        def previsualizar(nombre):
+            carpeta = ruta_carpeta_avatar(nombre)
+            try:
+                datos = manifest(carpeta)
+                if datos:
+                    imagen = cargar_cuadros(carpeta, datos, "reposo", 120)[0]
+                else:
+                    with Image.open(Path(carpeta) / "cuerpo.png") as original:
+                        original.thumbnail((120, 120))
+                        imagen = original.copy()
+                vista.configure(image=ctk.CTkImage(imagen, size=imagen.size), text="")
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                aviso.configure(text=str(exc))
+        opciones.configure(command=previsualizar)
+        previsualizar(opciones.get())
+
+        def importar(carpeta=False):
+            origen = (filedialog.askdirectory(parent=ventana, title="Carpeta de sprites PNG")
+                      if carpeta else filedialog.askopenfilename(parent=ventana, filetypes=[("GIF", "*.gif")]))
+            if origen:
+                try:
+                    nombre = importar_avatar(origen, RUTA_AVATARES_DIR)
+                    opciones.configure(values=listar_avatares())
+                    opciones.set(nombre)
+                    previsualizar(nombre)
+                except (ValueError, OSError) as exc:
+                    aviso.configure(text=str(exc))
+        fila = ctk.CTkFrame(ventana, fg_color="transparent")
+        fila.pack(pady=4)
+        ctk.CTkButton(fila, text="Importar GIF", command=importar).pack(side="left", padx=4)
+        ctk.CTkButton(fila, text="Importar sprites", command=lambda: importar(True)).pack(side="left", padx=4)
+        escala = ctk.CTkSlider(ventana, from_=0.55, to=1.4)
+        escala.set(self.config.get("avatar_escala", 1))
+        escala.pack(fill="x", padx=14, pady=8)
+        reducido = ctk.BooleanVar(value=bool(self.config.get("movimiento_reducido")))
+        ctk.CTkCheckBox(ventana, text="Movimiento reducido", variable=reducido).pack()
+
+        def aplicar():
+            self.config["avatar_activo"] = opciones.get()
+            self.config["movimiento_reducido"] = bool(reducido.get())
+            avatar.nombre_avatar = opciones.get()
+            avatar.escala(escala.get())
+            ventana.destroy()
+        ctk.CTkButton(ventana, text="Usar avatar", command=aplicar).pack(pady=8)
 
     def estado(self, texto):
         self.estado_label.configure(text=texto)
@@ -334,6 +414,10 @@ class CuadroRapido:
     def evento(self, ev):
         if ev.get("tipo") in ("tool_inicio", "tool_fin", "verificacion", "plan", "diff", "aviso"):
             self.traza.append(ev)
+        avatar = getattr(self.root, "avatar", None)
+        if avatar and ev.get("tipo") == "tool_inicio":
+            nombre = ev.get("nombre", "")
+            avatar.gesto("buscar" if nombre.startswith(("leer", "buscar", "localizar")) else "codigo")
 
     def mostrar_actividad(self):
         from pprint import pformat
@@ -368,6 +452,15 @@ class CuadroRapido:
         if texto:
             mostrar_markdown(self.lectura, texto, self.copiar)
             self._desplegar_resultado()
+            avatar = getattr(self.root, "avatar", None)
+            if avatar:
+                from model.markdown_blocks import bloques_markdown
+                codigo = any(b.lenguaje is not None for b in bloques_markdown(texto))
+                avatar.gesto("codigo" if codigo else "hablar")
+                breve = "El código está listo" if codigo else " ".join(texto.split())
+                if len(breve) > 42:
+                    breve = breve[:39].rstrip() + "…"
+                avatar.decir(breve, self.mostrar)
         else:
             self.resultado.pack_forget()
 

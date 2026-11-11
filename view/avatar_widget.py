@@ -1,8 +1,11 @@
 import os
 import tkinter as tk
+from pathlib import Path
 from PIL import Image, ImageTk
 from math import hypot
+from model.avatar_assets import INCLUIDO, manifest
 from utils.paths_utils import get_appdata_dir
+from view.sprite_avatar import SpriteAvatar
 
 APPDATA_DIR = get_appdata_dir()
 RUTA_AVATARES_DIR = os.path.join(APPDATA_DIR, "Avatares")
@@ -16,7 +19,7 @@ PROFUNDIDAD_TASKBAR_PX = 5
 RADIO_MOVIMIENTO_PUPILA = 9
 DISTANCIA_MIRADA_MAX_PX = 500
 INTERVALO_PARPADEO_BOCA_MS = 160
-INTERVALO_ANIMACION_PUPILA_MS = 16
+INTERVALO_ANIMACION_PUPILA_MS = 40
 FACTOR_SUAVIZADO_PUPILA = 0.25
 
 FACTOR_PUPILA_ARRIBA = 0.20
@@ -40,23 +43,28 @@ AMORTIGUACION_BOBBING = 0.72
 COLOR_TRANSPARENTE_AVATAR = "#020103"
 
 def listar_avatares() -> list:
-    if not os.path.isdir(RUTA_AVATARES_DIR):
-        return []
-    resultado = []
-    for nombre in sorted(os.listdir(RUTA_AVATARES_DIR)):
-        carpeta = os.path.join(RUTA_AVATARES_DIR, nombre)
-        if os.path.isdir(carpeta) and os.path.exists(os.path.join(carpeta, ARCHIVO_CUERPO)):
-            resultado.append(nombre)
-    return resultado
+    resultado = {INCLUIDO.name} if (INCLUIDO / "avatar.json").is_file() else set()
+    for carpeta in Path(RUTA_AVATARES_DIR).glob("*"):
+        if carpeta.is_dir() and any((carpeta / archivo).is_file()
+                                    for archivo in (ARCHIVO_CUERPO, "avatar.json")):
+            resultado.add(carpeta.name)
+    return sorted(resultado)
 
 def ruta_carpeta_avatar(nombre_avatar: str) -> str:
+    if nombre_avatar == INCLUIDO.name and not (Path(RUTA_AVATARES_DIR) / nombre_avatar / "avatar.json").is_file():
+        return str(INCLUIDO)
     return os.path.join(RUTA_AVATARES_DIR, nombre_avatar)
 
 class VentanaAvatar:
     def __init__(self, root, nombre_avatar: str, x_inicial: int, y_inicial: int):
         self.root = root
         self.nombre_avatar = None
-        self._tamano = root.esc(TAMANO_AVATAR)
+        self._tamano = root.esc(TAMANO_AVATAR * float(root.config.get("avatar_escala", 1)))
+        self._sprite = None
+        self._viaje = None
+        self._mirada = 0
+        self._globo = None
+        self._globo_timer = None
         self._radio_pupila = root.esc(RADIO_MOVIMIENTO_PUPILA)
         self._distancia_max = root.esc(DISTANCIA_MIRADA_MAX_PX)
 
@@ -125,9 +133,13 @@ class VentanaAvatar:
         self._arrastre = {"x0": 0, "y0": 0, "v_x0": 0, "v_y0": 0}
         self.canvas.bind("<Button-1>", self._iniciar_arrastre)
         self.canvas.bind("<B1-Motion>", self._arrastrar)
+        self.canvas.bind("<ButtonRelease-1>", self._guardar_posicion)
 
         self.ventana.deiconify()
         self.cambiar_avatar(nombre_avatar)
+        posicion = self.root.config.get("avatar_posicion")
+        if isinstance(posicion, list) and len(posicion) == 2:
+            self._ubicar(*posicion)
         self._animar_avatar()
 
     def _actualizar_capa_canvas(self, item_id, imagen):
@@ -139,6 +151,8 @@ class VentanaAvatar:
     def cambiar_avatar(self, nombre_avatar: str):
         self.nombre_avatar = nombre_avatar
         carpeta = ruta_carpeta_avatar(nombre_avatar) if nombre_avatar else None
+        self._sprite = None
+        self._viaje = None
         print(f"[Avatar] Cambiando a '{nombre_avatar}' -> carpeta: {carpeta}")
 
         if not carpeta or not os.path.isdir(carpeta):
@@ -153,6 +167,19 @@ class VentanaAvatar:
             self._actualizar_capa_canvas(self.id_pupilas, None)
             self._actualizar_capa_canvas(self.id_boca, None)
             return
+
+        try:
+            datos = manifest(carpeta)
+            if datos:
+                for item in (self.id_cuerpo, self.id_fondo_ojos, self.id_pupilas, self.id_boca):
+                    self._actualizar_capa_canvas(item, None)
+                    self.canvas.coords(item, 0, 0)
+                self._cache_boca = {}
+                self._sprite = SpriteAvatar(carpeta, datos, self.canvas, self.id_cuerpo, self._tamano)
+                self._sprite.actualizar(self._mirada)
+                return
+        except (KeyError, OSError, ValueError, TypeError) as exc:
+            print(f"[Avatar] No se pudo cargar la animación: {exc}")
 
         self._cache_cuerpo = self._generar_cache_rotaciones(carpeta, ARCHIVO_CUERPO)
         self._actualizar_capa_canvas(self.id_cuerpo, self._cache_cuerpo.get(0))
@@ -226,6 +253,9 @@ class VentanaAvatar:
         return max(-ANGULO_INCLINACION_MAX_GRADOS, min(ANGULO_INCLINACION_MAX_GRADOS, angulo))
 
     def actualizar_mirada(self, cursor_x: int, cursor_y: int):
+        self._mirada = (cursor_x - self.ventana.winfo_x() - self._tamano / 2) / max(1, self._tamano / 3)
+        if self._sprite or self.root.config.get("movimiento_reducido"):
+            return
         cx = self.ventana.winfo_x() + self._tamano // 2
         cy = self.ventana.winfo_y() + self._tamano // 2
         dx, dy = cursor_x - cx, cursor_y - cy
@@ -255,6 +285,24 @@ class VentanaAvatar:
         self._angulo_objetivo = -proporcion_x * ANGULO_INCLINACION_MAX_GRADOS
 
     def _animar_avatar(self):
+        self._after_animacion = None
+        if not self._visible:
+            return
+        reducido = bool(self.root.config.get("movimiento_reducido"))
+        if self._sprite:
+            if self._viaje and not reducido:
+                origen, destino, paso, accion = self._viaje
+                paso += 1
+                self._ubicar(*(a + (b - a) * paso / 4 for a, b in zip(origen, destino)))
+                self._viaje = (origen, destino, paso, accion) if paso < 4 else None
+                if paso >= 4:
+                    self._sprite.gesto(accion)
+            self._sprite.actualizar(self._mirada, reducido, self._hablando)
+            self._after_animacion = self.ventana.after(200, self._animar_avatar)
+            return
+        if reducido:
+            self._after_animacion = self.ventana.after(200, self._animar_avatar)
+            return
         self._offset_pupila_x += (self._objetivo_pupila_x - self._offset_pupila_x) * FACTOR_SUAVIZADO_PUPILA
         self._offset_pupila_y += (self._objetivo_pupila_y - self._offset_pupila_y) * FACTOR_SUAVIZADO_PUPILA
 
@@ -294,6 +342,10 @@ class VentanaAvatar:
         self._after_animacion = self.ventana.after(INTERVALO_ANIMACION_PUPILA_MS, self._animar_avatar)
 
     def hablar_iniciar(self):
+        if self._sprite:
+            self._hablando = True
+            self.gesto("hablar")
+            return
         if self._hablando or not self._cache_boca:
             return
         self._hablando = True
@@ -301,6 +353,8 @@ class VentanaAvatar:
 
     def hablar_detener(self):
         self._hablando = False
+        if self._sprite:
+            self.gesto("reposo")
         if self._after_boca is not None:
             try:
                 self.ventana.after_cancel(self._after_boca)
@@ -326,11 +380,106 @@ class VentanaAvatar:
             self.canvas.itemconfig(self.id_boca, state="hidden")
 
     def set_visible(self, visible: bool):
+        if self._visible == visible:
+            return
         self._visible = visible
         if visible:
             self.ventana.deiconify()
+            self._animar_avatar()
         else:
+            if self._after_animacion:
+                self.ventana.after_cancel(self._after_animacion)
+                self._after_animacion = None
             self.ventana.withdraw()
+            if self._globo:
+                self._globo.withdraw()
+
+    def gesto(self, accion, destino=None):
+        if not self._sprite or self.root.config.get("movimiento_reducido"):
+            return
+        if destino is None and accion == "abrir":
+            destino = (self.ventana.winfo_x() - self.root.esc(18), self.ventana.winfo_y())
+        if destino is not None:
+            origen = (self.ventana.winfo_x(), self.ventana.winfo_y())
+            self._viaje = (origen, destino, 0, accion)
+            self._sprite.gesto("caminar")
+        else:
+            self._sprite.gesto(accion)
+
+    def acompanar(self, accion, objetivo=None):
+        destino = None
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            user32 = ctypes.windll.user32
+            rect = wintypes.RECT()
+            if accion == "volumen":
+                user32.FindWindowW.restype = wintypes.HWND
+                barra = user32.FindWindowW("Shell_TrayWnd", None)
+                if barra and user32.GetWindowRect(wintypes.HWND(barra), ctypes.byref(rect)):
+                    destino = (rect.right - self._tamano - self.root.esc(55), rect.top - self._tamano)
+            elif objetivo and user32.GetWindowRect(wintypes.HWND(objetivo.hwnd), ctypes.byref(rect)):
+                y = (rect.top + rect.bottom - self._tamano) // 2
+                if rect.right + self._tamano <= self.root._ancho_pantalla:
+                    destino = (rect.right, y)
+                elif rect.left >= self._tamano:
+                    destino = (rect.left - self._tamano, y)
+        self.gesto(accion, destino)
+
+    def decir(self, texto, abrir):
+        if not self._visible:
+            return
+        import customtkinter as ctk
+        from view.temas import obtener_tema
+        tema = obtener_tema(self.root.config)
+        if self._globo is None:
+            self._globo = ctk.CTkToplevel(self.ventana)
+            self._globo.overrideredirect(True)
+            self._globo.attributes("-topmost", True)
+            self._globo_texto = ctk.CTkButton(self._globo, width=230, height=44,
+                                             corner_radius=tema.radio, command=abrir)
+            self._globo_texto.pack(fill="both", expand=True, padx=4, pady=4)
+        self._globo.configure(fg_color=tema.superficie)
+        self._globo_texto.configure(text=texto, fg_color=tema.acento, text_color=tema.sobre_acento)
+        self._colocar_globo()
+        self._globo.deiconify()
+        self._globo.lift()
+        if self._globo_timer:
+            self.ventana.after_cancel(self._globo_timer)
+        def ocultar():
+            self._globo_timer = None
+            self._globo.withdraw()
+        self._globo_timer = self.ventana.after(8000, ocultar)
+
+    def _colocar_globo(self):
+        if self._globo is None:
+            return
+        x = self.ventana.winfo_x()
+        y = self.ventana.winfo_y()
+        x = x + self._tamano if x + self._tamano + 240 <= self.root._ancho_pantalla else max(0, x - 240)
+        self._globo.geometry(f"238x54+{x}+{max(0, y + 16)}")
+
+    def _ubicar(self, x, y):
+        x = max(0, min(int(x), self.root._ancho_pantalla - self._tamano))
+        y = max(0, min(int(y), self.root._alto_pantalla - self._tamano))
+        self.ventana.geometry(f"{self._tamano}x{self._tamano}+{x}+{y}")
+        self._colocar_globo()
+
+    def _guardar_posicion(self, _evento=None):
+        from model.config_manager import guardar_configuracion
+        posicion = [self.ventana.winfo_x(), self.ventana.winfo_y()]
+        if self.root.config.get("avatar_posicion") != posicion:
+            self.root.config["avatar_posicion"] = posicion
+            guardar_configuracion(self.root.config)
+
+    def escala(self, valor):
+        self.root.config["avatar_escala"] = max(0.55, min(float(valor), 1.4))
+        self._tamano = self.root.esc(TAMANO_AVATAR * self.root.config["avatar_escala"])
+        self.canvas.configure(width=self._tamano, height=self._tamano)
+        self._ubicar(self.ventana.winfo_x(), self.ventana.winfo_y())
+        self.cambiar_avatar(self.nombre_avatar)
+        from model.config_manager import guardar_configuracion
+        guardar_configuracion(self.root.config)
 
     def set_escuchando(self, activo: bool):
         self._escuchando = bool(activo)
@@ -342,6 +491,7 @@ class VentanaAvatar:
         return self._visible
 
     def _iniciar_arrastre(self, event):
+        self._viaje = None
         self._arrastre["x0"] = event.x_root
         self._arrastre["y0"] = event.y_root
         self._arrastre["v_x0"] = self.ventana.winfo_x()
@@ -349,11 +499,5 @@ class VentanaAvatar:
 
     def _arrastrar(self, event):
         dx = event.x_root - self._arrastre["x0"]
-        nuevo_x = self._arrastre["v_x0"] + dx
-
-        ancho_pantalla = self.root._ancho_pantalla
-        alto_pantalla = self.root._alto_pantalla
-        nuevo_x = max(0, min(nuevo_x, ancho_pantalla - self._tamano))
-        nuevo_y = alto_pantalla - self._tamano + self._profundidad_taskbar
-
-        self.ventana.geometry(f"{self._tamano}x{self._tamano}+{nuevo_x}+{nuevo_y}")
+        dy = event.y_root - self._arrastre["y0"]
+        self._ubicar(self._arrastre["v_x0"] + dx, self._arrastre["v_y0"] + dy)

@@ -591,7 +591,6 @@ class InterfazZerai(ctk.CTk):
             cajon.actualizar_hover_por_posicion(x, y)
         if hasattr(self, "avatar") and self._avatar_visible:
             self.avatar.actualizar_mirada(x, y)
-            _forzar_topmost_real(self.avatar.ventana.winfo_id())
         self.after(INTERVALO_HOVER_MS, self._monitorear_hover)
 
     def _actualizar_geometria(self):
@@ -761,6 +760,10 @@ class InterfazZerai(ctk.CTk):
         self.caja_rapida.aplicar_tema()
         for cajon in self._cajones:
             aplicar_chat(cajon.frame_panel, tema)
+        avatar = getattr(self, "avatar", None)
+        if avatar and avatar._globo is not None:
+            avatar._globo.configure(fg_color=tema.superficie)
+            avatar._globo_texto.configure(fg_color=tema.acento, text_color=tema.sobre_acento)
         if guardar:
             guardar_configuracion(self.config)
 

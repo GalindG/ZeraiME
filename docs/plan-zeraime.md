@@ -45,6 +45,12 @@ La ruta multimodal se verificó con un proveedor de prueba. El perfil real de
 este equipo admite texto, por lo que la prueba multimodal real sigue pendiente.
 Regresión completa: 811 pruebas, 802 aprobadas, 0 fallos y 9 omisiones, 159,94 s.
 
+**Fases 3 y 4.** Paquete Zerai Mini con dos atlas transparentes de cuatro
+cuadros por gesto, instalados junto al avatar original. Se verificaron la
+importación GIF, la conciliación de un movimiento interrumpido y el conflicto
+ante cambios externos. Regresión completa: 815 pruebas, 806 aprobadas,
+0 fallos y 9 omisiones, 189,19 s.
+
 ## Pendientes del Constructor API
 
 La creación y la ampliación de la app de tareas con DeepSeek ya pasaron el

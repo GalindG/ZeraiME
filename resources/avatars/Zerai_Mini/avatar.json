@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "tipo": "atlas",
+  "fps": 5,
+  "mirada": true,
+  "acciones": {
+    "reposo": {"archivo": "base.png", "columnas": 4, "filas": 4, "fila": 0},
+    "caminar": {"archivo": "base.png", "columnas": 4, "filas": 4, "fila": 1},
+    "abrir": {"archivo": "base.png", "columnas": 4, "filas": 4, "fila": 2},
+    "hablar": {"archivo": "base.png", "columnas": 4, "filas": 4, "fila": 3},
+    "codigo": {"archivo": "base.png", "columnas": 4, "filas": 4, "fila": 3},
+    "saludar": {"archivo": "gestos.png", "columnas": 4, "filas": 5, "fila": 0},
+    "exito": {"archivo": "gestos.png", "columnas": 4, "filas": 5, "fila": 0},
+    "buscar": {"archivo": "gestos.png", "columnas": 4, "filas": 5, "fila": 1},
+    "ordenar": {"archivo": "gestos.png", "columnas": 4, "filas": 5, "fila": 2},
+    "volumen": {"archivo": "gestos.png", "columnas": 4, "filas": 5, "fila": 3},
+    "molesta": {"archivo": "gestos.png", "columnas": 4, "filas": 5, "fila": 4},
+    "error": {"archivo": "gestos.png", "columnas": 4, "filas": 5, "fila": 4}
+  }
+}
