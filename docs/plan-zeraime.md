@@ -39,6 +39,12 @@ los resultados y las omisiones por separado.
 bloques verificados con widgets reales. Regresión completa: 808 pruebas,
 799 aprobadas, 0 fallos y 9 omisiones, 167,28 s.
 
+**Fase 2.** DeepSeek editó el módulo adjunto y sus pruebas desde el cuadro con
+el chat cerrado. El validador independiente y los diffs pasaron (56,34 s).
+La ruta multimodal se verificó con un proveedor de prueba. El perfil real de
+este equipo admite texto, por lo que la prueba multimodal real sigue pendiente.
+Regresión completa: 811 pruebas, 802 aprobadas, 0 fallos y 9 omisiones, 159,94 s.
+
 ## Pendientes del Constructor API
 
 La creación y la ampliación de la app de tareas con DeepSeek ya pasaron el

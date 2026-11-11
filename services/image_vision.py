@@ -223,10 +223,11 @@ def _api_vision_activa():
 
 
 
-def _descripcion_via_api(ruta_imagen, prompt=PROMPT_DESCRIPCION, tamano_maximo=TAMANO_MAXIMO_IMAGEN, max_tokens=400):
+def _descripcion_via_api(ruta_imagen, prompt=PROMPT_DESCRIPCION, tamano_maximo=TAMANO_MAXIMO_IMAGEN, max_tokens=400,
+                         perfil=None):
     from model.constantes import obtener_config_api
     from services.api_client import ClienteAPIOnline
-    cfg = obtener_config_api('vision')
+    cfg = perfil if perfil is not None else obtener_config_api('vision')
     if not cfg.get('vision'):
         return ''
     image = _codificar_imagen_base64(ruta_imagen, tamano_maximo)
@@ -237,8 +238,40 @@ def _descripcion_via_api(ruta_imagen, prompt=PROMPT_DESCRIPCION, tamano_maximo=T
         return client.stream([{'role': 'user', 'content': [{'type': 'text', 'text': prompt},
             {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + image}}]}], None, debe_detenerse=cancelado).content
     except Exception as exc:
+        if perfil is not None:
+            raise
         print('[VISION-API] análisis no disponible:', type(exc).__name__)
         return '' 
+
+
+def preparar_vision(rol, api):
+    """Resuelve la capacidad antes de enviar datos o de cargar un modelo local."""
+    from model.provider_config import api_disponible, obtener_config_api
+    from model.runtime_settings import obtener_ajustes
+    if api:
+        for destino in (rol, "vision"):
+            cfg = obtener_config_api(destino)
+            if cfg.get("vision") and api_disponible(cfg):
+                modelo = cfg.get("modelo_vision") or cfg.get("modelo_codigo" if destino == "codigo" else "modelo_chat")
+                return {**cfg, "modelo_vision": modelo}
+        raise ValueError("Selecciona un perfil API con visión en Configuración API.")
+    if not obtener_ajustes()["vision_local"]:
+        raise ValueError("La visión local está desactivada en Recursos del agente.")
+    if not _modelo_vision_existe():
+        raise ValueError("El modelo de visión local configurado no está instalado.")
+    return None
+
+
+def analizar_imagen_elegida(ruta, pregunta, perfil):
+    prompt = pregunta.strip() or "Describe en español lo que se ve en la imagen."
+    if perfil is not None:
+        texto = _descripcion_via_api(ruta, prompt=prompt, tamano_maximo=1536,
+                                     max_tokens=min(800, perfil.get("max_tokens", 800)), perfil=perfil)
+    else:
+        texto = analizar_imagen(ruta, prompt=prompt, tamano_maximo=TAMANO_MAXIMO_IMAGEN)
+    if not texto.strip():
+        raise ValueError("El modelo de visión no devolvió una respuesta.")
+    return texto
 
 
 

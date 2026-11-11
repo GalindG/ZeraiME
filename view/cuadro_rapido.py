@@ -1,5 +1,6 @@
 """Cuadro de escritorio, conectado a la misma ejecución que el chat."""
 from pathlib import Path
+import os
 import tkinter as tk
 from tkinter import filedialog
 
@@ -20,6 +21,7 @@ class CuadroRapido:
         self.respuesta = ""
         self.traza = []
         self.atajo = None
+        self.pantalla = None
         self.oculto = True
         self.ventana = ctk.CTkToplevel(root)
         self.ventana.withdraw()
@@ -89,6 +91,11 @@ class CuadroRapido:
         self.parcial = None
         self.aplicar_tema()
         self.registrar_atajo(self.config.get("atajo_cuadro") or "Ctrl+Alt+Espacio")
+        try:
+            import windnd
+            windnd.hook_dropfiles(self.ventana, func=self._archivos_soltaban)
+        except (ImportError, OSError, tk.TclError):
+            pass
 
     def _boton(self, padre, texto, comando, side="left"):
         boton = ctk.CTkButton(padre, text=texto, width=65, height=26, command=comando)
@@ -166,6 +173,8 @@ class CuadroRapido:
     def cerrar(self):
         if self.atajo:
             self.atajo.cerrar()
+        if self.pantalla:
+            self.pantalla.cerrar()
 
     def _cambiar_api(self):
         rol = "chat" if self.modo.get() == "Chat" else "codigo"
@@ -208,6 +217,9 @@ class CuadroRapido:
         rutas = filedialog.askopenfilenames(parent=self.ventana, title="Adjuntar archivos")
         self.agregar_adjuntos(rutas)
 
+    def _archivos_soltaban(self, rutas):
+        self.root._despachar_ui(self.agregar_adjuntos, tuple(os.fsdecode(r) for r in rutas))
+
     def agregar_adjuntos(self, rutas):
         vistos = {a["ruta"] for a in self.adjuntos}
         for ruta in rutas:
@@ -225,9 +237,30 @@ class CuadroRapido:
             hijo.destroy()
         for adjunto in self.adjuntos:
             ruta = adjunto["ruta"]
-            ctk.CTkButton(self.chips, text=Path(ruta).name[:27] + " ×",
+            chip = ctk.CTkFrame(self.chips, fg_color="transparent")
+            chip.pack(side="left", padx=2, pady=2)
+            if adjunto["tipo"] == "img":
+                ctk.CTkButton(chip, text="Vista", width=38, height=22,
+                    command=lambda r=ruta: self.previsualizar(r)).pack(side="left")
+            ctk.CTkButton(chip, text=Path(ruta).name[:27] + " ×",
                            width=65, height=22, command=lambda r=ruta: self.quitar_adjunto(r)).pack(
-                               side="left", padx=2, pady=2)
+                               side="left")
+
+    def previsualizar(self, ruta):
+        from PIL import Image
+        try:
+            with Image.open(ruta) as original:
+                original.thumbnail((480, 360))
+                imagen = original.copy()
+        except (OSError, ValueError) as exc:
+            self.estado(f"Imagen no disponible: {exc}")
+            return
+        ventana = ctk.CTkToplevel(self.ventana)
+        ventana.title(Path(ruta).name)
+        ventana.transient(self.ventana)
+        ventana.attributes("-topmost", True)
+        label = ctk.CTkLabel(ventana, text="", image=ctk.CTkImage(imagen, size=imagen.size))
+        label.pack(padx=10, pady=10)
 
     def quitar_adjunto(self, ruta):
         self.adjuntos = [a for a in self.adjuntos if a["ruta"] != ruta]
@@ -271,9 +304,17 @@ class CuadroRapido:
     def menu_acciones(self):
         menu = tk.Menu(self.ventana, tearoff=False)
         menu.add_command(label="Preguntar", command=self.mostrar)
+        menu.add_command(label="Mirar pantalla", command=self.mirar_pantalla)
         menu.add_command(label="Revisar código", command=self.revisar_codigo)
         menu.add_command(label="Ajustes del cuadro", command=self.ajustes)
         menu.tk_popup(self.ventana.winfo_pointerx(), self.ventana.winfo_pointery())
+
+    def mirar_pantalla(self):
+        from view.pantalla_panel import PanelPantalla
+        if self.pantalla:
+            self.pantalla.ventana.lift()
+            return
+        self.pantalla = PanelPantalla(self, getattr(self.root, "ultima_ventana_externa", None))
 
     def revisar_codigo(self):
         self.modo.set("Código")

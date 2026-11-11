@@ -3342,30 +3342,49 @@ class ChatTab(ctk.CTkFrame):
             try:
                 texto = extraer_texto_archivo(a["ruta"])
                 if texto and texto.strip():
+                    nombre = os.path.basename(a["ruta"])
+                    if modo_codigo:
+                        base = actual().workspace
+                        try:
+                            candidato = os.path.relpath(a["ruta"], base)
+                        except ValueError:
+                            candidato = ""
+                        if candidato and resolver_seguro(candidato)[0]:
+                            nombre = candidato.replace("\\", "/")
                     partes.append(
-                        f"=== ARCHIVO ADJUNTO: {os.path.basename(a['ruta'])} ===\n"
+                        f"=== ARCHIVO ADJUNTO: {nombre} ===\n"
                         f"{texto}")
             except Exception as e:
                 self._encolar_ui(actual().run_id, self._finalizar_respuesta, "⚠️ Error I/O",
-                           f"Fallo al procesar {os.path.basename(a['ruta'])}: {e}")
+                           f"Fallo al procesar {os.path.basename(a['ruta'])}: {e}", actual().run_id)
                 return
 
+        perfil_vision = None
+        if imagenes:
+            from services.image_vision import analizar_imagen_elegida, preparar_vision
+            rol = "codigo" if modo_codigo else "chat"
+            try:
+                perfil_vision = preparar_vision(rol, actual().config.get("modo_api_" + rol))
+            except Exception as exc:
+                self._encolar_ui(actual().run_id, self._finalizar_respuesta,
+                                  "⚠️ Visión", str(exc), actual().run_id)
+                return
         for i, a in enumerate(imagenes):
             nombre = os.path.basename(a["ruta"])
             try:
                 if len(imagenes) > 1:
                     self._encolar_ui(actual().run_id, self._mostrar_toast,
                                f"🖼 Analizando imagen {i + 1}/{len(imagenes)}…")
-                descripcion = generar_descripcion_visual(a["ruta"])
+                descripcion = analizar_imagen_elegida(a["ruta"], mensaje, perfil_vision)
                 if descripcion and descripcion.strip():
                     partes.append(
                         f"=== IMAGEN ADJUNTA: {nombre} (descripción visual "
                         f"real generada por el modelo de visión) ===\n"
                         f"{descripcion}")
             except Exception as e:
-                partes.append(
-                    f"=== IMAGEN ADJUNTA: {nombre} ===\n"
-                    f"(No se pudo analizar la imagen: {e})")
+                self._encolar_ui(actual().run_id, self._finalizar_respuesta,
+                    "⚠️ Visión", f"No se pudo analizar {nombre}: {e}", actual().run_id)
+                return
 
         texto_extraido = "\n\n".join(partes)
 

@@ -581,6 +581,10 @@ class InterfazZerai(ctk.CTk):
         threading.Thread(target=_tarea, daemon=True).start()
 
     def _monitorear_hover(self):
+        from services.screen_capture import ventana_activa
+        activa = ventana_activa()
+        if activa:
+            self.ultima_ventana_externa = activa
         self._actualizar_geometria()
         x, y = self.winfo_pointerxy()
         for cajon in self._cajones:

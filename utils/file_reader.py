@@ -28,18 +28,19 @@ def _extraer_docx(ruta: str) -> str:
 
 
 def _extraer_txt(ruta: str) -> str:
-    with open(ruta, "r", encoding="utf-8", errors="ignore") as archivo:
-        return archivo.read()
+    with open(ruta, "r", encoding="utf-8-sig", errors="replace") as archivo:
+        return archivo.read(MAX_CARACTERES_EXTRACCION + 1)
 
 
 def extraer_texto_archivo(ruta: str) -> str:
+    from utils.workspace import EXTENSIONES_TEXTO
     extension = os.path.splitext(ruta)[1].lower()
 
     if extension == ".pdf":
         texto = _extraer_pdf(ruta)
     elif extension == ".docx":
         texto = _extraer_docx(ruta)
-    elif extension == ".txt":
+    elif extension in EXTENSIONES_TEXTO:
         texto = _extraer_txt(ruta)
     else:
         raise ValueError(f"Formato no soportado: {extension}")
