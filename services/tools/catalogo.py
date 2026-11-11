@@ -516,8 +516,8 @@ def _h_buscar_archivos(p):
         )
         from utils.workspace import ruta_base
         idx = FileIndexer()
-        if not idx.cargar_cache():
-            idx.reindexar([ruta_base()])
+        # El índice del buscador de escritorio puede contener otras ubicaciones.
+        idx.reindexar([ruta_base()], persistir=False)
         filtro = interpretar_consulta(p.get("consulta", ""))
         coincidencias = ejecutar_filtro(idx.archivos, filtro)
         return "\n".join(formatear_resultado_legible(a) for a in coincidencias[:20]) \
@@ -1048,8 +1048,8 @@ def registrar_catalogo():
                    "servidores; 'puerto: auto' elige uno libre y 'reusar' "
                    "(por defecto) reutiliza el servidor del mismo proyecto si "
                    "ya está escuchando. 'reiniciar: true' lo reinicia para "
-                   "cargar código nuevo. Los procesos de servidor son "
-                   "persistentes entre turnos. Usa interprete cmd o powershell. "
+                   "cargar código nuevo. Los procesos se cierran al terminar el turno "
+                   "salvo que solicites persistente: true. Usa interprete cmd o powershell. "
                    "La interfaz puede solicitar permiso para la orden exacta.",
                    _h_ejecutar,
                    {"comando": E, "cwd": O, "timeout": O, "segundo_plano": B,

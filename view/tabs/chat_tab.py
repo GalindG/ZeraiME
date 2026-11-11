@@ -145,7 +145,7 @@ class ChatTab(ctk.CTkFrame):
         self.ultimo_texto_adjunto = ""
         self.ultimo_modo_codigo = False
         self.ultimo_modo_investigacion = False
-        self.voz_activada = True
+        self.voz_activada = bool(self.config.get("voz_activada", True))
         self._on_voz_cambiada = on_voz_cambiada
         self._construir_widgets()
         self._desbloquear_ui()
@@ -154,7 +154,6 @@ class ChatTab(ctk.CTkFrame):
         self.monitor = SystemMonitor(self._mostrar_alerta_autonoma)
 
         threading.Thread(target=self._precalentar_ubicacion, daemon=True).start()
-        threading.Thread(target=self._hilo_preparar_voz, daemon=True).start()
         self.caja_rapida_externa = None
         self.clipboard_watcher = ClipboardWatcher(on_click_callback=self._abrir_reparacion_rapida)
         self.clipboard_watcher.start()
@@ -1553,7 +1552,8 @@ class ChatTab(ctk.CTkFrame):
 
         else:
             labels = mostrar_markdown(burbuja, texto, self._copiar_texto,
-                                      ancho=self._calcular_wraplength())
+                                      ancho=self._calcular_wraplength(),
+                                      tema=obtener_tema(self.config))
             self._bubble_labels.extend(labels)
             if labels:
                 item["label"] = labels[-1]
@@ -2770,9 +2770,12 @@ class ChatTab(ctk.CTkFrame):
 
     def _alternar_voz(self):
         self.voz_activada = not self.voz_activada
-
+        self.config["voz_activada"] = self.voz_activada
+        guardar_configuracion(self.config)
         if not self.voz_activada:
             detener_habla()
+        else:
+            threading.Thread(target=self._hilo_preparar_voz, daemon=True).start()
 
         self._pintar_boton_voz()
 

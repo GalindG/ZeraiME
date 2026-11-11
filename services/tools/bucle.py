@@ -275,7 +275,14 @@ def _tool_resultado_ok(nombre: str, res_str: str) -> bool:
 
 
 def _archivo_de_servidor(nombre: str) -> bool:
-    return str(nombre or "").lower().endswith(
+    partes = str(nombre or "").replace("\\", "/").lower().split("/")
+    archivo = partes[-1]
+    if (partes[0] == cache_proyecto.CARPETA_CACHE
+            or {"__pycache__", "test", "tests", "__tests__"}.intersection(partes[:-1])
+            or archivo.startswith("test_")
+            or archivo.endswith(("_test.py", ".test.js", ".test.ts", ".spec.js", ".spec.ts"))):
+        return False
+    return archivo.endswith(
         (".py", ".html", ".htm", ".js", ".css", ".ts", ".jsx", ".tsx"))
 
 
@@ -1740,11 +1747,9 @@ def _puerta_de_calidad(archivos: list, tr, paso, generar=None,
                     objetivo, generar_alterno, buscar_html_referencia(name), tr, paso,
                     {**(presupuesto or {}), 'max_candidatos': 1}, debe_detenerse, generar=generar)
     problemas = _chequear_consistencia_proyecto(archivos)
-    from utils.workspace import resolver_seguro
     for item in (cache_proyecto.cargar_plan_dict() or {}).get('items', []):
         for name in _archivos_en_paso(item.get('texto', '')):
-            path, _ = resolver_seguro(name)
-            if not path or not os.path.isfile(path):
+            if not _archivo_del_plan(name, archivos):
                 problemas.append(f'Plan pendiente: falta el archivo {name}; no está creado ni verificado.')
     problemas += _chequear_completitud(archivos)
     if es_api:
@@ -1798,6 +1803,24 @@ def _archivos_en_paso(texto):
     """Referencias explícitas a archivos del plan, sin deducir nombres por tema."""
     return [name for name in re.findall(r'[\w./\\-]+\.[A-Za-z][A-Za-z0-9]{0,9}\b', texto)
             if os.path.splitext(name)[1].lower() in {*_EXT_POR_LENGUAJE.values(), '.png', '.jpg', '.jpeg', '.webp', '.svg', '.ico', '.pdf'}]
+
+
+def _archivo_del_plan(nombre, archivos):
+    """Resuelve rutas explícitas o un nombre único dentro del proyecto conocido."""
+    from utils.workspace import resolver_seguro
+
+    ruta, _ = resolver_seguro(nombre)
+    if ruta and os.path.isfile(ruta):
+        return ruta
+    if '/' in nombre or '\\' in nombre:
+        return None
+    encontrados = set()
+    for archivo in archivos or []:
+        if os.path.basename(archivo.replace('\\', '/')).casefold() == nombre.casefold():
+            candidato, _ = resolver_seguro(archivo)
+            if candidato and os.path.isfile(candidato):
+                encontrados.add(os.path.normcase(candidato))
+    return encontrados.pop() if len(encontrados) == 1 else None
 
 
 def _python_venv_proyecto(archivos: list) -> str:
@@ -2581,11 +2604,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     # Pintar el plan SOLO después de decidir si es continuación o proyecto
     # nuevo (un plan viejo completo no debe aparecer en una obra nueva).
     if p.items:
-        from utils.workspace import resolver_seguro
         for item in p.items:
             for name in _archivos_en_paso(item.get('texto', '')):
-                path, _ = resolver_seguro(name)
-                if item.get('hecho') and (not path or not os.path.isfile(path)):
+                if item.get('hecho') and not _archivo_del_plan(name, sesion_previa.get('archivos')):
                     item['hecho'] = False
                     tr.aviso(f'Plan reconciliado: {name} no existe; sigue pendiente.', 0)
         cache_proyecto.guardar_plan(p)
@@ -3042,25 +3063,19 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             # Cada archivo requiere evidencia, aunque ya existan otros módulos.
             if (nombre == "plan_marcar" and es_construccion
                     and str(params.get('hecho', True)).lower() not in ('false', 'no', '0')):
-                texto_item = str(params.get("texto", "")).lower()
-                matches = [it['texto'].lower() for it in p.items if texto_item and texto_item in it['texto'].lower()]
+                texto_item = str(params.get("texto", ""))
+                matches = [it['texto'] for it in p.items
+                           if texto_item and texto_item.casefold() in it['texto'].casefold()]
                 if len(matches) == 1:
                     texto_item = matches[0]
-                if any(k in texto_item for k in (
+                if any(k in texto_item.casefold() for k in (
                         "crear", "archivo", "guardar", "escribir", "codigo",
                         "código", ".html", ".js", ".py", ".css", ".json")):
                     permitir = False
-                    m_archivo = re.search(
-                        r"([\w./\\-]+\.(?:html?|js|css|py|json|ts|tsx|jsx|"
-                        r"java|cpp|c|cs|go|rs|sql|md|txt))", texto_item)
-                    if m_archivo:
-                        # Solo se puede marcar si ESE archivo ya existe.
-                        try:
-                            from utils.workspace import resolver_seguro
-                            ruta_arch, _b = resolver_seguro(m_archivo.group(1))
-                            permitir = bool(ruta_arch and os.path.exists(ruta_arch))
-                        except Exception:
-                            permitir = False
+                    nombres = _archivos_en_paso(texto_item)
+                    if nombres:
+                        proyecto = _lista_proyecto(archivos_tocados, sesion_previa.get('archivos'))
+                        permitir = all(_archivo_del_plan(a, proyecto) for a in nombres)
                     elif es_seguimiento and sesion_previa.get("archivos"):
                         # Continuación: el proyecto ya existe; el paso puede
                         # referirse a trabajo previo sin nombrar un archivo.
@@ -3130,19 +3145,10 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                 if signature not in evidencias_vistas:
                     evidencias_vistas.add(signature)
                     verificaciones_nuevas_paso += 1
-            if (ok and es_api and nombre in (
-                    "crear", "editar", "agregar", "eliminar", "mover")
-                    and any(_archivo_de_servidor(a)
-                            for a in archivos_tocados)
-                    and _es_proyecto_servidor(archivos_tocados)):
-                servidor_codigo_tocado = True
-                servidor_reiniciado = False
             if (ok and nombre == "ejecutar" and params.get("puerto")
-                    and (params.get("segundo_plano") or params.get("fondo"))):
-                if ("YA EN EJECUCIÓN" not in res_str
-                        and ("OK en segundo plano" in res_str
-                             or bool(params.get("reiniciar")))):
-                    servidor_reiniciado = True
+                    and res_str.startswith("OK en segundo plano")
+                    and re.search(r"^puerto \d+: escuchando$", res_str, re.MULTILINE)):
+                servidor_reiniciado = True
             # Al crear una carpeta de proyecto, los archivos simples que
             # vengan después se guardan DENTRO (nunca se quedan en la raíz).
             if (ok and nombre == "mkdir" and es_construccion
@@ -3380,6 +3386,19 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                                                    or v.count("\n") >= _MIN_LINEAS_RESCATE):
                             extras_rescate.append(("", v.strip()))
                             break
+
+            if es_api and ok:
+                if nombre in ("crear", "editar", "agregar"):
+                    cambio_servidor = (rel_real,) if rel_real and _leer_texto_ws(rel_real) != antes else ()
+                elif nombre in ("mover", "renombrar", "eliminar"):
+                    cambio_servidor = (nombre_archivo, params.get("origen"))
+                else:
+                    cambio_servidor = ()
+                if (any(_archivo_de_servidor(a) for a in cambio_servidor)
+                        and _es_proyecto_servidor(_lista_proyecto(
+                            archivos_tocados, sesion_previa.get('archivos')))):
+                    servidor_codigo_tocado = True
+                    servidor_reiniciado = False
 
             # El plan vive en el bucle (checklist visible + persistido en cache).
             if nombre == "plan":

@@ -16,12 +16,33 @@ ESQUEMA = (
     'buscar (nombre, extension, contenido, desde AAAA-MM-DD, subcarpetas booleano); '
     'abrir (programa); preparar (programas, lista de nombres); '
     'diagnosticar (tema ram, disco, procesos, puertos, red o git); '
-    'volumen (nivel 0-100); red (adaptador, habilitar booleano); '
+    'volumen (nivel 0-100, dispositivo opcional); red (adaptador, habilitar booleano); '
     'buscar_web (consulta); recordatorio (descripcion, fecha ISO 8601 local); '
     'cmd (comando literal). Usa la carpeta seleccionada para buscar, git y CMD. '
     'No incluyas explicaciones, scripts adicionales ni un segundo objeto.'
 )
 TEMAS = ("ram", "disco", "procesos", "puertos", "red", "git")
+SALIDA_PREDETERMINADA = "Salida predeterminada"
+
+
+def dispositivos_salida():
+    import comtypes
+    from pycaw.constants import DEVICE_STATE, EDataFlow
+    from pycaw.pycaw import AudioUtilities
+
+    comtypes.CoInitialize()
+    try:
+        devices = AudioUtilities.GetAllDevices(EDataFlow.eRender.value, DEVICE_STATE.ACTIVE.value)
+        nombres = {}
+        for device in devices:
+            nombre = device.FriendlyName or "Salida de audio"
+            if nombre in nombres:
+                nombre = f"{nombre} ({len(nombres) + 1})"
+            nombres[nombre] = device.id
+        del devices
+        return {SALIDA_PREDETERMINADA: None, **nombres}
+    finally:
+        comtypes.CoUninitialize()
 
 
 def programas_instalados(config):
@@ -86,7 +107,15 @@ def validar(propuesta, carpeta, config):
     if accion == "volumen":
         nivel = p.get("nivel")
         if isinstance(nivel, (int, float)) and not isinstance(nivel, bool) and 0 <= nivel <= 100:
-            return accion, {"nivel": nivel}
+            dispositivo = p.get("dispositivo") or SALIDA_PREDETERMINADA
+            if not isinstance(dispositivo, str):
+                raise ValueError("Indica un dispositivo de salida válido.")
+            if dispositivo == SALIDA_PREDETERMINADA:
+                return accion, {"nivel": nivel, "dispositivo": dispositivo, "id": None}
+            dispositivos = dispositivos_salida()
+            if dispositivo not in dispositivos:
+                raise ValueError("El dispositivo de salida indicado no está disponible.")
+            return accion, {"nivel": nivel, "dispositivo": dispositivo, "id": dispositivos[dispositivo]}
     if accion == "red":
         nombre, habilitar = p.get("adaptador"), p.get("habilitar")
         if isinstance(nombre, str) and re.fullmatch(r"[\w .()-]{1,80}", nombre) and isinstance(habilitar, bool):
@@ -174,7 +203,13 @@ def _cambiar_red(p):
         + "$actual = Get-NetAdapter -Name $a.Name -ErrorAction Stop\n"
         + f"if (($actual.Status -ne 'Disabled') -ne {condicion}) {{ throw 'El adaptador no cambió de estado' }}\n"
         + "$actual | Select-Object Name, Status | ConvertTo-Json\n")
-    return ejecutar_sync(comando, ".", timeout=30)
+    resultado = ejecutar_sync(comando, ".", timeout=30)
+    if not resultado.get("ok") and re.search(
+            r"access (?:is )?denied|acceso denegado|0x80070005|requires elevation",
+            str(resultado), re.IGNORECASE):
+        resultado["error"] = ("Windows requiere permisos de administrador para este adaptador. "
+                              "Abre ZeraiME como administrador y confirma el diálogo de Windows.")
+    return resultado
 
 
 def ejecutar(accion, p):
@@ -216,9 +251,9 @@ def ejecutar(accion, p):
         return {"solicitudes_enviadas": abiertos}
     if accion == "volumen":
         from utils.system_tools import _obtener_volumen_actual, _set_volumen_absoluto
-        if not _set_volumen_absoluto(p["nivel"] / 100):
-            raise RuntimeError("Windows no pudo cambiar el volumen del dispositivo activo.")
-        return {"volumen": _obtener_volumen_actual()}
+        if not _set_volumen_absoluto(p["nivel"] / 100, p.get("id")):
+            raise RuntimeError("Windows no pudo cambiar el volumen del dispositivo seleccionado.")
+        return {"volumen": _obtener_volumen_actual(p.get("id")), "dispositivo": p["dispositivo"]}
     if accion == "diagnosticar":
         import psutil
         tema = p["tema"]

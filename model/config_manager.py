@@ -37,6 +37,7 @@ DEFAULT_CONFIG = {
     "vocabulario_extra": [],
     "vocabulario_extra_activo": True,
     "voz_tts": "",
+    "voz_activada": True,
     "voz_velocidad": 1.0,
     "voz_tono": 0.0,
     "voz_dinamismo": 0.0,

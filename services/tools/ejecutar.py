@@ -750,7 +750,7 @@ def _h_ejecutar(p: dict) -> str:
             comando, cwd, entorno, esperar, puerto,
             reusar=_bool(p.get("reusar", True)),
             reiniciar=_bool(p.get("reiniciar") or p.get("forzar")),
-            persistente=_bool(p.get("persistente", True)), interprete=interprete)
+            persistente=_bool(p.get("persistente", False)), interprete=interprete)
         _ruta, base, _err = _resolver_cwd(cwd)
         return _formatear_fondo(datos, base)
 

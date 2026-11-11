@@ -86,6 +86,16 @@ class AcceptanceRegressions(TestCase):
             self.assertEqual(bucle._url_servidor_activo(), '')
             probe.assert_not_called()
 
+    def test_constructor_search_never_loads_the_desktop_file_index(self):
+        from services.tools.catalogo import _h_buscar_archivos
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear('buscar', td, {})), patch(
+            'services.file_search_engine.FileIndexer.cargar_cache', side_effect=AssertionError('índice externo'),
+        ), patch('services.file_search_engine.FileIndexer._guardar_cache') as guardar:
+            Path(td, 'documento_privado.txt').touch()
+            resultado = _h_buscar_archivos({'consulta': 'documento_privado'})
+            self.assertIn('documento_privado.txt', resultado)
+            guardar.assert_not_called()
+
     def test_text_commands_preserve_shell_quotes_and_current_directory(self):
         from services.tools.protocolo import extraer_llamadas
         for command in ('python -c "print(1)"', 'python -m compileall -q .'):
@@ -114,6 +124,41 @@ class AcceptanceRegressions(TestCase):
     def test_plan_tracks_style_and_documentation_files_too(self):
         from services.tools.bucle import _archivos_en_paso
         self.assertEqual(_archivos_en_paso('Crear static/style.css y README.md'), ['static/style.css', 'README.md'])
+
+    def test_plan_resolves_unique_nested_files_and_requires_exact_explicit_paths(self):
+        from services.tools.bucle import _archivo_del_plan
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear('plan', td, {})):
+            for carpeta in ('static', 'admin'):
+                Path(td, carpeta).mkdir()
+                Path(td, carpeta, 'style.css').touch()
+            archivos = ['static/style.css', 'admin/style.css']
+            self.assertTrue(_archivo_del_plan('style.css', archivos[:1]))
+            self.assertTrue(_archivo_del_plan('static/style.css', archivos))
+            self.assertIsNone(_archivo_del_plan('style.css', archivos))
+            self.assertIsNone(_archivo_del_plan('wrong/style.css', archivos))
+
+    def test_server_restart_remains_current_after_writing_verification_script(self):
+        from services.tools import bucle, cache_proyecto as cache
+        from utils.workspace import crear_archivo_ws
+        with tempfile.TemporaryDirectory() as td, patch('utils.workspace.ruta_base', return_value=td):
+            sid = cache.nueva_sesion()
+            with usar(RunContext.crear(sid, td, {})):
+                crear_archivo_ws('main.py', 'from fastapi import FastAPI\napp = FastAPI()\n')
+                cache.guardar_sesion({'archivos': ['main.py']})
+                turns = iter([
+                    '[TOOL: agregar | nombre: main.py | contenido: version = 2]',
+                    '[TOOL: ejecutar | comando: python -m uvicorn main:app | segundo_plano: true | puerto: auto]',
+                    '[TOOL: crear | nombre: cache/check.py | contenido: print(2)]',
+                    'Cambios verificados.',
+                ])
+                with patch.object(bucle, '_puerta_de_calidad', return_value=[]), patch(
+                    'services.tools.ejecutar.iniciar_segundo_plano',
+                    return_value={'ok': True, 'pid': 3, 'puerto': 8000, 'puerto_listo': True},
+                ):
+                    result = bucle.ejecutar_tarea([], lambda _: next(turns), objetivo='edita main.py',
+                        es_codigo=True, es_api=True, max_pasos=4, pedir_permiso=lambda *_: True)
+                self.assertEqual(result['respuesta'], 'Cambios verificados.')
+                self.assertIn('cache/check.py', result['archivos'])
 
     def test_a_comment_is_not_a_javascript_implementation(self):
         from services.tools import bucle

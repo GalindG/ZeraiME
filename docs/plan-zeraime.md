@@ -35,6 +35,27 @@ aceptación integral del Constructor local se hará en la PC de escritorio.
 Cada fase requiere comprobaciones específicas y regresión completa. Se anotarán
 los resultados y las omisiones por separado.
 
+## Uso del cuadro flotante
+
+- Abre **Preguntar** junto al avatar, desde el menú contextual o con el atajo
+  **Ctrl + Alt + Espacio**. **Enter** envía, **Mayús + Enter** inserta una línea y
+  **Esc** pliega el cuadro conservando el borrador. El atajo se cambia en Ajustes.
+- Elige **Chat** para conversar con la identidad del perfil o **Código → Simple**
+  para obtener fragmentos. Para trabajar sobre archivos, selecciona **Constructor**,
+  el proyecto y **API**. **Actividad** muestra progreso, permisos y diffs.
+- Las imágenes se adjuntan con **Adjuntar…** o arrastrándolas al cuadro. El menú
+  **Mira mi pantalla** permite elegir la fuente. El seguimiento indica la fuente y
+  el proveedor y se detiene al vencer el plazo o pulsar **Detener**.
+- **Acciones de Windows** prepara una vista previa. El permiso identifica la
+  carpeta, el comando o el dispositivo. Si Windows requiere elevación para la
+  red, abre ZeraiME como administrador y responde a su diálogo. **Reconectar**
+  usa el adaptador guardado desde el propio equipo.
+- En **General**, elige una paleta y el avatar. **Personalizado** usa los colores
+  de `tema_personalizado.json` sobre uno de los tres estilos base. La propuesta
+  de la API se revisa antes de guardar y se puede deshacer o restaurar.
+
+## Verificaciones por fase
+
 **Fase 1.** Envío desde el cuadro con el chat oculto y copia exacta de los
 bloques verificados con widgets reales. Regresión completa: 808 pruebas,
 799 aprobadas, 0 fallos y 9 omisiones, 167,28 s.
@@ -61,18 +82,58 @@ Referencias de Windows: [CMD](https://learn.microsoft.com/en-us/windows-server/a
 [desactivar adaptador](https://learn.microsoft.com/en-us/powershell/module/netadapter/disable-netadapter/),
 [habilitar adaptador](https://learn.microsoft.com/en-us/powershell/module/netadapter/enable-netadapter/).
 
+**Fase 5.** DeepSeek creó la app de tareas y, tras cerrar y abrir ZeraiME, retomó
+la misma sesión desde el cuadro con el chat oculto. La creación tardó 207,8 s y
+la ampliación 254,11 s. Las comprobaciones independientes cubrieron CRUD,
+validación, migración de SQLite, persistencia tras reiniciar el servidor,
+prioridad y filtros en Chromium. Se guardaron capturas. La ampliación pasó 22
+pruebas del proyecto. En un turno adicional, el agente añadió y verificó
+`GET /health` y llegó a 23 pruebas. El validador independiente aprobó 18
+comprobaciones en ese turno. El ejecutor rechazó la orden para lanzar el script
+auxiliar porque quedaba fuera de la lista de comandos autorizados para la prueba.
+La ruta se comprobó mediante HTTP y en el navegador. En una carpeta aparte,
+la edición final de `math_tools.py` y sus pruebas pasó en 46,83 s desde el
+cuadro con el chat oculto. Se verificaron el comportamiento anterior y el
+parámetro nuevo, y se registraron los diffs de ambos archivos.
+Regresión final: 826 pruebas, 817 aprobadas, 0 fallos y 9 omisiones (159,63 s).
+Las omisiones requieren Piston o habilitar los recorridos web en vivo.
+
+La validación se puede repetir desde la raíz con
+`python -m unittest discover -s tests -t .`. El programa
+`run/acceptance_panel.py` usa un perfil aislado en el directorio de salida y
+genera un informe JSON por etapa (`edit`, `create`, `extend`, `audit`, `simple`).
+Las etapas `extend` y `audit` reutilizan la carpeta y la sesión de `create`.
+
+## Recursos de Zerai Mini
+
+Los atlas `base.png` y `gestos.png` se distribuyen en `resources/avatars/Zerai_Mini`
+y están instalados en `%APPDATA%/ZeraiME/avatares/Zerai_Mini`. Se generaron con
+ImageGen a partir de la referencia del personaje. Los dos encargos de imagen
+fueron un atlas transparente 4×4 de cuerpo completo con proporciones naturales,
+estética anime de bailarín de escritorio, poses de reposo, pasos, apertura del
+cuadro y habla, y un atlas 4×5 del mismo personaje para saludo, búsqueda, orden,
+volumen y reacciones de molestia, éxito y error. El manifiesto indica qué celdas
+se usan en cada gesto.
+
 ## Pendientes del Constructor API
 
-La creación y la ampliación de la app de tareas con DeepSeek ya pasaron el
-validador independiente antes de este plan. Hay que repetir ambas sobre la
-versión final, desde el cuadro con la pestaña de chat cerrada, y probar la edición
-de código existente y el flujo de permisos. La visión real requiere un perfil
-multimodal configurado.
+El recorrido de construcción, reanudación y edición con DeepSeek pasó desde
+el cuadro. Para probar imágenes y pantalla con un proveedor real, configura un
+perfil multimodal para el rol visual. La visión se probó con un proveedor de
+prueba. La prueba de reconexión de Windows usó un adaptador simulado para
+preservar la conexión de este equipo.
 
 ## Pendientes del Constructor local
+
+**Código Simple local.** Qwen 2.5 0.5B generó en CPU un bloque completo de
+Fibonacci desde el cuadro y el botón copió su texto exacto. La ejecución
+independiente comprobó seis valores. El segundo recorrido tardó 5,39 s con
+un mínimo de 901 MiB de RAM disponible. Se usó el modelo pequeño ya instalado
+y un contexto de 2 048 en el perfil aislado por la RAM disponible. Queda repetir
+la medición con Qwen Coder 3B y los ajustes habituales.
 
 La última regresión de la estabilización registró 807 pruebas, 798 aprobadas,
 cero fallos y 9 omisiones. Qwen Coder retomó su sesión en CPU, pero aún queda
 cerrar el contrato entre FastAPI, SQLite y la interfaz. Se conservan la
-asistencia por módulo, las pruebas y los checkpoints. En este equipo se
-verificará Código Simple local, incluido Fibonacci y copia del bloque.
+asistencia por módulo, las pruebas y los checkpoints para continuar en la PC
+de escritorio.

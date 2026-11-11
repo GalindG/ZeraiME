@@ -78,6 +78,21 @@ class AccionesWindowsTests(TestCase):
                 self.assertIn("Enable-NetAdapter", shell.call_args.args[0])
                 self.assertIn("'Wi-Fi'", shell.call_args.args[0])
 
+    def test_volume_uses_the_approved_output_device(self):
+        with tempfile.TemporaryDirectory() as td, patch.object(windows_actions, "dispositivos_salida",
+                return_value={"Altavoces USB": "usb-id"}):
+            accion, params = windows_actions.validar({"accion": "volumen",
+                "parametros": {"nivel": 35, "dispositivo": "Altavoces USB"}}, td, {})
+        vistos = []
+        def confirmar(accion, detalle):
+            vistos.append((accion, detalle))
+            return True
+        with confirmaciones(confirmar), patch("utils.system_tools._set_volumen_absoluto", return_value=True) as cambiar, \
+                patch("utils.system_tools._obtener_volumen_actual", return_value=0.35):
+            self.assertEqual(windows_actions.ejecutar(accion, params)["dispositivo"], "Altavoces USB")
+        cambiar.assert_called_once_with(0.35, "usb-id")
+        self.assertEqual(vistos, [("volumen", params)])
+
 
 class PaletaTests(TestCase):
     def test_inherits_layout_and_restores_previous_selection(self):

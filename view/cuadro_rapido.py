@@ -9,7 +9,7 @@ import customtkinter as ctk
 from model.config_manager import guardar_configuracion
 from view.atajo_global import AtajoGlobal
 from view.markdown_view import mostrar_markdown
-from view.temas import TEMAS, obtener_tema
+from view.temas import TEMAS, aplicar_chat, obtener_tema
 
 
 class CuadroRapido:
@@ -77,7 +77,6 @@ class CuadroRapido:
         self.entrada.pack(fill="x", padx=12, pady=(6, 3))
         self.entrada.bind("<Return>", self._enter)
         self.chips = ctk.CTkFrame(self.cuerpo, fg_color="transparent")
-        self.chips.pack(fill="x", padx=12)
         pie = ctk.CTkFrame(self.cuerpo, fg_color="transparent")
         pie.pack(fill="x", padx=12, pady=(3, 9))
         self._boton(pie, "Adjuntar…", self.adjuntar)
@@ -95,10 +94,13 @@ class CuadroRapido:
         self.lectura.pack(fill="both", expand=True, padx=6, pady=5)
         self.parcial = None
         self.aplicar_tema()
-        self.registrar_atajo(self.config.get("atajo_cuadro") or "Ctrl+Alt+Espacio")
+        try:
+            self.registrar_atajo(self.config.get("atajo_cuadro") or "Ctrl+Alt+Espacio")
+        except ValueError:
+            self.estado("Atajo inválido · revisa Ajustes")
         try:
             import windnd
-            windnd.hook_dropfiles(self.ventana, func=self._archivos_soltaban)
+            windnd.hook_dropfiles(self.ventana, func=self._archivos_soltaban, force_unicode=True)
         except (ImportError, OSError, tk.TclError):
             pass
 
@@ -118,13 +120,21 @@ class CuadroRapido:
         self.titulo.configure(text_color=tema.texto)
         self.estado_label.configure(text_color=tema.tenue)
         self.ruta.configure(text_color=tema.tenue)
+        self.modo.configure(fg_color=tema.fondo, border_color=tema.borde, button_color=tema.borde,
+                            button_hover_color=tema.borde, text_color=tema.texto)
+        self.api_switch.configure(fg_color=tema.borde, progress_color=tema.acento, text_color=tema.texto)
+        self.submodo.configure(fg_color=tema.borde, selected_color=tema.borde,
+            selected_hover_color=tema.borde, unselected_color=tema.superficie,
+            unselected_hover_color=tema.fondo, text_color=tema.texto)
+        self.lectura.configure(fg_color=tema.superficie, scrollbar_button_color=tema.borde)
+        aplicar_chat(self.lectura, tema)
         if tema.claro:
             self.friso.pack(fill="x", padx=13, pady=(1, 3), after=self.encabezado)
             self._pintar_friso()
         else:
             self.friso.pack_forget()
         for boton in self._botones:
-            boton.configure(fg_color=tema.acento, text_color=tema.sobre_acento)
+            boton.configure(fg_color=tema.acento, hover_color=tema.acento, text_color=tema.sobre_acento)
 
     def _pintar_friso(self):
         tema = obtener_tema(self.config)
@@ -262,6 +272,10 @@ class CuadroRapido:
     def _pintar_adjuntos(self):
         for hijo in self.chips.winfo_children():
             hijo.destroy()
+        if self.adjuntos:
+            self.chips.pack(fill="x", padx=12, after=self.entrada)
+        else:
+            self.chips.pack_forget()
         for adjunto in self.adjuntos:
             ruta = adjunto["ruta"]
             chip = ctk.CTkFrame(self.chips, fg_color="transparent")
@@ -501,7 +515,7 @@ class CuadroRapido:
         for hijo in self.lectura.winfo_children():
             hijo.destroy()
         if texto:
-            mostrar_markdown(self.lectura, texto, self.copiar)
+            mostrar_markdown(self.lectura, texto, self.copiar, tema=obtener_tema(self.config))
             self._desplegar_resultado()
             avatar = getattr(self.root, "avatar", None)
             if avatar:
@@ -526,7 +540,8 @@ class CuadroRapido:
         ventana.attributes("-topmost", True)
         lectura = ctk.CTkScrollableFrame(ventana)
         lectura.pack(fill="both", expand=True, padx=8, pady=8)
-        mostrar_markdown(lectura, self.respuesta if texto is None else texto, self.copiar, ancho=680)
+        mostrar_markdown(lectura, self.respuesta if texto is None else texto, self.copiar,
+                         ancho=680, tema=obtener_tema(self.config))
 
     def copiar(self, texto):
         self.ventana.clipboard_clear()

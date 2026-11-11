@@ -12,7 +12,7 @@ from view.tabs.chat_tab import ChatTab
 from view.cuadro_rapido import CuadroRapido
 from view.temas import aplicar_chat, obtener_tema
 import ctypes
-from services.voice.voice_input import iniciar_grabacion, detener_grabacion, procesar_audio, precalentar_microfono
+from services.voice.voice_input import iniciar_grabacion, detener_grabacion, procesar_audio
 from view.loading_dialog import DialogoCarga
 from services.voice.voice_model_downloader import (
     modelo_ya_existe,
@@ -536,8 +536,8 @@ class InterfazZerai(ctk.CTk):
         self._construir_boton_restaurar()
         self._construir_caja_rapida()
         self._construir_avatar()
-        threading.Thread(target=precalentar_microfono, daemon=True).start()
-        self._iniciar_escucha()
+        if self._escucha_activa:
+            self._iniciar_escucha()
 
         self.after(INTERVALO_HOVER_MS, self._monitorear_hover)
         self.after(50, self._drenar_cola_ui)
@@ -937,6 +937,8 @@ class InterfazZerai(ctk.CTk):
         if self.chat_tab_ref is not None:
             self.chat_tab_ref._cancelar_actual()
 
+        from services.tools.ejecutar import detener_todos
+        detener_todos(incluir_persistentes=True)
         try:
             from services.websearch import fetcher as _fetcher
             _fetcher.cerrar_navegador()
@@ -1003,6 +1005,8 @@ class InterfazZerai(ctk.CTk):
             self.chat_tab_ref._mostrar_toast(texto)
 
     def _iniciar_escucha(self):
+        if self.listener is not None or not self._escucha_activa:
+            return
         try:
             from services.voice.wake_word import WakeWordListener
         except Exception as e:
@@ -1066,7 +1070,9 @@ class InterfazZerai(ctk.CTk):
             guardar_configuracion(self.config)
         except Exception:
             pass
-        if self.listener is not None:
+        if self.listener is None and self._escucha_activa:
+            self._iniciar_escucha()
+        elif self.listener is not None:
             self.listener.set_activo(self._escucha_activa)
         self._pintar_boton_escucha()
         if self.chat_tab_ref is not None:
@@ -1075,7 +1081,9 @@ class InterfazZerai(ctk.CTk):
 
     def _on_escucha_cambiada(self, activo: bool):
         self._escucha_activa = bool(activo)
-        if self.listener is not None:
+        if self.listener is None and self._escucha_activa:
+            self._iniciar_escucha()
+        elif self.listener is not None:
             self.listener.set_activo(self._escucha_activa)
         self._pintar_boton_escucha()
 

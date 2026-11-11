@@ -139,7 +139,7 @@ def leer_ubicacion() -> str:
     partes = [p for p in (ubicacion.get("ciudad"), ubicacion.get("region"), ubicacion.get("pais")) if p]
     return f"Estamos en {', '.join(partes)}."
 
-def _obtener_endpoint_volumen():
+def _obtener_endpoint_volumen(dispositivo_id=None):
     from ctypes import cast, POINTER
     import comtypes
     from comtypes import CLSCTX_ALL
@@ -150,7 +150,8 @@ def _obtener_endpoint_volumen():
     except OSError:
         pass  
 
-    dispositivo = AudioUtilities.GetSpeakers()
+    dispositivo = (AudioUtilities.GetDeviceEnumerator().GetDevice(dispositivo_id)
+                   if dispositivo_id else AudioUtilities.GetSpeakers())
 
     if not hasattr(dispositivo, "Activate"):
         for atributo_interno in ("_dev", "device", "Device", "_device"):
@@ -181,10 +182,10 @@ def _set_mute(valor: bool) -> bool:
             del volumen
             gc.collect()
 
-def _set_volumen_absoluto(nivel: float) -> bool:
+def _set_volumen_absoluto(nivel: float, dispositivo_id=None) -> bool:
     volumen = None
     try:
-        volumen = _obtener_endpoint_volumen()
+        volumen = _obtener_endpoint_volumen(dispositivo_id)
         volumen.SetMasterVolumeLevelScalar(max(0.0, min(1.0, nivel)), None)
         return True
     except Exception as e:
@@ -195,10 +196,10 @@ def _set_volumen_absoluto(nivel: float) -> bool:
             del volumen
             gc.collect()
 
-def _obtener_volumen_actual() -> float | None:
+def _obtener_volumen_actual(dispositivo_id=None) -> float | None:
     volumen = None
     try:
-        volumen = _obtener_endpoint_volumen()
+        volumen = _obtener_endpoint_volumen(dispositivo_id)
         return volumen.GetMasterVolumeLevelScalar()
     except Exception as e:
         print(f"[ERROR VOLUMEN] No pude LEER el volumen con pycaw: {type(e).__name__}: {e}")

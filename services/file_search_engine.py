@@ -153,7 +153,7 @@ class FileIndexer:
         self.rutas_indexadas: list[str] = []
         self.ultimo_escaneo: float = 0.0
 
-    def reindexar(self, rutas: list[str]) -> dict:
+    def reindexar(self, rutas: list[str], *, persistir: bool = True) -> dict:
         t0 = time.time()
         max_hilos = min(32, (os.cpu_count() or 4) * 4)
 
@@ -183,7 +183,8 @@ class FileIndexer:
         self.archivos = resultado
         self.rutas_indexadas = rutas
         self.ultimo_escaneo = time.time()
-        self._guardar_cache()
+        if persistir:
+            self._guardar_cache()
         return {"total_archivos": len(resultado), "segundos": round(time.time() - t0, 2)}
 
     def _guardar_cache(self):

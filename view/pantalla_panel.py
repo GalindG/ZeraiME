@@ -8,6 +8,7 @@ from services.run_context import RunContext, usar
 from services.screen_capture import observar_pantalla
 from utils.workspace import ruta_base
 from view.markdown_view import mostrar_markdown
+from view.temas import obtener_tema
 
 
 class PanelPantalla:
@@ -107,7 +108,8 @@ class PanelPantalla:
             return
         for hijo in self.resultado.winfo_children():
             hijo.destroy()
-        mostrar_markdown(self.resultado, texto, self.cuadro.copiar)
+        mostrar_markdown(self.resultado, texto, self.cuadro.copiar,
+                         tema=obtener_tema(self.cuadro.config))
 
     def finalizar(self, run, error):
         if self.cerrado or self.run is not run:

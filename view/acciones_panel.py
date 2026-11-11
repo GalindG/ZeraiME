@@ -17,7 +17,7 @@ from utils.workspace import ruta_base
 
 class PanelAcciones:
     MODOS = ["Proponer con API", "CMD literal", "Buscar nombre", "Abrir programa",
-             "Diagnóstico", "Volumen", "Buscar en internet", "Recordatorio", "Reconectar"]
+             "Diagnóstico", "Volumen", "Adaptador de red", "Buscar en internet", "Recordatorio", "Reconectar"]
 
     def __init__(self, cuadro, modo=None):
         self.cuadro = cuadro
@@ -40,6 +40,7 @@ class PanelAcciones:
         self.carpeta = ctk.StringVar(value=ruta_base())
         ctk.CTkEntry(fila, textvariable=self.carpeta).pack(side="left", fill="x", expand=True)
         ctk.CTkButton(fila, text="Carpeta…", width=82, command=self.elegir).pack(side="right", padx=4)
+        self.dispositivo = ctk.CTkComboBox(self.ventana, values=[], state="readonly")
         self.solicitud = ctk.CTkEntry(self.ventana)
         self.solicitud.pack(fill="x", padx=12, pady=4)
         fila = ctk.CTkFrame(self.ventana, fg_color="transparent")
@@ -70,10 +71,26 @@ class PanelAcciones:
                   "CMD literal": "Ej. dir /b", "Buscar nombre": "Parte del nombre",
                   "Abrir programa": "Nombre del programa instalado",
                   "Diagnóstico": ", ".join(acciones.TEMAS), "Volumen": "Nivel de 0 a 100",
+                  "Adaptador de red": "activar o desactivar (requiere permisos de administrador)",
                   "Buscar en internet": "¿Qué quieres buscar?",
                   "Recordatorio": "AAAA-MM-DD HH:MM | qué recordar",
                   "Reconectar": "Usa el adaptador guardado"}
-        self.solicitud.configure(placeholder_text=pistas[self.modo.get()])
+        modo = self.modo.get()
+        self.solicitud.configure(placeholder_text=pistas[modo])
+        if modo in ("Volumen", "Adaptador de red"):
+            try:
+                if modo == "Volumen":
+                    opciones = list(acciones.dispositivos_salida())
+                else:
+                    import psutil
+                    opciones = list(psutil.net_if_stats())
+            except (ImportError, OSError, RuntimeError):
+                opciones = [acciones.SALIDA_PREDETERMINADA] if modo == "Volumen" else []
+            self.dispositivo.configure(values=opciones)
+            self.dispositivo.set(opciones[0] if opciones else "Sin dispositivos disponibles")
+            self.dispositivo.pack(fill="x", padx=12, pady=4, before=self.solicitud)
+        else:
+            self.dispositivo.pack_forget()
         self.plan = None
         self.ejecutar_btn.configure(state="disabled")
 
@@ -90,10 +107,11 @@ class PanelAcciones:
             self.estado.configure(text="Escribe lo que quieres hacer.")
             return
         self.plan = None
-        self._trabajo(carpeta, lambda run: self._propuesta(run, modo, texto, carpeta), self._mostrar_plan,
+        dispositivo = self.dispositivo.get()
+        self._trabajo(carpeta, lambda run: self._propuesta(run, modo, texto, carpeta, dispositivo), self._mostrar_plan,
                       api=modo == "Proponer con API")
 
-    def _propuesta(self, run, modo, texto, carpeta):
+    def _propuesta(self, run, modo, texto, carpeta, dispositivo=""):
         config = run.config
         if modo == "Proponer con API":
             programas = [nombre for nombre, _ in acciones.programas_instalados(config).values()]
@@ -110,12 +128,19 @@ class PanelAcciones:
                 raise ValueError("Escribe la fecha y el recordatorio separados por |.")
             propuesta = {"accion": "recordatorio",
                          "parametros": {"fecha": fecha.strip(), "descripcion": descripcion.strip()}}
+        elif modo == "Volumen":
+            propuesta = {"accion": "volumen", "parametros": {"nivel": float(texto), "dispositivo": dispositivo}}
+        elif modo == "Adaptador de red":
+            if texto.casefold() not in ("activar", "desactivar"):
+                raise ValueError("Escribe activar o desactivar.")
+            propuesta = {"accion": "red", "parametros": {
+                "adaptador": dispositivo, "habilitar": texto.casefold() == "activar"}}
         else:
             mapas = {"CMD literal": ("cmd", "comando"), "Buscar nombre": ("buscar", "nombre"),
                      "Abrir programa": ("abrir", "programa"), "Diagnóstico": ("diagnosticar", "tema"),
-                     "Volumen": ("volumen", "nivel"), "Buscar en internet": ("buscar_web", "consulta")}
+                     "Buscar en internet": ("buscar_web", "consulta")}
             accion, campo = mapas[modo]
-            propuesta = {"accion": accion, "parametros": {campo: float(texto) if modo == "Volumen" else texto}}
+            propuesta = {"accion": accion, "parametros": {campo: texto}}
         accion, parametros = acciones.validar(propuesta, carpeta, config)
         return accion, parametros, run.workspace
 

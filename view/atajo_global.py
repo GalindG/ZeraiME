@@ -29,6 +29,7 @@ class AtajoGlobal:
         mods, tecla = interpretar_atajo(texto)
         self._cerrado = threading.Event()
         self._hilo_id = None
+        self._hilo = None
         if os.name != "nt":
             return
 
@@ -49,9 +50,12 @@ class AtajoGlobal:
             finally:
                 user32.UnregisterHotKey(None, 1)
 
-        threading.Thread(target=recibir, daemon=True, name="ZeraiME atajo").start()
+        self._hilo = threading.Thread(target=recibir, daemon=True, name="ZeraiME atajo")
+        self._hilo.start()
 
     def cerrar(self):
         self._cerrado.set()
         if self._hilo_id is not None:
             ctypes.windll.user32.PostThreadMessageW(self._hilo_id, 0x0012, 0, 0)
+        if self._hilo is not None:
+            self._hilo.join(timeout=0.25)

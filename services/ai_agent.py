@@ -1966,7 +1966,7 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
         # No dejar servidores/procesos huérfanos al terminar el turno.
         try:
             from services.tools import ejecutar as _ejecutar_tools
-            _ejecutar_tools.detener_todos()
+            _ejecutar_tools.detener_todos(incluir_persistentes=cancelado())
         except Exception:
             pass
         try:

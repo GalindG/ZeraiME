@@ -243,10 +243,11 @@ class GeneralTab(ctk.CTkFrame):
             font=ctk.CTkFont(size=13, weight="bold")
         ).pack(side="left")
 
-        ctk.CTkButton(
-            frame_titulo_tts, text="🔄 Actualizar lista", width=120, height=24,
-            command=self._refrescar_voces_tts
-        ).pack(side="right")
+        self.btn_actualizar_voces = ctk.CTkButton(
+            frame_titulo_tts, text="Actualizar voces", width=120, height=24,
+            command=lambda: self._refrescar_voces_tts(descargar=True),
+        )
+        self.btn_actualizar_voces.pack(side="right")
 
         self.btn_reparar_voces = ctk.CTkButton(
             frame_titulo_tts, text="🔧 Reparar", width=90, height=24,
@@ -849,17 +850,20 @@ class GeneralTab(ctk.CTkFrame):
         self.lbl_estado_tts.configure(text=texto, text_color=color)
         self.after(2500, lambda: self.lbl_estado_tts.configure(text=""))
 
-    def _refrescar_voces_tts(self):
+    def _refrescar_voces_tts(self, descargar=False):
         voces = listar_voces_disponibles()
         voz_guardada = self.config.get("voz_tts", "")
 
         self._avisar_voces_incompletas()
 
         if not voces:
-            self.combo_voz_tts.configure(values=["(sin voces, descargando...)"])
-            self.combo_voz_tts.set("(sin voces, descargando...)")
+            mensaje = "Descargando voz…" if descargar else "Sin voces instaladas"
+            self.combo_voz_tts.configure(values=[mensaje])
+            self.combo_voz_tts.set(mensaje)
             self.combo_voz_tts.configure(state="disabled")
-            threading.Thread(target=self._hilo_forzar_descarga_default, daemon=True).start()
+            if descargar:
+                self.btn_actualizar_voces.configure(state="disabled")
+                threading.Thread(target=self._hilo_forzar_descarga_default, daemon=True).start()
             return
 
         self.combo_voz_tts.configure(state="normal", values=voces)
@@ -923,10 +927,17 @@ class GeneralTab(ctk.CTkFrame):
         self.after(0, _finalizar)
 
     def _hilo_forzar_descarga_default(self):
-        asegurar_piper_y_voz_default(
+        ok = asegurar_piper_y_voz_default(
             callback_progreso=lambda msg: self.after(0, lambda: self._mostrar_estado_tts(f"🔊 {msg}"))
         )
-        self.after(0, self._refrescar_voces_tts)
+
+        def finalizar():
+            self.btn_actualizar_voces.configure(state="normal")
+            self._refrescar_voces_tts()
+            if not ok:
+                self._mostrar_estado_tts("No se pudo descargar la voz.", "#B94A48")
+
+        self.after(0, finalizar)
 
     def _on_voz_tts_seleccionada(self, nombre_voz: str):
         self.config["voz_tts"] = nombre_voz
