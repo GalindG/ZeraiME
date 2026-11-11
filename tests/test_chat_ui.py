@@ -39,6 +39,13 @@ class ChatUITests(TestCase):
         for job in self.root.tk.call('after', 'info'):
             self.root.tk.call('after', 'cancel', job)
         self.root.destroy()
+        # Los mocks guardan callbacks ligados a widgets. Liberarlos antes de
+        # recoger ciclos evita destruir Font de un intérprete anterior desde
+        # el trabajador de la siguiente prueba (update no ejecuta mainloop).
+        self.doCleanups()
+        self.chat = self.root = None
+        import gc
+        gc.collect()
 
     def pump(self, condition, timeout=5):
         end = time.monotonic() + timeout
@@ -48,7 +55,14 @@ class ChatUITests(TestCase):
                 self.assertFalse(self.callback_errors)
                 return
             time.sleep(0.01)
-        self.fail('La interfaz no completó el estado esperado')
+        import sys
+        import traceback
+        frames = sys._current_frames()
+        workers = '\n'.join(thread.name + ': ' + ''.join(traceback.format_stack(frames[thread.ident], limit=4))
+            for thread in threading.enumerate() if thread.ident in frames and thread is not threading.main_thread())
+        self.fail('La interfaz no completó el estado esperado; '
+            f'cola={self.chat._cola_ui_trabajo.events.qsize()}, '
+            f'generando={self.chat._stream_generando}, errores={self.callback_errors}\n{workers}')
 
     def send(self, text):
         self.chat.entry_mensaje.insert(0, text)
@@ -99,6 +113,44 @@ class ChatUITests(TestCase):
         self.assertEqual(window.title(), 'Proveedores de IA')
         self.assertTrue(window.winfo_exists())
         window.destroy()
+
+    def test_quick_panel_sends_and_copies_each_block_while_chat_is_hidden(self):
+        from view.cuadro_rapido import CuadroRapido
+        from model.markdown_blocks import bloques_markdown
+
+        self.root.config = self.chat.config
+        with patch("view.cuadro_rapido.AtajoGlobal"):
+            cuadro = CuadroRapido(self.root, self.chat, 250, 100)
+        self.chat.caja_rapida_externa = cuadro
+        self.chat.pack_forget()
+        cuadro.mostrar()
+        cuadro.modo.set("Código")
+        cuadro._actualizar_modo()
+        cuadro.api.set(True)
+        fence = chr(96) * 3
+        respuesta = f"Dos ejemplos\n{fence}c++\n  int n = 2;\n{fence}\n~~~python\n  n = 2\n\n~~~\n"
+        recibido = []
+
+        def fake(message, **kwargs):
+            recibido.append((message, kwargs["ejecucion"].config))
+            kwargs["on_token"](respuesta)
+            return respuesta
+
+        with patch.object(self.mod, "invocar_ia", side_effect=fake):
+            cuadro.enviar("Escribe dos ejemplos")
+            cuadro.api.set(False)
+            self.pump(lambda: cuadro.respuesta == respuesta)
+        self.assertEqual(recibido[0][1]["_interaccion"], "simple")
+        self.assertTrue(recibido[0][1]["modo_api_codigo"])
+        self.assertFalse(self.chat.winfo_ismapped())
+        bloques = [b for b in bloques_markdown(cuadro.respuesta) if b.lenguaje is not None]
+        self.assertEqual([(b.lenguaje, b.texto) for b in bloques],
+                         [("c++", "  int n = 2;\n"), ("python", "  n = 2\n\n")])
+        tarjeta = cuadro.lectura.winfo_children()[-1]
+        copiar = tarjeta.winfo_children()[0].winfo_children()[-1]
+        copiar.invoke()
+        self.assertEqual(cuadro.ventana.clipboard_get(), "  n = 2\n\n")
+        cuadro.cerrar()
 
     def test_legacy_worker_callbacks_use_the_queue_and_ignore_a_replaced_run(self):
         from services.run_context import RunContext, usar

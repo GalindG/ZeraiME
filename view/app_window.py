@@ -1,7 +1,6 @@
 import os
 import queue
 import threading
-import textwrap
 import time
 import tkinter as tk
 import customtkinter as ctk
@@ -10,6 +9,8 @@ from view.tooltip import aplicar as aplicar_tooltip
 from view.tabs.general_tab import GeneralTab
 from view.tabs.programs_tab import ProgramsTab
 from view.tabs.chat_tab import ChatTab
+from view.cuadro_rapido import CuadroRapido
+from view.temas import aplicar_chat, obtener_tema
 import ctypes
 from services.voice.voice_input import iniciar_grabacion, detener_grabacion, procesar_audio, precalentar_microfono
 from view.loading_dialog import DialogoCarga
@@ -472,456 +473,6 @@ class CajonDeslizante:
         self._dibujar_pestana(resaltado=False)
         self._animar_hacia(0.0)
 
-class CajaEscrituraRapida:
-    ANCHO = 320
-    ALTO = 142
-    TAMANO_FUENTE = 15
-    CARACTERES_POR_LINEA = 32
-    TIEMPO_ANTES_DE_VOLVER_MS = 3500
-    ALPHA_REPOSO = 0.42
-    ALPHA_ACTIVO = 0.98
-    PASO_FADE = 0.07
-    INTERVALO_FADE_MS = 18
-    COLOR_FONDO_CAJA = "#1C1626"
-    COLOR_BORDE_REPOSO = "#3A2C4E"
-    COLOR_BORDE_ACTIVO = "#C2438D"
-
-    def __init__(self, root, on_enviar_callback, x_inicial: int, y_inicial: int,
-                 on_regenerar_callback=None, on_hablar_callback=None):
-        self.root = root
-        self.on_enviar_callback = on_enviar_callback
-        self.on_regenerar_callback = on_regenerar_callback
-        self.on_hablar_callback = on_hablar_callback
-        self._modo = "escribir"
-        self._lineas = []
-        self._indice_linea = 0
-        self._after_id = None
-        self._fade_after_id = None
-        self._alpha_actual = self.ALPHA_REPOSO
-        self._alpha_objetivo = self.ALPHA_REPOSO
-        self._mouse_dentro = False
-        self._entry_enfocado = False
-        self._minimizada = False
-        self._arrastre = {"activo": False, "x0": 0, "y0": 0, "v_x0": 0, "v_y0": 0}
-        self._mini_arrastre = {"x0": 0, "y0": 0, "v_x0": 0, "v_y0": 0, "movido": False}
-
-        ancho_px = root.esc(self.ANCHO)
-        alto_px = root.esc(self.ALTO)
-        self.ancho_normal = ancho_px
-        self.alto_normal = alto_px
-        self.ancho_mini = root.esc(40)
-        self.alto_mini = root.esc(38)
-
-        self.ventana = tk.Toplevel(root)
-        self.ventana.withdraw()
-        self.ventana.overrideredirect(True)
-        self.ventana.geometry(f"{ancho_px}x{alto_px}+{x_inicial}+{y_inicial}")
-
-        self.ventana.update_idletasks()
-        hwnd = self.ventana.winfo_id()
-        _forzar_topmost_real(hwnd)
-
-        self.ventana.configure(bg=self.COLOR_FONDO_CAJA)
-        self.ventana.attributes("-topmost", True)
-        try:
-            self.ventana.attributes("-alpha", self.ALPHA_REPOSO)
-        except Exception:
-            pass
-
-        self.contenedor = ctk.CTkFrame(
-            self.ventana, width=ancho_px, height=alto_px,
-            corner_radius=root.esc(20), fg_color=self.COLOR_FONDO_CAJA,
-            border_width=1, border_color=self.COLOR_BORDE_REPOSO,
-        )
-        self.contenedor.pack(fill="both", expand=True)
-        self.contenedor.pack_propagate(False)
-
-        fila_superior = ctk.CTkFrame(self.contenedor, fg_color="transparent", height=root.esc(26))
-        fila_superior.pack(fill="x", padx=root.esc(12), pady=(root.esc(9), 0))
-        fila_superior.pack_propagate(False)
-
-        self.grip = ctk.CTkLabel(
-            fila_superior, text="⠿⠿", font=ctk.CTkFont(size=root.esc(9)),
-            text_color=COLOR_TEXTO_TENUE, cursor="fleur",
-        )
-        self.grip.pack(side="left", padx=(0, root.esc(6)))
-
-        self.boton_regenerar = ctk.CTkButton(
-            fila_superior, text="↻ Regenerar", width=root.esc(96), height=root.esc(20),
-            corner_radius=root.esc(10), fg_color="#241C31", hover_color=COLOR_ACENTO_HOVER,
-            border_width=1, border_color=self.COLOR_BORDE_REPOSO,
-            font=ctk.CTkFont(size=root.esc(10)), text_color=COLOR_TEXTO_TENUE,
-            cursor="hand2", command=self._click_regenerar,
-        )
-        self.boton_regenerar.pack(side="right")
-
-        self.boton_minimizar = ctk.CTkButton(
-            fila_superior, text="—", width=root.esc(26), height=root.esc(20),
-            corner_radius=root.esc(10), fg_color="#241C31", hover_color=COLOR_ACENTO_HOVER,
-            border_width=1, border_color=self.COLOR_BORDE_REPOSO,
-            font=ctk.CTkFont(size=root.esc(11), weight="bold"), text_color=COLOR_TEXTO_TENUE,
-            cursor="hand2", command=self._minimizar_caja,
-        )
-        self.boton_minimizar.pack(side="right", padx=(0, root.esc(6)))
-
-        for widget in (self.grip, fila_superior):
-            widget.bind("<Button-1>", self._iniciar_arrastre, add="+")
-            widget.bind("<B1-Motion>", self._arrastrar, add="+")
-
-        self.zona_contenido = ctk.CTkFrame(self.contenedor, fg_color="transparent")
-        self.zona_contenido.pack(fill="both", expand=True, padx=root.esc(12), pady=(root.esc(6), root.esc(10)))
-
-        self.entry = ctk.CTkEntry(
-            self.zona_contenido, placeholder_text="Escríbele a Zerai...",
-            fg_color="#2A2138", border_width=1, border_color="#4A3A5E", corner_radius=root.esc(13),
-            font=ctk.CTkFont(size=root.esc(self.TAMANO_FUENTE)),
-        )
-        self.entry.pack(fill="x")
-        self.entry.bind("<Return>", lambda _e: self._enviar())
-        self.entry.bind("<FocusIn>", self._on_focus_in)
-        self.entry.bind("<FocusOut>", self._on_focus_out)
-        self.entry.bind("<Button-1>", lambda _e: self._click_entry(), add="+")
-
-        fila_acciones = ctk.CTkFrame(self.zona_contenido, fg_color="transparent", height=root.esc(28))
-        fila_acciones.pack(fill="x", pady=(root.esc(6), 0))
-        fila_acciones.pack_propagate(False)
-
-        self.boton_mic_rapido = ctk.CTkButton(
-            fila_acciones, text="🎙", width=root.esc(38), height=root.esc(26),
-            corner_radius=root.esc(13), fg_color="#241C31", hover_color=COLOR_ACENTO_HOVER,
-            border_width=1, border_color=self.COLOR_BORDE_REPOSO,
-            font=ctk.CTkFont(size=root.esc(13)), text_color=COLOR_TEXTO_TENUE,
-            cursor="hand2", command=self._click_mic_rapido,
-        )
-        self.boton_mic_rapido.pack(side="left")
-
-        self.boton_enviar_rapido = ctk.CTkButton(
-            fila_acciones, text="➤ Enviar", width=root.esc(92), height=root.esc(26),
-            corner_radius=root.esc(13), fg_color=COLOR_ACENTO, hover_color=COLOR_ACENTO_HOVER,
-            border_width=0, font=ctk.CTkFont(size=root.esc(11), weight="bold"),
-            text_color="#FFFFFF", cursor="hand2", command=self._enviar,
-        )
-        self.boton_enviar_rapido.pack(side="right")
-
-        self.label = ctk.CTkLabel(
-            self.zona_contenido, text="", font=ctk.CTkFont(size=root.esc(self.TAMANO_FUENTE)),
-            text_color="#EFE8F6", anchor="w", justify="left",
-            wraplength=root.esc(self.ANCHO - 36),
-        )
-
-        self.ventana.bind("<Enter>", self._on_mouse_enter)
-        self.ventana.bind("<Leave>", self._on_mouse_leave)
-
-        self.contenedor_mini = ctk.CTkFrame(
-            self.ventana, width=self.ancho_mini, height=self.alto_mini,
-            corner_radius=root.esc(19), fg_color=self.COLOR_FONDO_CAJA,
-            border_width=1, border_color=self.COLOR_BORDE_ACTIVO,
-        )
-        self.contenedor_mini.pack_propagate(False)
-
-        self.boton_restaurar_caja = ctk.CTkButton(
-            self.contenedor_mini, text="✳",
-            corner_radius=root.esc(14), fg_color=COLOR_ACENTO, hover_color=COLOR_ACENTO_HOVER,
-            border_width=0, font=ctk.CTkFont(size=root.esc(5), weight="bold"), text_color="#FFFFFF",
-            cursor="hand2",
-        )
-        self.boton_restaurar_caja.pack(fill="both", expand=True, padx=root.esc(5), pady=root.esc(4))
-
-        for widget in (self.contenedor_mini, self.boton_restaurar_caja):
-            widget.bind("<Button-1>", self._mini_press, add="+")
-            widget.bind("<B1-Motion>", self._mini_motion, add="+")
-            widget.bind("<ButtonRelease-1>", self._mini_release, add="+")
-
-        self._actualizar_alpha_objetivo()
-        self.ventana.deiconify()
-
-    def _forzar_foco_os(self):
-        try:
-            hwnd = self.ventana.winfo_id()
-            ctypes.windll.user32.SetForegroundWindow(hwnd)
-        except Exception:
-            pass
-        try:
-            self.ventana.focus_force()
-            self.entry.focus_set()
-        except Exception:
-            pass
-
-    def _click_entry(self):
-        if self.entry.cget("state") == "disabled":
-            return
-        self._forzar_foco_os()
-
-    def _click_mic_rapido(self):
-        if self.boton_mic_rapido.cget("state") == "disabled":
-            return
-        if self.on_hablar_callback is not None:
-            try:
-                self.on_hablar_callback(self.boton_mic_rapido)
-            except Exception:
-                pass
-
-    def _on_mouse_enter(self, _event=None):
-        self._mouse_dentro = True
-        self._actualizar_alpha_objetivo()
-
-    def _on_mouse_leave(self, _event=None):
-        self._mouse_dentro = False
-        self._actualizar_alpha_objetivo()
-
-    def _on_focus_in(self, _event=None):
-        self._entry_enfocado = True
-        self._actualizar_alpha_objetivo()
-
-    def _on_focus_out(self, _event=None):
-        self._entry_enfocado = False
-        self._actualizar_alpha_objetivo()
-
-    def _actualizar_alpha_objetivo(self):
-        activa = self._modo == "mensaje" or self._mouse_dentro or self._entry_enfocado or self._minimizada
-        if activa:
-            self._programar_fade(self.ALPHA_ACTIVO)
-            self.contenedor.configure(border_color=self.COLOR_BORDE_ACTIVO)
-            if hasattr(self, "contenedor_mini"):
-                self.contenedor_mini.configure(border_color=self.COLOR_BORDE_ACTIVO)
-        else:
-            self._programar_fade(self.ALPHA_REPOSO)
-            self.contenedor.configure(border_color=self.COLOR_BORDE_REPOSO)
-            if hasattr(self, "contenedor_mini"):
-                self.contenedor_mini.configure(border_color=self.COLOR_BORDE_REPOSO)
-
-    def _programar_fade(self, objetivo: float):
-        self._alpha_objetivo = objetivo
-        if self._fade_after_id is None:
-            self._paso_fade()
-
-    def _paso_fade(self):
-        diferencia = self._alpha_objetivo - self._alpha_actual
-        if abs(diferencia) <= self.PASO_FADE:
-            self._alpha_actual = self._alpha_objetivo
-        else:
-            self._alpha_actual += self.PASO_FADE if diferencia > 0 else -self.PASO_FADE
-
-        try:
-            self.ventana.attributes("-alpha", self._alpha_actual)
-        except Exception:
-            pass
-
-        if abs(self._alpha_objetivo - self._alpha_actual) > 0.005:
-            self._fade_after_id = self.ventana.after(self.INTERVALO_FADE_MS, self._paso_fade)
-        else:
-            self._fade_after_id = None
-
-    def _click_regenerar(self):
-        if self.boton_regenerar.cget("state") == "disabled":
-            return
-        if self.on_regenerar_callback:
-            self.on_regenerar_callback()
-
-    def _iniciar_arrastre(self, event):
-        self._arrastre["activo"] = False
-        self._arrastre["x0"] = event.x_root
-        self._arrastre["y0"] = event.y_root
-        self._arrastre["v_x0"] = self.ventana.winfo_x()
-        self._arrastre["v_y0"] = self.ventana.winfo_y()
-
-    def _arrastrar(self, event):
-        dx = event.x_root - self._arrastre["x0"]
-        dy = event.y_root - self._arrastre["y0"]
-        nuevo_x = self._arrastre["v_x0"] + dx
-        nuevo_y = self._arrastre["v_y0"] + dy
-
-        ancho_pantalla = self.root._ancho_pantalla
-        alto_pantalla = self.root._alto_pantalla
-        ancho_ventana = self.ventana.winfo_width()
-        alto_ventana = self.ventana.winfo_height()
-
-        nuevo_x = max(0, min(nuevo_x, ancho_pantalla - ancho_ventana))
-        nuevo_y = max(0, min(nuevo_y, alto_pantalla - alto_ventana))
-
-        self.ventana.geometry(f"+{nuevo_x}+{nuevo_y}")
-
-    def _mini_press(self, event):
-        self._mini_arrastre["x0"] = event.x_root
-        self._mini_arrastre["y0"] = event.y_root
-        self._mini_arrastre["v_x0"] = self.ventana.winfo_x()
-        self._mini_arrastre["v_y0"] = self.ventana.winfo_y()
-        self._mini_arrastre["movido"] = False
-
-    def _mini_motion(self, event):
-        dx = event.x_root - self._mini_arrastre["x0"]
-        dy = event.y_root - self._mini_arrastre["y0"]
-
-        if not self._mini_arrastre["movido"] and (abs(dx) > 3 or abs(dy) > 3):
-            self._mini_arrastre["movido"] = True
-
-        if not self._mini_arrastre["movido"]:
-            return
-
-        nuevo_x = self._mini_arrastre["v_x0"] + dx
-        nuevo_y = self._mini_arrastre["v_y0"] + dy
-
-        ancho_pantalla = self.root._ancho_pantalla
-        alto_pantalla = self.root._alto_pantalla
-        ancho_ventana = self.ventana.winfo_width()
-        alto_ventana = self.ventana.winfo_height()
-
-        nuevo_x = max(0, min(nuevo_x, ancho_pantalla - ancho_ventana))
-        nuevo_y = max(0, min(nuevo_y, alto_pantalla - alto_ventana))
-
-        self.ventana.geometry(f"+{nuevo_x}+{nuevo_y}")
-
-    def _mini_release(self, _event=None):
-        if not self._mini_arrastre["movido"]:
-            self._restaurar_caja()
-
-    def _enviar(self):
-        if self.entry.cget("state") == "disabled":
-            return
-
-        texto = self.entry.get().strip()
-        if not texto:
-            return
-
-        self.entry.delete(0, "end")
-        self.entry.configure(state="disabled", placeholder_text="Zerai está pensando...")
-        self.boton_regenerar.configure(state="disabled")
-        self.boton_mic_rapido.configure(state="disabled")
-        self.boton_enviar_rapido.configure(state="disabled")
-
-        if self.on_enviar_callback:
-            self.on_enviar_callback(texto)
-
-    def _volver_a_modo_escritura(self):
-        self._cancelar_timer()
-        self._modo = "escribir"
-
-        self.label.pack_forget()
-        self.label.configure(text="")
-
-        self.entry.configure(state="normal")
-        self.entry.delete(0, "end")
-        self.entry.configure(placeholder_text="Escríbele a Zerai...")
-        self.entry.pack(fill="x")
-
-        self.boton_regenerar.configure(state="normal")
-        self.boton_mic_rapido.configure(state="normal")
-        self.boton_enviar_rapido.configure(state="normal")
-        self._actualizar_alpha_objetivo()
-
-        if not self._minimizada:
-            self.ventana.after(30, self._forzar_foco_os)
-
-    def mostrar_respuesta(self, texto: str):
-        texto = (texto or "").strip()
-
-        if self._minimizada:
-            self._restaurar_caja()
-
-        if not texto:
-            self._volver_a_modo_escritura()
-            return
-
-        self._cancelar_timer()
-        self._lineas = self._partir_en_lineas(texto)
-        self._indice_linea = 0
-        self._modo = "mensaje"
-        self._actualizar_alpha_objetivo()
-
-        self.entry.pack_forget()
-        self.label.pack(fill="both", expand=True)
-        self._mostrar_siguiente_linea()
-
-    def _partir_en_lineas(self, texto: str) -> list:
-        lineas = []
-        for parrafo in texto.splitlines():
-            parrafo = parrafo.strip()
-            if not parrafo:
-                continue
-            envueltas = textwrap.wrap(parrafo, width=self.CARACTERES_POR_LINEA) or [""]
-            lineas.extend(envueltas)
-        return lineas or [texto[: self.CARACTERES_POR_LINEA]]
-
-    def _mostrar_siguiente_linea(self):
-        if self._modo != "mensaje":
-            return
-
-        if self._indice_linea >= len(self._lineas):
-            self._after_id = self.root.after(self.TIEMPO_ANTES_DE_VOLVER_MS, self._volver_a_modo_escritura)
-            return
-
-        linea = self._lineas[self._indice_linea]
-        self.label.configure(text=linea)
-        self._indice_linea += 1
-
-        num_palabras = max(1, len(linea.split()))
-        tiempo_ms = max(1100, num_palabras * 260)
-        self._after_id = self.root.after(tiempo_ms, self._mostrar_siguiente_linea)
-
-    def _cancelar_timer(self):
-        if self._after_id is not None:
-            try:
-                self.root.after_cancel(self._after_id)
-            except Exception:
-                pass
-        self._after_id = None
-
-    def _minimizar_caja(self):
-        if self._minimizada:
-            return
-
-        self._minimizada = True
-        x = self.ventana.winfo_x()
-        y = self.ventana.winfo_y()
-
-        self.contenedor.pack_forget()
-        self.contenedor_mini.pack(fill="both", expand=True)
-        self._ajustar_geometria(self.ancho_mini, self.alto_mini, x, y)
-
-        self._actualizar_alpha_objetivo()
-        self.ventana.update_idletasks()
-        _forzar_topmost_real(self.ventana.winfo_id())
-
-    def _restaurar_caja(self):
-        if not self._minimizada:
-            return
-
-        self._minimizada = False
-        x = self.ventana.winfo_x()
-        y = self.ventana.winfo_y()
-
-        self.contenedor_mini.pack_forget()
-        self.contenedor.pack(fill="both", expand=True)
-        self._ajustar_geometria(self.ancho_normal, self.alto_normal, x, y)
-
-        self._actualizar_alpha_objetivo()
-        self.ventana.update_idletasks()
-        _forzar_topmost_real(self.ventana.winfo_id())
-        self.ventana.after(30, self._forzar_foco_os)
-
-    def _ajustar_geometria(self, ancho: int, alto: int, x: int, y: int):
-        ancho_pantalla = self.root._ancho_pantalla
-        alto_pantalla = self.root._alto_pantalla
-        x = max(0, min(x, ancho_pantalla - ancho))
-        y = max(0, min(y, alto_pantalla - alto))
-        self.ventana.geometry(f"{ancho}x{alto}+{x}+{y}")
-
-    def ocultar(self):
-        self.ventana.withdraw()
-
-    def mostrar(self):
-        if self._minimizada:
-            self.contenedor.pack_forget()
-            self.contenedor_mini.pack(fill="both", expand=True)
-        else:
-            self.contenedor_mini.pack_forget()
-            self.contenedor.pack(fill="both", expand=True)
-
-        self.ventana.deiconify()
-        self.ventana.update_idletasks()
-        _forzar_topmost_real(self.ventana.winfo_id())
-
-
 class InterfazZerai(ctk.CTk):
     def __init__(self):
         super().__init__()
@@ -1037,8 +588,6 @@ class InterfazZerai(ctk.CTk):
         if hasattr(self, "avatar") and self._avatar_visible:
             self.avatar.actualizar_mirada(x, y)
             _forzar_topmost_real(self.avatar.ventana.winfo_id())
-        if hasattr(self, "caja_rapida"):
-            _forzar_topmost_real(self.caja_rapida.ventana.winfo_id())
         self.after(INTERVALO_HOVER_MS, self._monitorear_hover)
 
     def _actualizar_geometria(self):
@@ -1197,19 +746,19 @@ class InterfazZerai(ctk.CTk):
         x_inicial = ancho_pantalla - self.esc(340)
         y_inicial = alto_pantalla - self.esc(280)
 
-        self.caja_rapida = CajaEscrituraRapida(
-            self, on_enviar_callback=self._enviar_desde_caja_rapida,
-            x_inicial=x_inicial, y_inicial=y_inicial,
-            on_regenerar_callback=self._regenerar_desde_caja_rapida,
-            on_hablar_callback=self._alternar_grabacion_manual,
-        )
+        self.caja_rapida = CuadroRapido(self, self.chat_tab_ref, x_inicial, y_inicial)
+        self.chat_tab_ref.caja_rapida_externa = self.caja_rapida
+        self.aplicar_tema(self.config.get("tema_interfaz", "Morado"), guardar=False)
 
-        if self.chat_tab_ref is not None:
-            self.chat_tab_ref.caja_rapida_externa = self.caja_rapida
-
-    def _regenerar_desde_caja_rapida(self):
-        if self.chat_tab_ref is not None:
-            self.chat_tab_ref._regenerar_ultima_respuesta()
+    def aplicar_tema(self, nombre, guardar=True):
+        self.config["tema_interfaz"] = nombre
+        tema = obtener_tema(self.config)
+        ctk.set_appearance_mode("light" if tema.claro else "dark")
+        self.caja_rapida.aplicar_tema()
+        for cajon in self._cajones:
+            aplicar_chat(cajon.frame_panel, tema)
+        if guardar:
+            guardar_configuracion(self.config)
 
     def _construir_boton_restaurar(self):
         self.boton_restaurar = ctk.CTkButton(
@@ -1296,14 +845,16 @@ class InterfazZerai(ctk.CTk):
             x_inicial=x_inicial, y_inicial=y_inicial,
         )
 
+        self.avatar.canvas.bind("<Button-3>", lambda _: self.caja_rapida.menu_acciones())
+        self.avatar.canvas.bind("<Double-Button-1>", lambda _: self.caja_rapida.mostrar())
+        self.btn_preguntar = ctk.CTkButton(
+            self.contenedor_boton, text="Preguntar", width=self.esc(88), height=self.esc(23),
+            command=self.caja_rapida.mostrar)
+        self.btn_preguntar.place(relx=0.5, rely=1, y=-self.esc(4), anchor="s")
         establecer_callbacks_animacion(
             on_inicio=lambda: self.after(0, self.avatar.hablar_iniciar),
             on_fin=lambda: self.after(0, self.avatar.hablar_detener),
         )
-
-    def _enviar_desde_caja_rapida(self, texto: str):
-        if self.chat_tab_ref is not None:
-            self.chat_tab_ref.recibir_texto_de_voz(texto)
 
     def _iniciar_arrastre(self, event):
         self._arrastre["activo"] = False
@@ -1375,6 +926,7 @@ class InterfazZerai(ctk.CTk):
         self._set_avatar_visible(not self._avatar_visible)
 
     def _cerrar_aplicacion(self):
+        self.caja_rapida.cerrar()
         if self.chat_tab_ref is not None:
             self.chat_tab_ref._cancelar_actual()
 

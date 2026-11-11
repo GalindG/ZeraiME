@@ -8,6 +8,25 @@ from services.run_context import RunContext, usar
 
 
 class AcceptanceRegressions(TestCase):
+    def test_project_root_includes_root_files_alongside_static_subdirectories(self):
+        from services.tools.bucle import _raiz_proyecto
+        self.assertEqual(_raiz_proyecto(['main.py', 'static/app.js', 'test_app.py']), '.')
+        self.assertEqual(_raiz_proyecto(['project/main.py', 'project/static/app.js']), 'project')
+        self.assertEqual(_raiz_proyecto(['one/main.py', 'other/app.py']), '.')
+
+    def test_final_gate_checks_an_untouched_broken_dependency_in_the_existing_project(self):
+        from services.tools import bucle, traza, cache_proyecto as cache
+        from utils.workspace import crear_archivo_ws, leer_archivo_ws
+        with tempfile.TemporaryDirectory() as td, patch('utils.workspace.ruta_base', return_value=td):
+            sid = cache.nueva_sesion()
+            with usar(RunContext.crear(sid, td, {})):
+                crear_archivo_ws('entry.py', 'import dependency\n')
+                crear_archivo_ws('dependency.py', 'value = (\n')
+                cache.guardar_sesion({'archivos': ['entry.py', 'dependency.py']})
+                problems = bucle._puerta_de_calidad(['entry.py'], traza.Traza(guardar_log=False), 1)
+                self.assertTrue(any('dependency.py' in problem for problem in problems), problems)
+                self.assertEqual(leer_archivo_ws('dependency.py')['texto'], 'value = (\n')
+
     def test_install_suggestion_does_not_replace_actual_test_interpreter(self):
         from services.tools.entorno import _receta_python
         with tempfile.TemporaryDirectory() as td:
@@ -332,7 +351,8 @@ class AcceptanceRegressions(TestCase):
                 crear_archivo_ws('test_value.py', 'import unittest\nimport value\n'
                     'class Values(unittest.TestCase):\n'
                     '    def test_contract(self):\n        self.assertEqual(value.value, 2)\n')
-                cache.guardar_sesion({'archivos': ['value.py', 'test_value.py']})
+                crear_archivo_ws('assets/style.css', 'body { color: black; }\n')
+                cache.guardar_sesion({'archivos': ['value.py', 'test_value.py', 'assets/style.css']})
                 cache.marcar_continuacion()
                 turns = iter(['[TOOL: editar | nombre: value.py | lineas: 1-1 | nuevo: value = 300]',
                     '[TOOL: editar | nombre: value.py | lineas: 1-1 | nuevo: value = 4000]',

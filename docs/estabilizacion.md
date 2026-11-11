@@ -416,3 +416,28 @@ negativas eliminado, dentro del rescate de código.
 Regresión completa: **805 pruebas, 796 aprobadas, 0 fallos/errores y 9
 omisiones**, 196,33 s. Incluye la ejecución real de las pruebas después de las
 ediciones, además de las verificaciones completas anteriores.
+
+### Raíz mixta y dependencias sin editar
+
+La siguiente medición se detuvo con checkpoint a los 403,77 s (2451 MiB
+iniciales, mínimo 342 MiB, Python 106 MiB). La primera edición empezó a leer
+TASK_DB, pero no cumplía aún el contrato. El registro no mostraba pruebas entre
+ediciones: al calcular la carpeta común se descartaban los archivos en raíz.
+Con main.py y static/app.js se elegía incorrectamente static/, ocultando los
+tests del backend. Se incluyeron las carpetas vacías en el cálculo; la raíz
+correcta es ahora el directorio del proyecto. Dos pruebas específicas pasaron,
+incluida la regresión ejecutable con recursos en assets/ (16,92 s).
+
+La puerta final revisa además los archivos de la sesión que no se editaron,
+para comprobar sus contratos y la conexión con la UI. Un test con una dependencia
+Python rota y sin tocar impide entregar solo por haber compilado el archivo
+editado; no altera la dependencia para ocultar el error (1,27 s).
+
+Dos regresiones completas detectaron el mismo timeout de widgets (807 pruebas,
+un fallo en cada una; 234,91 y 205,62 s). El diagnóstico de hilos mostró que
+Font.__del__ de un intérprete Tk anterior se ejecutaba durante el checkpoint
+del trabajador de la siguiente prueba. Los mocks conservaban callbacks ligados
+a widgets. Su teardown libera ahora mocks y referencias y recoge los ciclos
+desde el hilo principal; no se amplió el timeout ni se desactivó el recolector.
+Repetidas las 41 pruebas de aceptación/widgets en secuencia: todas aprobadas,
+78,56 s. La comprobación completa debe repetirse antes de retomar la aceptación.

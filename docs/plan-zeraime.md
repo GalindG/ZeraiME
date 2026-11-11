@@ -1,0 +1,56 @@
+# ZeraiME en CambiosGPT
+
+El cuadro flotante comparte las sesiones con el chat y sirve para conversar,
+pedir código copiable, construir proyectos y usar acciones de Windows. La
+aceptación integral del Constructor local se hará en la PC de escritorio.
+
+1. **Cuadro, modos y Markdown.** Botón junto al avatar, menú y atajo global
+   configurable. Chat con la identidad del perfil, Código Simple en Markdown
+   y Constructor con proyecto, adjuntos, permisos, progreso y recuperación.
+   Selector Local/API por turno. Renderizado y copia de todos los bloques,
+   incluidos parciales. Temas Morado, Aero azul y Oscuro minimalista.
+2. **Imágenes y edición API.** Adjuntos arrastrados o seleccionados, vista
+   previa, perfil visual y visión local apagada inicialmente. Captura de
+   ventana, monitor o escritorio por petición. Seguimiento visible, cancelable,
+   hasta 60 segundos y máximo una imagen cada tres segundos. Editar un archivo
+   con API desde el cuadro y comprobar el diff y las pruebas.
+3. **Avatar.** Compatibilidad con capas, importación GIF y sprites, burbuja,
+   posición y escala. Zerai Mini mantiene los rasgos del personaje actual.
+   Gestos de apertura, caminata, saludo, habla, código, búsqueda, orden,
+   volumen, éxito y error. Ahorro a unos 5 FPS y movimiento reducido.
+4. **Orden reversible.** Instrucciones, carpeta y vista previa. Guardar el
+   estado inicial en JSON antes de mover. Conservar o Deshacer desde el widget,
+   con verificación de colisiones, cambios externos y recuperación.
+5. **Fase 4B, Personalizado y Windows.** El estilo base aporta distribución,
+   tamaños y colores. El JSON personalizado aporta solo colores validados.
+   Propuesta API, vista previa, confirmación, restauración y deshacer. Menú
+   de archivos, programas, espacio de trabajo, diagnóstico, red, sonido y CMD.
+   Confirmación concreta antes de cada acción y comando, ligada a sus parámetros.
+6. **Fase 5, Constructor API.** Ejecutar desde el cuadro un proyecto existente
+   y el recorrido FastAPI/SQLite/Playwright. Retomar para prioridad y filtros.
+   Comprobar cortes, permisos rechazados, diffs, pruebas y escrituras
+   interrumpidas. Publicar CambiosGPT en origin al cerrar la verificación y
+   avisar en el chat.
+
+Cada fase requiere comprobaciones específicas y regresión completa. Se anotarán
+los resultados y las omisiones por separado.
+
+**Fase 1.** Envío desde el cuadro con el chat oculto y copia exacta de los
+bloques verificados con widgets reales. Regresión completa: 808 pruebas,
+799 aprobadas, 0 fallos y 9 omisiones, 167,28 s.
+
+## Pendientes del Constructor API
+
+La creación y la ampliación de la app de tareas con DeepSeek ya pasaron el
+validador independiente antes de este plan. Hay que repetir ambas sobre la
+versión final, desde el cuadro con la pestaña de chat cerrada, y probar la edición
+de código existente y el flujo de permisos. La visión real requiere un perfil
+multimodal configurado.
+
+## Pendientes del Constructor local
+
+La última regresión de la estabilización registró 807 pruebas, 798 aprobadas,
+cero fallos y 9 omisiones. Qwen Coder retomó su sesión en CPU, pero aún queda
+cerrar el contrato entre FastAPI, SQLite y la interfaz. Se conservan la
+asistencia por módulo, las pruebas y los checkpoints. En este equipo se
+verificará Código Simple local, incluido Fibonacci y copia del bloque.

@@ -33,7 +33,7 @@ from model.provider_config import api_disponible
 from model.runtime_settings import obtener_ajustes
 from services.context_budget import preparar_contexto
 from services.intent import detectar as detectar_intencion
-from services.run_context import con_ejecucion, actual, cancelado
+from services.run_context import con_ejecucion, actual, cancelado, comprobar
 from utils.workspace import (
     detectar_peticion_workspace, listar_ws, leer_archivo_ws,
     formatear_listado, formatear_contenido,
@@ -2080,6 +2080,86 @@ def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None,
     return completar_generacion(once, mensajes, stopped)
 
 
+def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb,
+                           traza_cb, debe_detenerse, revisar_visual_cb, on_reasoning_cb):
+    """Ruta explícita de la UI. Solo Constructor entrega herramientas al modelo."""
+    from services.run_context import actual
+    from services.tools.cache_proyecto import cargar_mensajes_sesion
+
+    codigo = modo != 'chat'
+    rol = 'codigo' if codigo else 'chat'
+    ajustes = obtener_ajustes(config)
+    perfil = obtener_config_api(rol) if config.get('modo_api_' + rol) else None
+    if perfil is not None and not api_disponible(perfil):
+        raise ValueError(f'Configura un perfil API válido para {rol} antes de enviar.')
+
+    if codigo:
+        instruccion = (
+            "Eres un asistente de programación. Respeta el lenguaje y los requisitos "
+            "del usuario. Devuelve código completo en cercas Markdown con el lenguaje indicado. "
+            "Conserva la sangría y explica las verificaciones realizadas."
+        )
+        if modo == 'simple':
+            instruccion += " Responde en el chat. Ofrece fragmentos listos para copiar."
+        else:
+            instruccion += " Trabaja en el proyecto seleccionado y comprueba los cambios antes de cerrar."
+    else:
+        instruccion = (
+            f"Eres {config.get('nombre_ia') or 'ZeraiME'}. Hablas con "
+            f"{config.get('nombre_usuario') or 'el usuario'}. "
+            f"Personalidad del personaje: {config.get('personalidad') or ''}. "
+            f"Tono: {config.get('tono_respuesta') or 'natural'}. "
+            "Conversa o interpreta el papel solicitado. Responde con brevedad por defecto."
+        )
+    mensajes = [SystemMessage(content=instruccion)]
+    canal = 'tecnico' if codigo else 'chat'
+    previos = [m for m in cargar_mensajes_sesion(actual().session_id)
+               if m.get('canal', 'chat') == canal and m.get('rol') in ('usuario', 'ia')
+               and m.get('tipo') != 'interrumpido']
+    if previos and previos[-1]['rol'] == 'usuario':
+        previos.pop()
+    for previo in previos[-12:]:
+        clase = HumanMessage if previo['rol'] == 'usuario' else AIMessage
+        mensajes.append(clase(content=previo['texto']))
+    modelo = MODELO_CODIGO if codigo else MODELO_CHAT
+    salida = (perfil.get('max_tokens', 8192) if perfil else ajustes['codigo_salida']) if codigo else 400
+    ventana = int(perfil.get('context_window', 32768)) if perfil else ajustes['codigo_ctx' if codigo else 'chat_ctx']
+    espacio = max(0, min(MAX_CARACTERES_ARCHIVO_ADJUNTO,
+                         (ventana - salida - (5200 if modo == 'constructor' else 380)) * 3
+                         - len(instruccion.encode('utf-8')) - len(mensaje.encode('utf-8'))))
+    contenido = mensaje
+    if adjunto:
+        material = adjunto.encode('utf-8')[:espacio].decode('utf-8', errors='ignore')
+        contenido += "\n\nMaterial seleccionado por el usuario:\n" + material
+        if material != adjunto:
+            contenido += "\n[Material recortado por el presupuesto de contexto.]"
+    mensajes.append(HumanMessage(content=contenido))
+    llm = _obtener_llm(modelo, 0.1 if codigo else 0.65, KEEP_ALIVE,
+                      max_tokens=salida, num_ctx=ajustes['codigo_ctx' if codigo else 'chat_ctx'])
+    if modo == 'constructor':
+        intencion = detectar_intencion(mensaje, True)
+        return _invocar_con_tools(llm, mensajes, True, None, config, permiso_cb,
+            mensaje, traza_cb=traza_cb, debe_detenerse=debe_detenerse,
+            revisar_visual_cb=revisar_visual_cb, on_reasoning_cb=on_reasoning_cb,
+            requiere_cambios=intencion.operacion in ('crear', 'modificar'))
+
+    partes = []
+    def emitir(fragmento):
+        partes.append(fragmento)
+        if on_token:
+            on_token(''.join(partes))
+
+    with _generacion_lock:
+        comprobar()
+        resultado = _invocar_con_stream(llm, mensajes, emitir, debe_detenerse, on_reasoning_cb)
+    if resultado.incompleto and resultado.estado != 'cancelado':
+        from services.session_checkpoint import actualizar
+        actualizar(estado='pendiente')
+        detalle = resultado.error or resultado.estado
+        return str(resultado) or f"Generación pendiente: {detalle}."
+    return str(resultado)
+
+
 @con_ejecucion
 def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool = False,
                de_voz: bool = False, dictado_dudoso: bool = False,
@@ -2088,6 +2168,11 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                revisar_visual_cb=None, on_reasoning_cb=None) -> str:
     global _turno_ligero_pendiente
     config = cargar_configuracion()
+    modo_explicito = config.get('_interaccion')
+    if modo_explicito in ('chat', 'simple', 'constructor'):
+        return _invocar_modo_explicito(modo_explicito, mensaje_usuario, texto_adjunto,
+            config, on_token, permiso_cb, traza_cb, debe_detenerse,
+            revisar_visual_cb, on_reasoning_cb)
     nombre = config.get("nombre_ia", "Zerai")
     nombre_usuario = config.get("nombre_usuario", "Usuario").strip()
     personalidad = config.get("personalidad", "")

@@ -1,5 +1,8 @@
 from services.run_context import RunContext, actual, usar, cancelado
 from services.ui_dispatch import ColaUI, trabajo_ui
+from model.markdown_blocks import bloques_markdown
+from view.markdown_view import mostrar_markdown
+from view.temas import aplicar_chat, obtener_tema
 import os
 import queue
 import threading
@@ -103,6 +106,7 @@ class ChatTab(ctk.CTkFrame):
         self._resize_after_id = None
         self._on_hablar_ahora = on_hablar_ahora
         self._var_modo_codigo = tk.BooleanVar(value=False)
+        self._submodo_codigo = "simple"
         self._cola_voz_pendiente: list = []
 
         self.transcript_lines: list[str] = []
@@ -522,6 +526,11 @@ class ChatTab(ctk.CTkFrame):
 
     def _sincronizar_chip_codigo(self):
         self._render_chips_adjuntos()
+
+    def _elegir_submodo(self, modo):
+        self._submodo_codigo = modo
+        self._var_modo_codigo.set(True)
+        self._sincronizar_chip_codigo()
 
     def _hablar_ahora_manual(self):
         if self._on_hablar_ahora is not None:
@@ -1264,6 +1273,8 @@ class ChatTab(ctk.CTkFrame):
                 tipo = str(m.get("tipo") or
                            ("usuario" if rol == "usuario"
                             else "sistema" if rol == "sistema" else "ia"))
+                if tipo == "interrumpido":
+                    tipo = "ia"
                 autor = ("Tú" if tipo == "usuario"
                          else "Sistema" if tipo == "sistema"
                          else self.config.get("nombre_ia", "ZeraiME"))
@@ -1443,14 +1454,8 @@ class ChatTab(ctk.CTkFrame):
         alineacion = "e" if es_usuario else "w"
         inicial = "T" if es_usuario else (autor[:1].upper() if autor else "IA")
 
-        codigo_incompleto = False
-        segmento_codigo = None
-        if tipo == "ia":
-            segmento_codigo = self._extraer_bloque_codigo(texto)
-            if segmento_codigo is None:
-                segmento_codigo = self._extraer_bloque_codigo_incompleto(texto)
-                codigo_incompleto = segmento_codigo is not None
-        es_burbuja_ancha = segmento_codigo is not None
+        es_burbuja_ancha = tipo == "ia" and any(
+            bloque.lenguaje is not None for bloque in bloques_markdown(texto))
 
         contenedor = ctk.CTkFrame(self.scroll_chat, fg_color="transparent")
         if es_burbuja_ancha:
@@ -1538,7 +1543,7 @@ class ChatTab(ctk.CTkFrame):
             command=lambda item=item: self._iniciar_edicion_burbuja(item)
         ).pack(side="right", padx=(0, 4))
 
-        if segmento_codigo is None:
+        if not es_burbuja_ancha:
             label_texto = ctk.CTkLabel(
                 burbuja, text=texto, justify="left", wraplength=self._calcular_wraplength(), anchor="w"
             )
@@ -1547,53 +1552,15 @@ class ChatTab(ctk.CTkFrame):
             item["label"] = label_texto
 
         else:
-            texto_antes, _lenguaje, codigo_nuevo, texto_despues = segmento_codigo
+            labels = mostrar_markdown(burbuja, texto, self._copiar_texto,
+                                      ancho=self._calcular_wraplength())
+            self._bubble_labels.extend(labels)
+            if labels:
+                item["label"] = labels[-1]
+            else:
+                item["label"] = ctk.CTkLabel(burbuja, text="", height=1)
 
-            if texto_antes:
-                label_antes = ctk.CTkLabel(
-                    burbuja, text=texto_antes, justify="left",
-                    wraplength=self._calcular_wraplength(), anchor="w"
-                )
-                label_antes.pack(fill="x", padx=12, pady=(2, 6))
-                self._bubble_labels.append(label_antes)
-                item["label"] = label_antes
-
-            codigo_viejo = self._obtener_codigo_original_para_diff()
-
-            txt_diff = ctk.CTkTextbox(
-                burbuja, wrap="none", font=ctk.CTkFont(family="Consolas", size=12),
-                fg_color=COLOR_CODE_BG, corner_radius=8, activate_scrollbars=True,
-            )
-            txt_diff.pack(fill="both", expand=True, padx=12, pady=(2, 8))
-            self._pintar_diff(txt_diff, codigo_viejo, codigo_nuevo)
-
-            ctk.CTkButton(
-                burbuja, text="📋 Copiar Solución", corner_radius=8,
-                fg_color=COLOR_BTN_DESPERTAR, hover_color=COLOR_BTN_DESPERTAR_HOVER,
-                command=lambda c=codigo_nuevo: self._copiar_texto(c, "Código copiado, listo para pegar")
-            ).pack(padx=12, pady=(0, 10))
-
-            if codigo_incompleto:
-                ctk.CTkLabel(
-                    burbuja, text="⚠️ Código incompleto (respuesta cortada)",
-                    font=ctk.CTkFont(size=10), text_color="#E0B84B", anchor="w",
-                ).pack(fill="x", padx=12, pady=(0, 10))
-
-            if texto_despues:
-                label_despues = ctk.CTkLabel(
-                    burbuja, text=texto_despues, justify="left",
-                    wraplength=self._calcular_wraplength(), anchor="w"
-                )
-                label_despues.pack(fill="x", padx=12, pady=(0, 10))
-                self._bubble_labels.append(label_despues)
-                item["label"] = label_despues
-
-            if item["label"] is None:
-                label_vacia = ctk.CTkLabel(burbuja, text="", height=1)
-                label_vacia.pack(fill="x", padx=12, pady=(0, 2))
-                self._bubble_labels.append(label_vacia)
-                item["label"] = label_vacia
-
+        aplicar_chat(contenedor, obtener_tema(self.config))
         self._auto_scroll()
 
     def _auto_scroll(self):
@@ -1899,6 +1866,8 @@ class ChatTab(ctk.CTkFrame):
         # Llegó contenido real: se apaga la animación de "pensando".
         self._detener_pensando()
         self._stream_texto = ultimo
+        if self.caja_rapida_externa is not None:
+            self.caja_rapida_externa.actualizar_parcial(ultimo)
         try:
             item["texto"] = ultimo
             self._pintar_stream_incremental(item, ultimo)
@@ -2035,10 +2004,7 @@ class ChatTab(ctk.CTkFrame):
         self._detener_pensando()
         self._stream_texto = ""
         self._vaciar_cola_stream()
-        _tiene_codigo = (
-            self._extraer_bloque_codigo(texto_final or "") is not None
-            or self._extraer_bloque_codigo_incompleto(texto_final or "") is not None
-        )
+        _tiene_codigo = any(b.lenguaje is not None for b in bloques_markdown(texto_final or ""))
         if isinstance(item, dict) and not _tiene_codigo:
             try:
                 item["texto"] = texto_final
@@ -2725,6 +2691,9 @@ class ChatTab(ctk.CTkFrame):
         }
         texto, color, borde = mapa.get(estado, ("⚪ Dormido", "#A79BB8", COLOR_PILL_BORDE))
         self._estado_actual = estado
+        cuadro = getattr(self, "caja_rapida_externa", None)
+        if cuadro is not None:
+            cuadro.estado(texto)
         self._detener_animacion_estado()
         try:
             self.pill_estado.configure(border_color=borde)
@@ -2848,6 +2817,9 @@ class ChatTab(ctk.CTkFrame):
 
     def _detener_generacion(self):
         self.generacion_abortada = True
+        self._drenar_cola_stream()
+        if self.caja_rapida_externa is not None and self._stream_texto:
+            self.caja_rapida_externa.mostrar_respuesta(self._stream_texto)
         self._cancelar_actual()
         self._detener_pensando()
         self._cerrar_traza(None)
@@ -3043,6 +3015,8 @@ class ChatTab(ctk.CTkFrame):
             command=self._sincronizar_chip_codigo,
         )
         menu.add_separator()
+        menu.add_command(label="Código simple", command=lambda: self._elegir_submodo("simple"))
+        menu.add_command(label="Constructor", command=lambda: self._elegir_submodo("constructor"))
         menu.add_command(label="🔎  Buscar en internet (investigación)",
                          command=self._enviar_investigacion)
         menu.add_command(label="🖼  Enviar imagen…", command=self._abrir_menu_imagen)
@@ -3279,12 +3253,12 @@ class ChatTab(ctk.CTkFrame):
         self._stream_sesion = None
         self._run_actual = None
 
-    def _crear_ejecucion(self):
+    def _crear_ejecucion(self, config=None):
         self._cancelar_actual()
         from services.tools import cache_proyecto
         from utils.workspace import ruta_base
         sid = cache_proyecto.sesion_activa_id() or cache_proyecto.nueva_sesion()
-        run = RunContext.crear(sid, ruta_base(), self.config)
+        run = RunContext.crear(sid, ruta_base(), config if config is not None else self.config)
         self._run_actual = run
         self._stream_sesion = run.run_id
         self._stream_generando = True
@@ -3317,54 +3291,41 @@ class ChatTab(ctk.CTkFrame):
         if not mensaje_crudo and not adjuntos:
             return
 
-        # En modo código, "genera y guarda el archivo" NO debe secuestrarse:
-        # fluye a generación y al terminar se ofrece el diálogo de guardado.
-        self._guardado_pendiente = None
-        if mensaje_crudo and not adjuntos and self._var_modo_codigo.get():
-            try:
-                build = detectar_peticion_build_save(mensaje_crudo)
-            except Exception:
-                build = None
-            if build:
-                self._guardado_pendiente = build
-
-        # Las acciones sobre archivos YA NO se interceptan con regex: todo
-        # fluye al agente, que planea y usa tools reales (crear/editar/mover)
-        # con confirmación integrada y tarjetas de archivo entregable.
-
-        if (mensaje_crudo and not adjuntos
-                and not self._var_modo_codigo.get()
-                and es_peticion_investigacion_texto(mensaje_crudo)):
+        modo = self._submodo_codigo if self._var_modo_codigo.get() else "chat"
+        if self.enviar_turno(mensaje_crudo, adjuntos, modo, de_voz=de_voz,
+                             dictado_dudoso=dictado_dudoso):
+            self.entry_mensaje.configure(state="normal")
             self.entry_mensaje.delete(0, "end")
+            self.entry_mensaje.configure(state="disabled")
             self._quitar_archivo()
-            self._iniciar_investigacion(mensaje_crudo)
-            return
 
-        modo_codigo = bool(self._var_modo_codigo.get())
-        mensaje = inyectar_identidad_oculta(mensaje_crudo)
-
-        texto_burbuja = mensaje
+    def enviar_turno(self, texto, adjuntos, modo, *, api=None, de_voz=False, dictado_dudoso=False):
+        """Envía desde cualquiera de los dos cuadros sin cambiar de pestaña."""
+        if self._stream_generando or self.btn_enviar.cget("state") == "disabled":
+            return False
+        adjuntos = [dict(a) for a in adjuntos]
+        if not texto.strip() and not adjuntos:
+            return False
+        self._guardado_pendiente = None
+        codigo = modo != "chat"
+        self._canal_sesion = "tecnico" if codigo else "chat"
+        config = {**self.config, "_interaccion": modo}
+        if api is not None:
+            config["modo_api_codigo" if codigo else "modo_api_chat"] = api
+        ejecucion = self._crear_ejecucion(config)
+        texto_burbuja = texto
         if adjuntos:
-            nombres = ", ".join(os.path.basename(a["ruta"]) for a in adjuntos[:5])
-            if len(adjuntos) > 5:
-                nombres += f" … (+{len(adjuntos) - 5})"
-            texto_burbuja += f"\n📎 Adjuntos: {nombres}"
-
-        self._canal_sesion = "tecnico" if modo_codigo else "chat"
-        ejecucion = self._crear_ejecucion()
+            nombres = ", ".join(os.path.basename(a["ruta"]) for a in adjuntos)
+            texto_burbuja += "\nAdjuntos: " + nombres
         self._agregar_burbuja("Tú", texto_burbuja.strip(), tipo="usuario")
-
-        self.entry_mensaje.delete(0, "end")
-        self._quitar_archivo()
-
         self._bloquear_ui(procesando=True)
-
-        threading.Thread(
-            target=self._hilo_extraccion_e_inferencia,
+        if self.caja_rapida_externa is not None:
+            self.caja_rapida_externa.iniciar()
+        threading.Thread(target=self._hilo_extraccion_e_inferencia,
             kwargs={"ejecucion": ejecucion},
-            args=(mensaje, adjuntos, modo_codigo, de_voz, dictado_dudoso),
-            daemon=True,
-        ).start()
+            args=(texto, adjuntos, codigo, de_voz, dictado_dudoso),
+            daemon=True).start()
+        return True
 
     @trabajo_ui
     def _hilo_extraccion_e_inferencia(self, mensaje: str, adjuntos, modo_codigo: bool,
@@ -3478,6 +3439,9 @@ class ChatTab(ctk.CTkFrame):
             if not trace_ready[0]:
                 self._encolar_ui(run.run_id, self._crear_traza, run.run_id)
                 trace_ready[0] = True
+            cuadro = self.caja_rapida_externa
+            if cuadro is not None:
+                self._encolar_ui(run.run_id, cuadro.evento, ev)
             kind = ev.get('tipo')
             state = 'ejecutando herramienta' if kind == 'tool_inicio' else 'generando'
             if kind == 'fase' and 'reconectando' in ev.get('texto', ''):

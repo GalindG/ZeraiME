@@ -1725,6 +1725,9 @@ def _puerta_de_calidad(archivos: list, tr, paso, generar=None,
     (contrato de clases CSS↔JS y de handlers realmente definidos)."""
     if _cumple(debe_detenerse):
         return ['Verificación interrumpida; checkpoint conservado.']
+    # Los contratos y la UI abarcan el proyecto de la sesión, también sus
+    # dependencias sin editar. Verificar solo los tocados omitía estos fallos.
+    archivos = _lista_proyecto(archivos, (cache_proyecto.cargar_sesion() or {}).get('archivos'))
     reviewed = (presupuesto if isinstance(presupuesto, dict) else {}).setdefault('borradores_revisados', [])
     if generar or generar_alterno:
         for name in archivos or []:
@@ -1819,8 +1822,9 @@ def _raiz_proyecto(archivos: list) -> str:
     carpetas = []
     for a in archivos or []:
         partes = str(a).replace("\\", "/").split("/")[:-1]
-        if partes:
-            carpetas.append(partes)
+        # Un archivo en raíz también participa. Omitir su carpeta vacía
+        # atribuía todo el proyecto a static/ y ocultaba los tests del backend.
+        carpetas.append(partes)
     if not carpetas:
         return "."
     comun = os.path.commonprefix(carpetas)
