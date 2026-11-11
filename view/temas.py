@@ -25,6 +25,12 @@ TEMAS = {
 
 
 def obtener_tema(config):
+    if config.get("tema_interfaz") == "Personalizado":
+        from model import paleta_usuario
+        try:
+            return paleta_usuario.validar(paleta_usuario.cargar(), TEMAS)[1]
+        except (ValueError, TypeError):
+            pass
     return TEMAS.get(config.get("tema_interfaz"), TEMAS["Morado"])
 
 

@@ -51,6 +51,16 @@ importación GIF, la conciliación de un movimiento interrumpido y el conflicto
 ante cambios externos. Regresión completa: 815 pruebas, 806 aprobadas,
 0 fallos y 9 omisiones, 189,19 s.
 
+**Fase 4B.** CMD real conservó sus operadores, propagó el código de salida y
+se pudo cancelar. La búsqueda se detuvo ante una denegación. La reconexión se
+comprobó con un adaptador simulado y sin invocar el modelo. DeepSeek propuso
+la paleta Aero azul con acento #8B345A y pasó la validación de colores.
+Regresión completa: 822 pruebas, 813 aprobadas, 0 fallos y 9 omisiones, 142,88 s.
+
+Referencias de Windows: [CMD](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/cmd),
+[desactivar adaptador](https://learn.microsoft.com/en-us/powershell/module/netadapter/disable-netadapter/),
+[habilitar adaptador](https://learn.microsoft.com/en-us/powershell/module/netadapter/enable-netadapter/).
+
 ## Pendientes del Constructor API
 
 La creación y la ampliación de la app de tareas con DeepSeek ya pasaron el

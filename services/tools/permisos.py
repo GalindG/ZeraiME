@@ -50,7 +50,14 @@ def requiere_confirmacion(nombre: str, params: dict | None = None) -> bool:
     (instalar, red, borrar). El comando decide; el resto usa el tier estático.
     """
     params = params or {}
+    from services.confirmaciones import politica_activa
+    if politica_activa() and nombre in ("capturar_pantalla", "ejecutar_python"):
+        return True
     if nombre in ("ejecutar", "probar"):
+        if politica_activa():
+            # El ejecutor pedirá permiso por la orden exacta, incluso para
+            # las pruebas detectadas y los comandos internos de verificación.
+            return False
         comando = (params.get("comando") or params.get("cmd")
                    or params.get("command") or params.get("ejecutar") or "")
         if not str(comando).strip():

@@ -19,10 +19,12 @@ class CuadroRapido:
         self.config = root.config
         self.adjuntos = []
         self.respuesta = ""
+        self.ultimo_gesto = None
         self.traza = []
         self.atajo = None
         self.pantalla = None
         self.orden = None
+        self.acciones = None
         self.oculto = True
         self.ventana = ctk.CTkToplevel(root)
         self.ventana.withdraw()
@@ -46,6 +48,8 @@ class CuadroRapido:
         self._botones = []
         self._boton(self.encabezado, "Ajustes", self.ajustes, side="right")
         self._boton(self.encabezado, "Plegar", self.ocultar, side="right")
+        self.friso = tk.Canvas(self.cuerpo, height=5, bd=0, highlightthickness=0)
+        self.friso.bind("<Configure>", lambda _: self._pintar_friso())
 
         modos = ctk.CTkFrame(self.cuerpo, fg_color="transparent")
         modos.pack(fill="x", padx=12, pady=3)
@@ -114,8 +118,25 @@ class CuadroRapido:
         self.titulo.configure(text_color=tema.texto)
         self.estado_label.configure(text_color=tema.tenue)
         self.ruta.configure(text_color=tema.tenue)
+        if tema.claro:
+            self.friso.pack(fill="x", padx=13, pady=(1, 3), after=self.encabezado)
+            self._pintar_friso()
+        else:
+            self.friso.pack_forget()
         for boton in self._botones:
             boton.configure(fg_color=tema.acento, text_color=tema.sobre_acento)
+
+    def _pintar_friso(self):
+        tema = obtener_tema(self.config)
+        ancho = max(1, self.friso.winfo_width())
+        self.friso.delete("all")
+        a = bytes.fromhex(tema.acento[1:])
+        b = bytes.fromhex(tema.superficie[1:])
+        for i in range(24):
+            f = i / 23
+            color = "#" + "".join(f"{round(x + (y - x) * f):02x}" for x, y in zip(a, b))
+            self.friso.create_rectangle(i * ancho / 24, 0, (i + 1) * ancho / 24, 5,
+                                        outline="", fill=color)
 
     def registrar_atajo(self, texto):
         if self.atajo:
@@ -131,10 +152,11 @@ class CuadroRapido:
         ventana.attributes("-topmost", True)
         ventana.geometry("370x220")
         ctk.CTkLabel(ventana, text="Tema").pack(anchor="w", padx=16, pady=(12, 0))
-        tema = ctk.CTkComboBox(ventana, values=list(TEMAS), state="readonly",
+        tema = ctk.CTkComboBox(ventana, values=[*TEMAS, "Personalizado"], state="readonly",
                                command=self.root.aplicar_tema)
         tema.set(self.config.get("tema_interfaz", "Morado"))
         tema.pack(fill="x", padx=16)
+        ctk.CTkButton(ventana, text="Personalizar con API", command=self.personalizar).pack(pady=5)
         ctk.CTkLabel(ventana, text="Atajo global").pack(anchor="w", padx=16, pady=(9, 0))
         campo = ctk.CTkEntry(ventana)
         campo.insert(0, self.config.get("atajo_cuadro", "Ctrl+Alt+Espacio"))
@@ -178,6 +200,8 @@ class CuadroRapido:
             self.pantalla.cerrar()
         if self.orden:
             self.orden.cerrar()
+        if self.acciones:
+            self.acciones.cerrar()
 
     def _cambiar_api(self):
         rol = "chat" if self.modo.get() == "Chat" else "codigo"
@@ -315,6 +339,14 @@ class CuadroRapido:
             menu.add_command(label=f"Recuperar · {Path(diario[1]['carpeta']).name}",
                              command=lambda d=diario: self.ordenar_carpeta(d))
         menu.add_command(label="Revisar código", command=self.revisar_codigo)
+        menu.add_command(label="Acciones de Windows", command=self.abrir_acciones)
+        menu.add_command(label="Ejecutar en CMD", command=lambda: self.abrir_acciones("CMD literal"))
+        menu.add_command(label="Buscar archivos", command=lambda: self.abrir_acciones("Buscar nombre"))
+        menu.add_command(label="Buscar en internet", command=lambda: self.abrir_acciones("Buscar en internet"))
+        menu.add_command(label="Recordatorios", command=lambda: self.abrir_acciones("Recordatorio"))
+        menu.add_command(label="Volumen", command=lambda: self.abrir_acciones("Volumen"))
+        menu.add_command(label="Reconectar red", command=lambda: self.abrir_acciones("Reconectar"))
+        menu.add_command(label="Personalizar con API", command=self.personalizar)
         menu.add_command(label="Ajustes del avatar", command=self.ajustes_avatar)
         menu.add_command(label="Ajustes del cuadro", command=self.ajustes)
         menu.tk_popup(self.ventana.winfo_pointerx(), self.ventana.winfo_pointery())
@@ -332,6 +364,17 @@ class CuadroRapido:
             self.orden.ventana.lift()
             return
         self.orden = PanelOrden(self, diario)
+
+    def abrir_acciones(self, modo=None):
+        from view.acciones_panel import PanelAcciones
+        if self.acciones:
+            self.acciones.ventana.lift()
+            return
+        self.acciones = PanelAcciones(self, modo)
+
+    def personalizar(self):
+        from view.personalizado_panel import abrir_personalizado
+        abrir_personalizado(self)
 
     def revisar_codigo(self):
         self.modo.set("Código")
@@ -407,11 +450,15 @@ class CuadroRapido:
 
     def iniciar(self):
         self.traza = []
+        self.ultimo_gesto = None
         self.detener.configure(state="normal")
         self.parcial = None
         self.estado("Generando")
 
     def evento(self, ev):
+        if ev.get("tipo") == "gesto":
+            self.ultimo_gesto = ev.get("nombre")
+            return
         if ev.get("tipo") in ("tool_inicio", "tool_fin", "verificacion", "plan", "diff", "aviso"):
             self.traza.append(ev)
         avatar = getattr(self.root, "avatar", None)
@@ -427,7 +474,11 @@ class CuadroRapido:
     def _desplegar_resultado(self):
         if not self.resultado.winfo_manager():
             self.resultado.pack(fill="both", expand=True)
-        self.ventana.geometry(f"540x{min(620, self.ventana.winfo_screenheight() - 85)}")
+        alto_disponible = getattr(self.root, "_alto_pantalla", self.ventana.winfo_screenheight() - 40)
+        alto = min(620, alto_disponible - 25)
+        x = max(0, min(self.ventana.winfo_x(), self.ventana.winfo_screenwidth() - 550))
+        y = max(0, min(self.ventana.winfo_y(), alto_disponible - alto - 18))
+        self.ventana.geometry(f"540x{alto}+{x}+{y}")
 
     def actualizar_parcial(self, texto):
         if self.oculto or not texto:
@@ -456,7 +507,7 @@ class CuadroRapido:
             if avatar:
                 from model.markdown_blocks import bloques_markdown
                 codigo = any(b.lenguaje is not None for b in bloques_markdown(texto))
-                avatar.gesto("codigo" if codigo else "hablar")
+                avatar.gesto(self.ultimo_gesto or ("codigo" if codigo else "hablar"))
                 breve = "El código está listo" if codigo else " ".join(texto.split())
                 if len(breve) > 42:
                     breve = breve[:39].rstrip() + "…"

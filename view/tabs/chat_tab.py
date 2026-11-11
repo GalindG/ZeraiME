@@ -3455,6 +3455,11 @@ class ChatTab(ctk.CTkFrame):
         def _al_evento(ev: dict):
             if run.cancel_event.is_set():
                 return
+            if ev.get("tipo") == "gesto":
+                cuadro = self.caja_rapida_externa
+                if cuadro:
+                    self._encolar_ui(run.run_id, cuadro.evento, ev)
+                return
             if not trace_ready[0]:
                 self._encolar_ui(run.run_id, self._crear_traza, run.run_id)
                 trace_ready[0] = True
@@ -3839,13 +3844,19 @@ class ChatTab(ctk.CTkFrame):
         return bool(holder['ok']) and not (run and run.cancel_event.is_set())
 
 
-    def _confirmar_permiso_tool(self, nombre, params, ev, holder):
+    def _confirmar_permiso_tool(self, nombre, params, ev, holder, *, padre=None):
         ventana = ctk.CTkToplevel(self)
         self._dialogos_tools.append(ventana)
         ventana.title("Permiso de herramienta")
         ventana.geometry("480x300")
         ventana.minsize(440, 260)
-        ventana.transient(self.winfo_toplevel())
+        cuadro = self.caja_rapida_externa
+        if padre is None:
+            padre = cuadro.ventana if cuadro is not None and not cuadro.oculto else self.winfo_toplevel()
+        ventana.transient(padre)
+        if padre is not self.winfo_toplevel():
+            ventana.attributes("-topmost", True)
+        ventana.lift()
         ventana.grab_set()
         ventana.configure(fg_color=COLOR_BG_CHAT)
 
@@ -3860,7 +3871,7 @@ class ChatTab(ctk.CTkFrame):
             anchor="w",
         ).pack(fill="x", padx=20, pady=(0, 6))
 
-        detalle = "\n".join(f"{k}: {str(v)[:80]}" for k, v in (params or {}).items())
+        detalle = "\n".join(f"{k}: {v}" for k, v in (params or {}).items())
         if detalle:
             caja = ctk.CTkTextbox(
                 ventana, height=110, font=ctk.CTkFont(family="Consolas", size=11),
@@ -3896,9 +3907,10 @@ class ChatTab(ctk.CTkFrame):
             command=lambda: decidir(False),
         ).pack(side="left")
 
-        ventana.bind("<Return>", lambda _e: decidir(True))
         ventana.bind("<Escape>", lambda _e: decidir(False))
         ventana.protocol("WM_DELETE_WINDOW", lambda: decidir(False))
+        ventana.after(90_000, lambda: decidir(False) if ventana.winfo_exists() else None)
+        return ventana
 
     def _procesar_guardado_pendiente(self, respuesta: str):
         """Tras responder en modo código, ofrece guardar si el usuario lo pidió."""

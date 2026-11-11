@@ -1,0 +1,98 @@
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import threading
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+from model import paleta_usuario
+from services import windows_actions
+from services.confirmaciones import confirmaciones
+from services.run_context import RunContext, usar
+from services.tools import ejecutar
+from view.temas import TEMAS
+
+
+class AccionesWindowsTests(TestCase):
+    def test_rejected_command_does_not_start_a_process(self):
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear("permiso", td, {})):
+            with confirmaciones(lambda nombre, detalle: False), patch.object(ejecutar.subprocess, "Popen") as popen:
+                salida = ejecutar.ejecutar_sync("echo prueba")
+                self.assertFalse(salida["ok"])
+                self.assertIn("no autorizó", salida["error"])
+                popen.assert_not_called()
+
+    @skipUnless(os.name == "nt", "CMD requiere Windows")
+    def test_cmd_preserves_operators_and_reports_real_exit(self):
+        vistos = []
+        def confirmar(accion, detalle):
+            vistos.append(detalle)
+            return True
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear("cmd", td, {})), confirmaciones(confirmar):
+            res = ejecutar.ejecutar_sync("echo ZeraiME && exit /b 7", interprete="cmd")
+        self.assertEqual(vistos[0]["comando"], "echo ZeraiME && exit /b 7")
+        self.assertEqual(vistos[0]["interprete"], "cmd")
+        self.assertEqual(res["exit"], 7)
+        self.assertFalse(res["ok"])
+        self.assertIn("ZeraiME", res["stdout"])
+
+    @skipUnless(os.name == "nt", "CMD requiere Windows")
+    def test_cmd_cancellation_stops_execution(self):
+        with tempfile.TemporaryDirectory() as td:
+            run = RunContext.crear("cmd-cancel", td, {})
+            def confirmar(accion, detalle):
+                timer = threading.Timer(0.4, run.cancel)
+                timer.daemon = True
+                timer.start()
+                return True
+            with usar(run), confirmaciones(confirmar):
+                res = ejecutar.ejecutar_sync(f'"{sys.executable}" -c "import time; time.sleep(20)"',
+                                            interprete="cmd", timeout=6)
+            self.assertTrue(res["cancelled"], res)
+            self.assertFalse(res["ok"])
+
+    def test_file_search_asks_before_opening_any_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "acuerdo.txt").write_text("ZeraiME", encoding="utf-8")
+            nombre, p = windows_actions.validar({"accion": "buscar",
+                "parametros": {"contenido": "zeraime", "extension": "txt"}}, td, {})
+            with confirmaciones(lambda *args: False), patch.object(windows_actions, "_buscar") as buscar:
+                with self.assertRaises(PermissionError):
+                    windows_actions.ejecutar(nombre, p)
+                buscar.assert_not_called()
+            with confirmaciones(lambda *args: True):
+                resultados = windows_actions.ejecutar(nombre, p)
+            self.assertEqual(resultados["archivos"], [str(Path(td) / "acuerdo.txt")])
+
+    def test_reconnect_uses_persisted_adapter_without_a_model(self):
+        with tempfile.TemporaryDirectory() as td:
+            estado = Path(td) / "estado_red.json"
+            estado.write_text(json.dumps({"adaptador": "Wi-Fi", "habilitar": True}), encoding="utf-8")
+            with patch.object(windows_actions, "_estado_red", return_value=estado), \
+                    patch.object(ejecutar, "ejecutar_sync", return_value={"ok": True}) as shell:
+                accion, p = windows_actions.validar(windows_actions.red_para_restaurar(), td, {})
+                with confirmaciones(lambda *args: True):
+                    self.assertTrue(windows_actions.ejecutar(accion, p)["ok"])
+                self.assertIn("Enable-NetAdapter", shell.call_args.args[0])
+                self.assertIn("'Wi-Fi'", shell.call_args.args[0])
+
+
+class PaletaTests(TestCase):
+    def test_inherits_layout_and_restores_previous_selection(self):
+        with tempfile.TemporaryDirectory() as td, patch.object(paleta_usuario, "get_appdata_dir", return_value=td):
+            datos = {"base": "Aero azul", "colores": {"acento": "#884466"}}
+            _, tema = paleta_usuario.validar(datos, TEMAS)
+            self.assertTrue(tema.claro)
+            self.assertEqual(tema.fondo, TEMAS["Aero azul"].fondo)
+            self.assertEqual(tema.acento, "#884466")
+            paleta_usuario.guardar(datos, "Oscuro minimalista", TEMAS)
+            self.assertEqual(paleta_usuario.cargar()["base"], "Aero azul")
+            self.assertEqual(paleta_usuario.deshacer(), "Oscuro minimalista")
+            self.assertIsNone(paleta_usuario.cargar())
+
+    def test_rejects_non_colors_and_unreadable_overrides(self):
+        for campos in ({"radio": 40}, {"texto": "blue"}, {"texto": TEMAS["Morado"].fondo}):
+            with self.subTest(campos=campos), self.assertRaises(ValueError):
+                paleta_usuario.validar({"base": "Morado", "colores": campos}, TEMAS)

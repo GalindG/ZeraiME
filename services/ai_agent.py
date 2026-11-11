@@ -2109,7 +2109,9 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
             f"{config.get('nombre_usuario') or 'el usuario'}. "
             f"Personalidad del personaje: {config.get('personalidad') or ''}. "
             f"Tono: {config.get('tono_respuesta') or 'natural'}. "
-            "Conversa o interpreta el papel solicitado. Responde con brevedad por defecto."
+            "Conversa o interpreta el papel solicitado. Responde con brevedad por defecto. "
+            "Si el personaje saluda o se molesta en la escena, puedes empezar con una línea "
+            "[gesto:saludar] o [gesto:molesta] seguida de su respuesta."
         )
     mensajes = [SystemMessage(content=instruccion)]
     canal = 'tecnico' if codigo else 'chat'
@@ -2137,27 +2139,41 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
     llm = _obtener_llm(modelo, 0.1 if codigo else 0.65, KEEP_ALIVE,
                       max_tokens=salida, num_ctx=ajustes['codigo_ctx' if codigo else 'chat_ctx'])
     if modo == 'constructor':
+        from services.confirmaciones import confirmaciones
         intencion = detectar_intencion(mensaje, True)
-        return _invocar_con_tools(llm, mensajes, True, None, config, permiso_cb,
-            mensaje, traza_cb=traza_cb, debe_detenerse=debe_detenerse,
-            revisar_visual_cb=revisar_visual_cb, on_reasoning_cb=on_reasoning_cb,
-            requiere_cambios=intencion.operacion in ('crear', 'modificar'))
+        with confirmaciones(permiso_cb):
+            return _invocar_con_tools(llm, mensajes, True, None, config, permiso_cb,
+                mensaje, traza_cb=traza_cb, debe_detenerse=debe_detenerse,
+                revisar_visual_cb=revisar_visual_cb, on_reasoning_cb=on_reasoning_cb,
+                requiere_cambios=intencion.operacion in ('crear', 'modificar'))
 
     partes = []
+    marca = re.compile(r'^\[gesto:(saludar|molesta)\][ \t]*\r?\n', re.IGNORECASE) if modo == 'chat' else None
+
     def emitir(fragmento):
         partes.append(fragmento)
         if on_token:
-            on_token(''.join(partes))
+            acumulado = ''.join(partes)
+            if marca:
+                if "\n" not in acumulado and len(acumulado) < 32 and acumulado.startswith("["):
+                    return
+                acumulado = marca.sub("", acumulado, count=1)
+            on_token(acumulado)
 
     with _generacion_lock:
         comprobar()
         resultado = _invocar_con_stream(llm, mensajes, emitir, debe_detenerse, on_reasoning_cb)
+    texto = str(resultado)
+    if marca and (gesto := marca.match(texto)):
+        texto = texto[gesto.end():]
+        if traza_cb:
+            traza_cb({'tipo': 'gesto', 'nombre': gesto.group(1).lower()})
     if resultado.incompleto and resultado.estado != 'cancelado':
         from services.session_checkpoint import actualizar
         actualizar(estado='pendiente')
         detalle = resultado.error or resultado.estado
-        return str(resultado) or f"Generación pendiente: {detalle}."
-    return str(resultado)
+        return texto or f"Generación pendiente: {detalle}."
+    return texto
 
 
 @con_ejecucion
@@ -2268,6 +2284,10 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
 
     alias_detectado = _detectar_apertura_directa(mensaje_usuario, programas)
     if alias_detectado:
+        if not permiso_cb or not permiso_cb("abrir programa", {"programa": alias_detectado,
+                                                               "ruta": programas.get(alias_detectado)}):
+            return "Apertura cancelada."
+        comprobar()
         respuesta = abrir_programa.invoke({"nombre": alias_detectado})
         with _historial_lock:
             if cancelado():
@@ -2548,6 +2568,9 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                 accion = "gestionar_archivos_ia"
 
         if accion:
+            if not permiso_cb or not permiso_cb(accion, {"parámetros": params, "petición": mensaje_usuario_limpio}):
+                return "Acción cancelada."
+            comprobar()
             print(f"[DEBUG] Comando OS Detectado: {accion} | Params: {params}")
             mensaje_sistema_oculto = ejecutar_comando_os(accion, params, mensaje_usuario)
             accion_detectada = accion

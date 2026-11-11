@@ -1049,13 +1049,12 @@ def registrar_catalogo():
                    "(por defecto) reutiliza el servidor del mismo proyecto si "
                    "ya está escuchando. 'reiniciar: true' lo reinicia para "
                    "cargar código nuevo. Los procesos de servidor son "
-                   "persistentes entre turnos. Los comandos seguros "
-                   "(build/test/run) se ejecutan solos; instalar, red o tocar "
-                   "el sistema piden confirmación.",
+                   "persistentes entre turnos. Usa interprete cmd o powershell. "
+                   "La interfaz puede solicitar permiso para la orden exacta.",
                    _h_ejecutar,
                    {"comando": E, "cwd": O, "timeout": O, "segundo_plano": B,
                     "puerto": O, "esperar": O, "entorno": O, "reusar": B,
-                    "reiniciar": B, "persistente": B},
+                    "reiniciar": B, "persistente": B, "interprete": O},
                    ("run", "terminal", "shell", "cmd", "consola", "exec"),
                    riesgo="auto"))
     registrar(Tool("procesos_agente",

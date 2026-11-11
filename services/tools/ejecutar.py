@@ -142,8 +142,13 @@ def comando_denegado(comando: str, cwd: str | None = None) -> bool:
 
 # ---------------------------------------------------------------- utilidades
 
-def _argv(comando: str) -> list[str]:
+def _argv(comando: str, interprete="powershell"):
     if os.name == "nt":
+        if interprete == "cmd":
+            # CMD interpreta su propia línea, no el escape de argumentos
+            # de MSVCRT. /s elimina solo las comillas envolventes de /c.
+            exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe")
+            return f'"{exe}" /d /s /c "{comando}"'
         powershell = shutil.which("powershell.exe") or shutil.which("powershell")
         if powershell:
             # Un ejecutable entre comillas ("C:\...\python.exe") necesita '&'
@@ -266,7 +271,7 @@ def _tail_log(ruta: str, maximo: int = 4000) -> str:
 
 def ejecutar_sync(comando: str, cwd: str | None = None,
                   timeout: int | float = TIMEOUT_DEFAULT,
-                  entorno: dict | None = None) -> dict:
+                  entorno: dict | None = None, *, interprete="powershell") -> dict:
     """Ejecuta y espera. Devuelve dict con ok/exit/stdout/stderr/tiempo."""
     comprobar()
     ruta, base, error = _resolver_cwd(cwd)
@@ -280,12 +285,19 @@ def ejecutar_sync(comando: str, cwd: str | None = None,
         timeout = TIMEOUT_DEFAULT
     timeout = max(1.0, min(timeout, TIMEOUT_MAX))
 
-    comando = resolver_python(comando, ruta)
+    if interprete not in ("powershell", "cmd") or (interprete == "cmd" and os.name != "nt"):
+        return {"ok": False, "error": "Intérprete no disponible."}
+    if interprete != "cmd":
+        comando = resolver_python(comando, ruta)
+    from services.confirmaciones import autorizar
+    if not autorizar("ejecutar", {"comando": comando, "interprete": interprete,
+                                 "cwd": ruta, "timeout": timeout, "entorno": entorno or {}}):
+        return {"ok": False, "error": "El usuario no autorizó el comando."}
     inicio = time.monotonic()
     proc = None
     try:
         proc = subprocess.Popen(
-            _argv(comando), cwd=ruta, stdin=subprocess.DEVNULL,
+            _argv(comando, interprete), cwd=ruta, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=_entorno_base(entorno),
             creationflags=(_CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP)
@@ -476,7 +488,7 @@ def iniciar_segundo_plano(comando: str, cwd: str | None = None,
                           esperar: float | None = None,
                           puerto=None, reusar: bool = True,
                           reiniciar: bool = False,
-                          persistente: bool = True) -> dict:
+                          persistente: bool = True, *, interprete="powershell") -> dict:
     comprobar()
     ruta, base, error = _resolver_cwd(cwd)
     if not ruta:
@@ -494,6 +506,16 @@ def iniciar_segundo_plano(comando: str, cwd: str | None = None,
             puerto = int(puerto)
         except (TypeError, ValueError):
             puerto = None
+
+    if interprete not in ("powershell", "cmd") or (interprete == "cmd" and os.name != "nt"):
+        return {"ok": False, "error": "Intérprete no disponible."}
+    if interprete != "cmd":
+        comando = resolver_python(comando, ruta)
+    from services.confirmaciones import autorizar
+    if not autorizar("ejecutar", {"comando": comando, "interprete": interprete,
+            "cwd": ruta, "segundo_plano": True, "puerto": puerto,
+            "reiniciar": reiniciar, "persistente": persistente, "entorno": entorno or {}}):
+        return {"ok": False, "error": "El usuario no autorizó el comando."}
 
     # --------------------------------------------------- puerto ya ocupado
     if puerto and _puerto_abierto("127.0.0.1", int(puerto)):
@@ -544,13 +566,12 @@ def iniciar_segundo_plano(comando: str, cwd: str | None = None,
         os.makedirs(carpeta, exist_ok=True)
     except OSError as e:
         return {"ok": False, "error": f"no pude crear cache/procesos: {e}"}
-    comando = resolver_python(comando, ruta)
     marca = uuid.uuid4().hex[:8]
     log = os.path.join(carpeta, f"proc_{marca}.log")
     try:
         with open(log, 'wb') as archivo:
             proc = subprocess.Popen(
-                _argv(comando), cwd=ruta, stdin=subprocess.DEVNULL,
+                _argv(comando, interprete), cwd=ruta, stdin=subprocess.DEVNULL,
                 stdout=archivo, stderr=subprocess.STDOUT,
                 env=_entorno_base(entorno),
                 creationflags=(_CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP)
@@ -692,7 +713,8 @@ def _h_ejecutar(p: dict) -> str:
     if not comando:
         return ("ERROR: falta 'comando'. Ejemplo: "
                 "[TOOL: ejecutar | comando: npm test]")
-    if os.name == "nt":
+    interprete = str(p.get("interprete") or "powershell").lower()
+    if os.name == "nt" and interprete == "powershell":
         # El modelo a veces usa sintaxis de cmd; en PowerShell 5.1 '&&' no
         # existe y '2>nul' crea un archivo. Se normaliza sin cambiar el fondo.
         comando = re.sub(r"\s*&&\s*", "; ", comando)
@@ -728,11 +750,11 @@ def _h_ejecutar(p: dict) -> str:
             comando, cwd, entorno, esperar, puerto,
             reusar=_bool(p.get("reusar", True)),
             reiniciar=_bool(p.get("reiniciar") or p.get("forzar")),
-            persistente=_bool(p.get("persistente", True)))
+            persistente=_bool(p.get("persistente", True)), interprete=interprete)
         _ruta, base, _err = _resolver_cwd(cwd)
         return _formatear_fondo(datos, base)
 
-    res = ejecutar_sync(comando, cwd, timeout, entorno)
+    res = ejecutar_sync(comando, cwd, timeout, entorno, interprete=interprete)
     return _formatear_resultado(res)
 
 
