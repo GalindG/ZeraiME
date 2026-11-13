@@ -28,3 +28,4 @@ rank_bm25
 fastembed
 playwright
 windnd
+PySide6-Essentials

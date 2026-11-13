@@ -1,0 +1,1 @@
+"""Capa de interfaz PySide6 de ZeraiME (migración desde CustomTkinter)."""
