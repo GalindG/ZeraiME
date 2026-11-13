@@ -7,12 +7,14 @@ Puente con el backend existente mediante señales.
 
 import threading
 from functools import partial
+from pathlib import Path
 
-from PySide6.QtCore import Qt, QObject, Signal, QTimer
+from PySide6.QtCore import Qt, QObject, Signal, QTimer, QEvent
 from PySide6.QtGui import QGuiApplication, QCursor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
                                QMessageBox, QApplication, QComboBox, QSlider,
-                               QProgressBar, QMenu, QFileDialog, QInputDialog)
+                               QProgressBar, QMenu, QFileDialog, QInputDialog,
+                               QTextEdit, QTextBrowser)
 
 from model.config_manager import cargar_configuracion, guardar_configuracion
 from view_qt import motor_aero as M
@@ -226,14 +228,42 @@ class ZeraiApp(QObject):
         q = self.quick.raiz
         q.setSpacing(4)
         q.addWidget(M.titulo_glow("Escríbele a Zerai", 13))
-        self.quick_entrada = QLineEdit()
+        self.quick_proyecto = QWidget()
+        lp = QHBoxLayout(self.quick_proyecto)
+        lp.setContentsMargins(0, 0, 0, 0)
+        self.quick_ruta = QLabel("")
+        b_proy = M.BotonGel("Proyecto…", t["tab"], alto=24)
+        b_ses = M.BotonGel("Sesiones", t["tab"], alto=24)
+        b_rea = M.BotonGel("Reanudar", t["tab"], alto=24)
+        b_proy.clicked.connect(self._quick_proyecto)
+        b_ses.clicked.connect(self._quick_sesiones)
+        b_rea.clicked.connect(self._quick_reanudar)
+        lp.addWidget(self.quick_ruta, 1)
+        lp.addWidget(b_proy)
+        lp.addWidget(b_ses)
+        lp.addWidget(b_rea)
+        self.quick_proyecto.hide()
+        q.addWidget(self.quick_proyecto)
+        self.quick_entrada = QTextEdit()
         self.quick_entrada.setPlaceholderText("Escribe tu mensaje...")
-        self.quick_entrada.returnPressed.connect(self._quick_enviar)
+        self.quick_entrada.setFixedHeight(40)
+        self.quick_entrada.installEventFilter(self)
+        self.quick_entrada.textChanged.connect(self._quick_altura)
         q.addWidget(self.quick_entrada)
+        self.quick_chips = QLabel("")
+        self.quick_chips.setWordWrap(True)
+        self.quick_chips.hide()
+        q.addWidget(self.quick_chips)
         hb = QHBoxLayout()
         self.quick_modo = QComboBox()
         self.quick_modo.addItems(["Chat", "Código"])
         self.quick_modo.setFixedWidth(76)
+        self.quick_modo.currentTextChanged.connect(self._quick_modo)
+        self.quick_submodo = QComboBox()
+        self.quick_submodo.addItems(["Simple", "Constructor"])
+        self.quick_submodo.setFixedWidth(95)
+        self.quick_submodo.hide()
+        self.quick_submodo.currentTextChanged.connect(self._quick_modo)
         self.quick_api = M.BotonGel("Local", t["tab"], alto=24)
         self.quick_api.setFixedWidth(64)
         self.quick_api.clicked.connect(self._quick_toggle_api)
@@ -241,6 +271,7 @@ class ZeraiApp(QObject):
         self.quick_accion.setFixedWidth(70)
         self.quick_accion.clicked.connect(self._quick_ver_mas)
         hb.addWidget(self.quick_modo)
+        hb.addWidget(self.quick_submodo)
         hb.addWidget(self.quick_api)
         hb.addWidget(self.quick_accion)
         hb.addStretch(1)
@@ -282,31 +313,142 @@ class ZeraiApp(QObject):
         q.addWidget(self.quick_main)
         q.addWidget(self.quick_mas)
         self.quick_mas.hide()
+        self.quick_resultado = QWidget()
+        lr = QVBoxLayout(self.quick_resultado)
+        lr.setContentsMargins(0, 0, 0, 0)
+        lr.setSpacing(3)
+        hb_resp = QHBoxLayout()
+        b_cop = M.BotonGel("Copiar", t["tab"], alto=24)
+        b_amp = M.BotonGel("Ampliar", t["tab"], alto=24)
+        b_act = M.BotonGel("Actividad", t["tab"], alto=24)
+        b_ple = M.BotonGel("Plegar", t["tab"], alto=24)
+        b_cop.clicked.connect(self._quick_copiar)
+        b_amp.clicked.connect(self._quick_ampliar)
+        b_act.clicked.connect(self._quick_actividad)
+        b_ple.clicked.connect(self.quick_resultado.hide)
+        for b in (b_cop, b_amp, b_act, b_ple):
+            hb_resp.addWidget(b)
+        hb_resp.addStretch(1)
+        lr.addLayout(hb_resp)
+        self.quick_respuesta = QTextBrowser()
+        self.quick_respuesta.setOpenExternalLinks(False)
+        self.quick_respuesta.setFixedHeight(150)
+        lr.addWidget(self.quick_respuesta)
+        self.quick_resultado.hide()
+        q.addWidget(self.quick_resultado)
+        self.quick_estado = QLabel("")
+        q.addWidget(self.quick_estado)
         hb2 = QHBoxLayout()
+        self.quick_adj = M.BotonGel("Adjuntar…", t["tab"], alto=26)
+        self.quick_adj.clicked.connect(self._quick_adjuntar)
+        hb2.addWidget(self.quick_adj)
         hb2.addStretch(1)
         self.quick_send = M.BotonGel("Enviar", t["tab"])
         self.quick_send.setFixedWidth(80)
         self.quick_send.clicked.connect(self._quick_enviar)
         hb2.addWidget(self.quick_send)
         q.addLayout(hb2)
-        self.quick.resize(320, 340)
+        self.quick.resize(340, 430)
         self.quick.movida.connect(self._on_quick_movida)
+        self.quick.setAcceptDrops(True)
+        self.quick.installEventFilter(self)
+        self._quick_adjuntos = []
+        self._quick_traza = []
+        self._quick_respuesta_txt = ""
+
+    def _quick_altura(self):
+        lineas = self.quick_entrada.document().blockCount()
+        self.quick_entrada.setFixedHeight(min(130, 40 + 18 * (max(1, lineas) - 1)))
+
+    def _quick_modo(self, *_):
+        codigo = self.quick_modo.currentText() == "Código"
+        self.quick_submodo.setVisible(codigo)
+        constructor = codigo and self.quick_submodo.currentText() == "Constructor"
+        self.quick_proyecto.setVisible(constructor)
+        if constructor:
+            from utils.workspace import ruta_base
+            self.quick_ruta.setText(Path(ruta_base()).name)
+        self._sync_api_labels()
 
     def _quick_enviar(self):
-        texto = self.quick_entrada.text().strip()
-        if not texto:
+        texto = self.quick_entrada.toPlainText().strip()
+        if not texto and not self._quick_adjuntos:
             return
+        adj = list(self._quick_adjuntos)
+        self._quick_adjuntos = []
+        self._quick_chips()
         self.quick_entrada.clear()
         es_codigo = self.quick_modo.currentText() == "Código"
+        modo = ("constructor" if self.quick_submodo.currentText() == "Constructor"
+                else "codigo") if es_codigo else "chat"
         self.cajones["chat"][1].append_user(texto)
-        self._enviar_chat(texto, es_codigo)
+        self.quick_estado.setText("Generando")
+        self._enviar_chat(texto, es_codigo, adj, modo)
 
-    def _quick_toggle_api(self):
-        rol = "codigo" if self.quick_modo.currentText() == "Código" else "chat"
-        clave = "modo_api_" + rol
-        self.config[clave] = not self.config.get(clave, False)
-        guardar_configuracion(self.config)
-        self.quick_api.set_text("API" if self.config[clave] else "Local")
+    def _quick_adjuntar(self):
+        rutas, _ = QFileDialog.getOpenFileNames(self.quick, "Adjuntar archivos", "",
+                                                "Todos (*.*)")
+        self._agregar_adjuntos_quick(rutas)
+
+    def _agregar_adjuntos_quick(self, rutas):
+        for r in rutas:
+            if r not in self._quick_adjuntos and len(self._quick_adjuntos) < 8:
+                self._quick_adjuntos.append(r)
+        self._quick_chips()
+
+    def _quick_chips(self):
+        if not self._quick_adjuntos:
+            self.quick_chips.hide()
+            self.quick_chips.setText("")
+            return
+        self.quick_chips.show()
+        self.quick_chips.setText("📎 " + " · ".join(Path(r).name for r in self._quick_adjuntos))
+
+    def _quick_proyecto(self):
+        d = QFileDialog.getExistingDirectory(self.quick, "Carpeta de proyecto")
+        if d:
+            self.config["ruta_archivos"] = d
+            guardar_configuracion(self.config)
+            self.quick_ruta.setText(Path(d).name)
+
+    def _quick_sesiones(self):
+        self.toggle("chat")
+
+    def _quick_reanudar(self):
+        from services.tools import cache_proyecto
+        sid = cache_proyecto.sesion_activa_id()
+        if sid:
+            self.cajones["chat"][1]._cargar_sesion(sid)
+            self.toggle("chat")
+
+    def _quick_copiar(self):
+        QApplication.clipboard().setText(self._quick_respuesta_txt)
+        self.quick_estado.setText("Copiado")
+
+    def _quick_ampliar(self):
+        self.toggle("chat")
+
+    def _quick_actividad(self):
+        from pprint import pformat
+        texto = "\n\n".join(pformat(ev, sort_dicts=False) for ev in self._quick_traza)
+        self.cajones["chat"][1].set_traza(texto or "Aún no hay actividad de herramientas.")
+        self.toggle("chat")
+
+    def eventFilter(self, obj, e):
+        if obj is self.quick_entrada and e.type() == QEvent.KeyPress:
+            if e.key() in (Qt.Key_Return, Qt.Key_Enter) and not (e.modifiers() & Qt.ShiftModifier):
+                self._quick_enviar()
+                return True
+        if obj is self.quick and e.type() == QEvent.DragEnter:
+            if e.mimeData().hasUrls():
+                e.acceptProposedAction()
+                return True
+        if obj is self.quick and e.type() == QEvent.Drop:
+            rutas = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+            self._agregar_adjuntos_quick(rutas)
+            e.acceptProposedAction()
+            return True
+        return super().eventFilter(obj, e)
 
     def _quick_ver_mas(self):
         self.quick_main.hide()
@@ -797,6 +939,8 @@ class ZeraiApp(QObject):
     # ------------------------------------------------ control de turnos / proveedor
     def _rol_ui(self):
         try:
+            if getattr(self, "quick", None) is not None and self.quick.isVisible():
+                return "codigo" if self.quick_modo.currentText() == "Código" else "chat"
             return "codigo" if self.cajones["chat"][1].combo_modo.currentText() == "Código" else "chat"
         except Exception:
             return "chat"
@@ -821,8 +965,8 @@ class ZeraiApp(QObject):
         rol = self._rol_ui()
         self._set_api(rol, not self.config.get("modo_api_" + rol, False))
 
-    def _enviar_chat(self, texto, es_codigo, adjuntos=None):
-        modo = "constructor" if es_codigo else "chat"
+    def _enviar_chat(self, texto, es_codigo, adjuntos=None, modo=None):
+        modo = modo or ("constructor" if es_codigo else "chat")
         self._buf = ""
         self._run_id = getattr(self, "_run_id", 0) + 1
         rid = self._run_id
@@ -894,6 +1038,10 @@ class ZeraiApp(QObject):
 
     def _on_traza(self, ev):
         try:
+            self._quick_traza.append(ev)
+        except Exception:
+            pass
+        try:
             self.cajones["chat"][1].set_traza(ev)
         except Exception:
             pass
@@ -942,9 +1090,24 @@ class ZeraiApp(QObject):
             self.cajones["chat"][1].stream_delta(t)
         except Exception:
             pass
+        try:
+            self.quick_estado.setText("Generando…")
+            if self.quick.isVisible():
+                self.quick_respuesta.setPlainText(t[-1800:])
+                self.quick_resultado.show()
+        except Exception:
+            pass
 
     def _on_respuesta(self, texto):
         self.cajones["chat"][1].stream_fin(texto)
+        self._quick_respuesta_txt = texto or ""
+        try:
+            from view_qt.tabs_qt import PanelChat
+            self.quick_respuesta.setHtml(PanelChat._md(texto or ""))
+            self.quick_resultado.show()
+            self.quick_estado.setText("")
+        except Exception:
+            pass
         try:
             self.avatar.hablar_iniciar(texto[:120])
         except Exception:
