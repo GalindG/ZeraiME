@@ -152,6 +152,14 @@ class AvatarQt(QWidget):
         if not datos:
             self.label.setText("Zerai")
             return
+        try:
+            v = float(cargar_configuracion().get("avatar_escala", 1.0))
+            if v > 2.5:
+                v = v / 100.0
+            coef = min(2.0, max(0.5, v))
+        except Exception:
+            coef = 1.0
+        self._tam = max(80, int(200 * coef))
         self._fps_interval = 1 / max(1, min(5, int(datos.get("fps", 5))))
         self.resize(self._tam, self._tam)
         self.setMask(QRegion(0, 0, self._tam, self._tam))

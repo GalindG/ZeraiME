@@ -17,6 +17,16 @@ def _titulo(texto):
     return M.titulo_glow(texto)
 
 
+def _pct_escala(valor):
+    try:
+        v = float(valor)
+    except (TypeError, ValueError):
+        v = 1.0
+    if v > 2.5:
+        v = v / 100.0
+    return int(min(2.0, max(0.5, v)) * 100)
+
+
 class _PanelBase(QWidget):
     def __init__(self, nombre, parent=None):
         super().__init__(parent)
@@ -89,7 +99,7 @@ class PanelGeneral(_PanelBase):
         cav.addWidget(QLabel("Tamaño del avatar"))
         self.slider_avatar = QSlider(Qt.Horizontal)
         self.slider_avatar.setRange(50, 200)
-        self.slider_avatar.setValue(int(cfg.get("avatar_escala", 100)))
+        self.slider_avatar.setValue(_pct_escala(cfg.get("avatar_escala", 1.0)))
         self.slider_avatar.valueChanged.connect(self._escala_avatar)
         cav.addWidget(self.slider_avatar)
         v.addWidget(card_av)
@@ -294,7 +304,7 @@ class PanelGeneral(_PanelBase):
 
     def _escala_avatar(self, val):
         cfg = cargar_configuracion()
-        cfg["avatar_escala"] = val
+        cfg["avatar_escala"] = round(val / 100.0, 2)
         guardar_configuracion(cfg)
         self.avatar_cambiado.emit()
 
