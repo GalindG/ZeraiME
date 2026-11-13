@@ -212,18 +212,18 @@ class Pill(QPushButton):
         p.end()
 
 
-def glass_panel(p, rect, t, radio=RADIO_VENTANA):
+def glass_panel(p, rect, t, radio=RADIO_VENTANA, vidrio=None):
     """Cristal: tinte translúcido + degradado + reflejo + borde doble + destellos."""
     p.save()
     p.setRenderHint(QPainter.Antialiasing)
-    v = t["vidrio"]
+    v = vidrio or t["vidrio"]
     g = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-    g.setColorAt(0, QColor(v[0], v[1], v[2], 70))
-    g.setColorAt(0.5, QColor(v[0], v[1], v[2], 34))
-    g.setColorAt(1, QColor(v[0], v[1], v[2], 60))
+    g.setColorAt(0, QColor(v[0], v[1], v[2], 150))
+    g.setColorAt(0.5, QColor(v[0], v[1], v[2], 110))
+    g.setColorAt(1, QColor(v[0], v[1], v[2], 150))
     p.setPen(Qt.NoPen)
     p.setBrush(g)
-    p.drawRoundedRect(rect, radio, radio)
+    p.drawRect(rect)
     clip = QPainterPath(); clip.addRoundedRect(rect, radio, radio)
     p.setClipPath(clip)
     ell = QRectF(rect.x() - rect.width() * 0.25, rect.y() - rect.height() * 0.6,

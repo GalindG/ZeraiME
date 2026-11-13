@@ -18,8 +18,12 @@ LOG_ERROR = os.path.join(
 
 
 def main():
-    import main as app_main
-    app_main.iniciar_app()
+    try:
+        import main_qt
+        main_qt.main()
+    except ImportError:
+        import main as app_main
+        app_main.iniciar_app()
 
 
 if __name__ == "__main__":

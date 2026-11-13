@@ -16,6 +16,7 @@ class VentanaAero(QWidget):
     def __init__(self, nombre_tema="Frutiger Aero", parent=None, stays_on_top=True):
         super().__init__(parent)
         self._nombre_tema = nombre_tema
+        self._vidrio = None
         self._drag_pos = None
         flags = Qt.FramelessWindowHint | Qt.Tool
         if stays_on_top:
@@ -48,7 +49,7 @@ class VentanaAero(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         motor_aero.glass_panel(p, QRectF(self.rect()).adjusted(1, 1, -1, -1),
-                               motor_aero.tok(self._nombre_tema))
+                               motor_aero.tok(self._nombre_tema), vidrio=self._vidrio)
         p.end()
 
     def mousePressEvent(self, e):

@@ -247,6 +247,9 @@ class ZeraiApp(QObject):
         t = M.tok(nombre)
         for w in [self.maestro, self.quick, self.personalizar] + [v for v, _ in self.cajones.values()]:
             w.set_tema(nombre)
+        c = M._c(t["master_a"])
+        self.maestro._vidrio = (c.red(), c.green(), c.blue())
+        self.maestro.update()
         for tab in (self.tab_general, self.tab_programas):
             tab._t = t
             tab.update()
