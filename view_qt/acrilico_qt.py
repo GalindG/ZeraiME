@@ -112,10 +112,13 @@ def redondear_region(widget, radio):
         return
     try:
         hwnd = _hwnd(widget)
-        w, h = widget.width(), widget.height()
+        dpr = widget.devicePixelRatioF() or 1.0
+        w = int(widget.width() * dpr)
+        h = int(widget.height() * dpr)
         if not hwnd or w < 4 or h < 4:
             return
-        rgn = ctypes.windll.gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, radio * 2, radio * 2)
+        r = int(radio * dpr)
+        rgn = ctypes.windll.gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2)
         ctypes.windll.user32.SetWindowRgn(ctypes.c_void_p(hwnd), rgn, True)
     except Exception:
         pass

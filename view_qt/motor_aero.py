@@ -252,7 +252,7 @@ class TabLateral(QWidget):
     def __init__(self, texto, lado, t, parent=None, alto=560):
         super().__init__(parent)
         self._texto, self._lado, self._t = texto, lado, t
-        self.setFixedSize(96, alto)
+        self.setFixedSize(100, alto)
         self.setCursor(Qt.PointingHandCursor)
         self.setStyleSheet("background:transparent;")
 
@@ -324,7 +324,7 @@ class TabInferior(QWidget):
     def __init__(self, texto, t, parent=None):
         super().__init__(parent)
         self._texto, self._t = texto, t
-        self.setFixedSize(200, 52)
+        self.setFixedSize(240, 56)
         self.setCursor(Qt.PointingHandCursor)
         self.setStyleSheet("background:transparent;")
 
@@ -427,7 +427,7 @@ def qss(nombre):
     QComboBox::drop-down {{ border:none; width:20px; }}
     QComboBox QAbstractItemView {{ background:{'#eaf6ff' if claro else '#10201a'}; color:{texto};
         selection-background-color:{t['tab']}; font-size:12px; }}
-    QTextBrowser {{ background:{'rgba(255,255,255,160)' if claro else 'rgba(8,16,12,180)'};
+    QTextBrowser {{ background:{'rgba(255,255,255,160)' if claro else 'rgba(255,255,255,26)'};
         border:1px solid {t['borde_ext']}; border-radius:8px; font-size:12px; }}
     QSlider::groove:horizontal {{ height:6px; background:rgba(0,0,0,60); border:1px solid {t['borde_int']}; border-radius:3px; }}
     QSlider::handle:horizontal {{ background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 {t['tab_hi']},stop:1 {t['tab']});
