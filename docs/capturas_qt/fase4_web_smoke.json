@@ -1,0 +1,199 @@
+{
+  "inicio": "2026-11-13 14:47:55",
+  "proyecto": "C:\\Users\\galin\\AppData\\Local\\Temp\\zeraime_fase4_web_trs0u7gp",
+  "creacion": {
+    "segundos": 420.0,
+    "cancelado": true,
+    "respuesta": "Trabajo guardado en app.py, requirements.txt, static/index.html, static/style.css, static/app.js, requirements-dev.txt, tests/test_app.py, README.md. La tarea sigue pendiente. AVISO IMPORTANTE: la verificación detecta estos problemas:\n- Verificación interrumpida; checkpoint conservado.\nEl checkpoint conserva los pendientes.",
+    "cambio_archivos": true,
+    "archivos": [
+      ".pytest_cache/.gitignore",
+      ".pytest_cache/CACHEDIR.TAG",
+      ".pytest_cache/README.md",
+      ".venv/Lib/site-packages/__pycache__/py.cpython-312.pyc",
+      ".venv/Lib/site-packages/__pycache__/typing_extensions.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__init__.py",
+      ".venv/Lib/site-packages/_pytest/__pycache__/__init__.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/_argcomplete.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/_version.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/cacheprovider.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/capture.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/compat.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/debugging.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/deprecated.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/doctest.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/faulthandler.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/fixtures.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/freeze_support.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/helpconfig.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/hookspec.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/junitxml.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/legacypath.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/logging.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/main.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/monkeypatch.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/nodes.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/outcomes.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/pastebin.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/pathlib.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/pytester.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/pytester_assertions.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/python.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/python_api.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/raises.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/recwarn.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/reports.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/runner.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/scope.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/setuponly.cpython-312.pyc",
+      ".venv/Lib/site-packages/_pytest/__pycache__/setupplan.cpython-312.pyc"
+    ],
+    "capturas": [
+      "capturas/tareas-final.png",
+      "cache/capturas/web_01_10b29dfe74f0.png",
+      "cache/capturas/web_01_1603182ecaa0.png",
+      "cache/capturas/web_01_2c12774c05aa.png",
+      "cache/capturas/web_01_3b509fae0428.png",
+      "cache/capturas/web_01_73025d66e1f4.png",
+      "cache/capturas/web_01_75c0a06c2fc8.png",
+      "cache/capturas/web_02_1d942f4cba13.png",
+      "cache/capturas/web_02_3965d4f3dfbc.png",
+      "cache/capturas/web_02_585141f7e37a.png"
+    ],
+    "sqlite": {
+      "tareas.db": {
+        "tablas": [
+          "tareas",
+          "sqlite_sequence"
+        ],
+        "columnas": {
+          "tareas": [
+            "id",
+            "titulo",
+            "completada",
+            "creada_en"
+          ],
+          "sqlite_sequence": [
+            "name",
+            "seq"
+          ]
+        }
+      }
+    }
+  },
+  "corte": {
+    "cancelado": true,
+    "segundos": 30.0,
+    "estado": "interrumpido",
+    "pendiente": false,
+    "respuesta": "Trabajo guardado en app.py. La tarea sigue pendiente. AVISO IMPORTANTE: la verificación detecta estos problemas:\n- Verificación interrumpida; checkpoint conservado.\n- El código del servidor cambió, pero el dashboard/servidor puede seguir ejecutándose con la versión anterior. Usa el comando y puerto reales del proyecto para reiniciarlo mediante ejecutar con reiniciar: true, y verifica la ruta atend"
+  },
+  "reanudacion": {
+    "segundos": 300.4,
+    "cancelado": true,
+    "respuesta": "Trabajo guardado en static/index.html, static/app.js, static/style.css, tests/test_app.py. La tarea sigue pendiente. AVISO IMPORTANTE: la verificación detecta estos problemas:\n- Verificación interrumpida; checkpoint conservado.\n- El código del servidor cambió, pero el dashboard/servidor puede seguir ejecutándose con la versión anterior. Usa el comando y puerto reales del proyecto para reiniciarlo mediante ejecutar con reiniciar: true, y verifica la ruta atendida.\nEl checkpoint conserva los pendientes.",
+    "prioridad_en_codigo": true,
+    "filtro_en_codigo": true,
+    "migracion": true,
+    "sqlite": {
+      "tareas.db": {
+        "tablas": [
+          "tareas",
+          "sqlite_sequence"
+        ],
+        "columnas": {
+          "tareas": [
+            "id",
+            "titulo",
+            "completada",
+            "creada_en"
+          ],
+          "sqlite_sequence": [
+            "name",
+            "seq"
+          ]
+        }
+      },
+      "verificacion_final.db": {
+        "tablas": [
+          "tareas",
+          "sqlite_sequence"
+        ],
+        "columnas": {
+          "tareas": [
+            "id",
+            "titulo",
+            "completada",
+            "prioridad",
+            "creada_en"
+          ],
+          "sqlite_sequence": [
+            "name",
+            "seq"
+          ]
+        }
+      },
+      "verificacion_persistencia.db": {
+        "tablas": [
+          "tareas",
+          "sqlite_sequence"
+        ],
+        "columnas": {
+          "tareas": [
+            "id",
+            "titulo",
+            "completada",
+            "prioridad",
+            "creada_en"
+          ],
+          "sqlite_sequence": [
+            "name",
+            "seq"
+          ]
+        }
+      },
+      "verificacion_ui.db": {
+        "tablas": [
+          "tareas",
+          "sqlite_sequence"
+        ],
+        "columnas": {
+          "tareas": [
+            "id",
+            "titulo",
+            "completada",
+            "prioridad",
+            "creada_en"
+          ],
+          "sqlite_sequence": [
+            "name",
+            "seq"
+          ]
+        }
+      }
+    },
+    "capturas": [
+      "capturas/tareas-final.png",
+      "cache/capturas/web_01_10b29dfe74f0.png",
+      "cache/capturas/web_01_1603182ecaa0.png",
+      "cache/capturas/web_01_25ad081a2169.png",
+      "cache/capturas/web_01_2c12774c05aa.png",
+      "cache/capturas/web_01_3b509fae0428.png",
+      "cache/capturas/web_01_73025d66e1f4.png",
+      "cache/capturas/web_01_75c0a06c2fc8.png",
+      "cache/capturas/web_01_8a62d82fc917.png",
+      "cache/capturas/web_01_cd47d14d52dc.png"
+    ],
+    "estado_final": "interrumpido",
+    "run_id_actualizado": true
+  },
+  "verificacion_manual": {
+    "migracion_init_db": "PASS: se añadió prioridad a tareas.db y la fila existente se conservó con prioridad media",
+    "idempotencia": "PASS: init_db ejecutado dos veces sin duplicar ni perder filas",
+    "persistencia": "PASS: la tarea existente (id 2) sobrevivió a la migración y al reinicio",
+    "navegador": "PASS: la captura final muestra selector y filtros de prioridad y estado",
+    "limite_turno": "El turno de reanudación alcanzó 300 s y quedó interrumpido; el trabajo de prioridad/filtros ya estaba en disco y en capturas",
+    "captura": "docs/capturas_qt/fase4_web_capture.png"
+  },
+  "fin": "2026-11-13 15:00:28"
+}

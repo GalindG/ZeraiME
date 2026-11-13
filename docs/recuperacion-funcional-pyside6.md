@@ -367,3 +367,54 @@ Comprobado con `scripts/check_qt.py`, capturas en `docs/capturas_qt/` y el scrip
 | Q16 | PASS (simulado) | Cambio de tema con ventanas abiertas; Personalizado aplica/deshace/restaura. | Petición escrita a API de código |
 | Q17 | Pendiente | Servicios de verificación disponibles. | Constructor API con fallo de arranque y captura real |
 
+## 13. Fase 4 · resultados en vivo (CambioUI)
+
+Entorno: Windows, DPR 1.25, 1 monitor, perfil API `deepseek-flash`, `vision_local=False`. Scripts reproducibles: `scripts/fase4_check.py`, `scripts/fase4_constructor_smoke.py`, `scripts/fase4_web_smoke.py`.
+
+### Recorridos
+
+- **Hover y foco (Q02–Q03, en vivo).** Burbuja compacta en 150 ms sin robar foco (Bloc de notas siguió en primer plano), sigue al avatar, conserva el borrador al plegarse y el clic le da foco. El cuadro completo enfoca el editor y Zerai camina al abrirlo y al moverlo. Captura: `docs/capturas_qt/fase4_hover.png`.
+- **Voz (Q13, en vivo).** Piper `es-hikari-medium` listo y reproducción sin errores; micrófono captura (RMS 0.00011 en silencio); dictado por tubería real estado `confirmar` con audio sintetizado; wake con voz sintética poco fiable. Falta voz humana real para dictado/wake.
+- **Visión y API (Q07, Q10, en vivo).** Perfiles chat/código/visión disponibles. La imagen de prueba (cuadrado rojo, círculo azul) se describe correctamente por API. `vision_local` permanece desactivado.
+- **Constructor API de escritorio (Q08, Q11, Q17, en vivo headless).** Proyecto aislado con `lanzador.bat` roto: error real `ModuleNotFoundError: config_app`; el agente creó `config_app.py`, reescribió `app.py`, abrió la app real, pulsó el botón, guardó `captura_verificacion.png` y cerró el proceso. Checkpoint con plan 8/8 y `ui_escritorio` completo. Interrupción a los 25 s con estado `interrumpido`; reanudación en 84 s con `run_id` nuevo, objetivo conservado y sin bloqueo de repetición. Evidencia: `docs/capturas_qt/fase4_constructor_smoke.json`, `fase4_constructor_smoke.log` y `fase4_constructor_capture.png`.
+- **Web FastAPI+SQLite (Q08/Q11/Q17 web, en vivo).** Se crearon `app.py`, estáticos, pruebas y `tareas.db`; prioridad y filtros por estado/prioridad presentes en código y en navegador (`fase4_web_capture.png`). La migración `init_db()` se ejecutó dos veces (idempotente): añadió `prioridad` y conservó la fila existente con `media`. El turno de reanudación alcanzó el límite de 300 s y quedó interrumpido, por lo que la migración de `tareas.db` no se aplicó sola antes del corte. Evidencia: `docs/capturas_qt/fase4_web_smoke.json`, `fase4_web_smoke.log`.
+- **Escala, bordes y DPI (Q04).** DPR real 1.25; límites de avatar y posición persistida verificados. La posición guardada acepta la clave antigua `avatar_posicion`. Multimonitor queda pendiente (1 monitor).
+
+### RAM (medida en vivo)
+
+| Estado | RSS | Privada |
+| --- | --- | --- |
+| Reposo | ~99 MB | ~55 MB |
+| General + Programas + Chat | ~171 MB | ~88 MB |
+| Todos + cuadro + personalizar | ~181 MB | ~92 MB |
+
+La voz/wake no estaban cargados durante la medición. Con todos los paneles abiertos se supera el aviso de 70 MB privada; en reposo se mantiene cerca del objetivo. El JSON `fase4_check.json` guarda además una medición offscreen (47,6 MB privada en reposo) que no sustituye a la medición en vivo.
+
+### Regresión
+
+- `scripts/fase4_check.py`: 17/17 PASS (Qt offscreen + servicios deterministas).
+- Suite completa: 922 tests, 917 OK, 5 fallos **previos** confirmados con `git stash` en `374bf19` (no introducidos por Fase 4): `test_api_mode` (2 historiales técnicos), `test_tool_runtime` (esquemas 55 != 43), `test_tools` (typos y cirugía puntual). El modo local se dejó funcionando sin pruebas locales, según indicación.
+- Commits: `a853f4b` (burbuja), `84a06c6` (región DPI + captura hover), `fbddf3f` (visión API), `374bf19` (escala avatar); el commit de verificación Fase 4 añade scripts, informes y capturas.
+
+### Q01–Q17 actualizado
+
+| Q | En vivo | Simulación | Pendiente |
+| --- | --- | --- | --- |
+| Q01 | Lanzador Qt y captura | — | — |
+| Q02 | Hover sin robar foco, borrador, foco al clic | Altura multilínea | Bordes de burbuja en multimonitor |
+| Q03 | Camina al abrir y mover | Anclaje por geometría | — |
+| Q04 | DPI 125 % y límites | Posición persistida | Multimonitor |
+| Q05 | — | Vistas y avatar | Opacidad hover y menú contextual en vivo |
+| Q06 | API por rol disponible | Toggle Local/API | Turno real desde UI |
+| Q07 | Perfiles chat/código/visión OK | Diálogo y guardado | Credenciales reales del usuario |
+| Q08 | Constructor desde cuadro con Chat cerrado | Fila de proyecto | Diff visual en chat |
+| Q09 | — | Cercas completas/parciales | Copia durante streaming |
+| Q10 | Visión API real | Adjuntos y chips | Imagen del usuario con su proveedor |
+| Q11 | Corte y reanudación (84 s) | Checkpoint no repite escritura | Reanudar web bajo límite |
+| Q12 | — | Autorizar todo/revocar | Diálogo con acción riesgosa |
+| Q13 | Piper, mic, dictado sintetizado | Prueba de activación | Voz humana y wake real |
+| Q14 | — | Validación y lista | Abrir alias real |
+| Q15 | Orden reversible real en temporal | Captura/volumen | CMD y archivos del usuario |
+| Q16 | Cambio de tema en vivo | Personalizado/deshacer | Petición API de paleta |
+| Q17 | Constructor de escritorio con captura y cierre | Migración web manual | Migración automática al reanudar web |
+

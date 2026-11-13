@@ -96,7 +96,8 @@ class AvatarQt(QWidget):
 
     def _restaurar_pos(self):
         try:
-            pos = cargar_configuracion().get("avatar_pos")
+            cfg = cargar_configuracion()
+            pos = cfg.get("avatar_pos") or cfg.get("avatar_posicion")
             if pos:
                 self.move(*self._ubicar(*pos))
         except Exception:
@@ -106,6 +107,7 @@ class AvatarQt(QWidget):
         try:
             cfg = cargar_configuracion()
             cfg["avatar_pos"] = [self.x(), self.y()]
+            cfg["avatar_posicion"] = [self.x(), self.y()]
             guardar_configuracion(cfg)
         except Exception:
             pass

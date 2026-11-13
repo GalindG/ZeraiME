@@ -1,0 +1,116 @@
+{
+  "resultados": [
+    {
+      "q": "Q01",
+      "nombre": "lanzador Qt",
+      "ok": true,
+      "nota": ""
+    },
+    {
+      "q": "Q02",
+      "nombre": "borrador multilinea",
+      "ok": true,
+      "nota": "alto=130"
+    },
+    {
+      "q": "Q03",
+      "nombre": "anclaje junto al avatar",
+      "ok": true,
+      "nota": "(350, 230) (218, 599)"
+    },
+    {
+      "q": "Q04",
+      "nombre": "limites de avatar",
+      "ok": true,
+      "nota": "limites=0,0,800,800"
+    },
+    {
+      "q": "Q05",
+      "nombre": "vistas del maestro",
+      "ok": true,
+      "nota": "True->False"
+    },
+    {
+      "q": "Q06",
+      "nombre": "Local/API por rol",
+      "ok": true,
+      "nota": ""
+    },
+    {
+      "q": "Q07",
+      "nombre": "dialogo API con prueba",
+      "ok": true,
+      "nota": ""
+    },
+    {
+      "q": "Q08",
+      "nombre": "Constructor desde cuadro",
+      "ok": true,
+      "nota": ""
+    },
+    {
+      "q": "Q09",
+      "nombre": "cercas completas y parciales",
+      "ok": true,
+      "nota": ""
+    },
+    {
+      "q": "Q10",
+      "nombre": "adjuntos y vision local off",
+      "ok": true,
+      "nota": "vision_local=False"
+    },
+    {
+      "q": "Q11",
+      "nombre": "sesion activa y detener",
+      "ok": true,
+      "nota": "sesion=20261112_105852"
+    },
+    {
+      "q": "Q12",
+      "nombre": "revocar autorizacion total",
+      "ok": true,
+      "nota": ""
+    },
+    {
+      "q": "Q13",
+      "nombre": "general guarda identidad",
+      "ok": true,
+      "nota": ""
+    },
+    {
+      "q": "Q14",
+      "nombre": "programas valida y agrega",
+      "ok": true,
+      "nota": ""
+    },
+    {
+      "q": "Q15",
+      "nombre": "orden reversible",
+      "ok": true,
+      "nota": "revertido"
+    },
+    {
+      "q": "Q11b",
+      "nombre": "checkpoint no repite escritura",
+      "ok": true,
+      "nota": ""
+    },
+    {
+      "q": "Q16",
+      "nombre": "temas con ventanas abiertas",
+      "ok": true,
+      "nota": ""
+    }
+  ],
+  "ram_reposo": {
+    "rss_mb": 75.0,
+    "private_mb": 47.6
+  },
+  "ram_paneles_offscreen": {
+    "rss_mb": 83.6,
+    "private_mb": 54.7
+  },
+  "dpr": 1.0,
+  "monitores": 1
+}
