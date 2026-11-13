@@ -164,6 +164,14 @@ class ZeraiApp(QObject):
             lambda v: self._set_api(self._rol_ui(), v == "API"))
         chatp.combo_modo.currentTextChanged.connect(lambda _: self._sync_api_labels())
         chatp.config_api.connect(self._abrir_config_api)
+        chatp.nuevo_chat.connect(self._nuevo_chat)
+        chatp.regenerar.connect(
+            lambda tx: self._enviar_chat(tx, chatp.combo_modo.currentText() == "Código", []))
+        chatp.revocar_permisos.connect(self._revocar_permisos)
+        chatp.buscar_internet.connect(self._buscar_internet)
+        chatp.enviar_imagen.connect(self._enviar_imagen)
+        chatp.buscador_archivos.connect(self._buscador_archivos)
+        chatp.depurador.connect(self._depurador)
 
         self._construir_quick()
         self._construir_personalizar()
@@ -307,6 +315,45 @@ class ZeraiApp(QObject):
         from view_qt.api_settings_qt import DialogoApiQt
         dlg = DialogoApiQt(self.nombre_tema)
         dlg.exec()
+
+    def _nuevo_chat(self):
+        from services.tools import cache_proyecto
+        cache_proyecto.nueva_sesion("", "chat")
+        self.cajones["chat"][1]._refrescar_sesiones()
+
+    def _buscar_internet(self, texto):
+        def w():
+            from services.investigacion import investigar
+            r = investigar(texto or "consulta", profundidad="rapida")
+            self.puente.respuesta.emit(r)
+        threading.Thread(target=w, daemon=True).start()
+
+    def _enviar_imagen(self, ruta):
+        def w():
+            try:
+                from services.image_vision import analizar_imagen_elegida
+                desc = analizar_imagen_elegida(ruta, "Describe la imagen.", None)
+            except Exception as exc:
+                desc = f"[visión no disponible: {exc}]"
+            self.puente.respuesta.emit(f"Imagen {ruta}:\n{desc}")
+        threading.Thread(target=w, daemon=True).start()
+
+    def _buscador_archivos(self):
+        from PySide6.QtWidgets import QInputDialog
+        q, ok = QInputDialog.getText(None, "Buscador de archivos",
+                                     "Consulta (nombre/tipo/fecha):")
+        if not ok or not q:
+            return
+        from services import file_index_sqlite as fis
+        datos = fis.buscar(q, limite=20)
+        self.cajones["chat"][1].append_ia(fis.formatear_reporte(q, datos))
+
+    def _depurador(self):
+        from PySide6.QtWidgets import QInputDialog
+        codigo, ok = QInputDialog.getMultiLineText(None, "Depurador", "Pega el código:")
+        if not ok or not codigo:
+            return
+        self._enviar_chat("Revisa y corrige este código:\n" + codigo, True, [])
 
     def _toggle_separar_chat(self):
         v, _ = self.cajones["chat"]
@@ -475,18 +522,39 @@ class ZeraiApp(QObject):
         rol = self._rol_ui()
         self._set_api(rol, not self.config.get("modo_api_" + rol, False))
 
-    def _enviar_chat(self, texto, es_codigo, adjunto=""):
+    def _enviar_chat(self, texto, es_codigo, adjuntos=None):
         modo = "constructor" if es_codigo else "chat"
         self._buf = ""
         self._run_id = getattr(self, "_run_id", 0) + 1
         rid = self._run_id
         threading.Thread(target=self._worker_chat,
-                         args=(texto, es_codigo, adjunto, modo, rid), daemon=True).start()
+                         args=(texto, es_codigo, adjuntos or [], modo, rid),
+                         daemon=True).start()
 
-    def _worker_chat(self, texto, es_codigo, adjunto, modo, rid):
+    def _preparar_adjuntos(self, rutas):
+        from utils.file_reader import extraer_texto_archivo
+        partes = []
+        for r in rutas:
+            try:
+                if r.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")):
+                    try:
+                        from services.image_vision import analizar_imagen_elegida
+                        desc = analizar_imagen_elegida(
+                            r, "Describe la imagen para el asistente.", None)
+                    except Exception as exc:
+                        desc = f"[visión no disponible: {exc}]"
+                    partes.append(f"=== {r} (imagen) ===\n{desc}")
+                else:
+                    partes.append(f"=== {r} ===\n{extraer_texto_archivo(r)[:8000]}")
+            except Exception as exc:
+                partes.append(f"=== {r} ===\n[error de lectura: {exc}]")
+        return "\n\n".join(partes)
+
+    def _worker_chat(self, texto, es_codigo, adjuntos, modo, rid):
         from services import ai_agent
         from services.confirmaciones import confirmaciones
         from services.run_context import RunContext, usar
+        adjunto = self._preparar_adjuntos(adjuntos) if adjuntos else ""
         cfg = dict(self.config)
         cfg["_interaccion"] = modo
         try:
@@ -538,6 +606,8 @@ class ZeraiApp(QObject):
             pass
 
     def _permiso(self, nombre, detalles):
+        if getattr(self, "_autorizar_todo", False):
+            return True
         ev = threading.Event()
         res = {}
         self.puente.permiso_pedido.emit(nombre, (ev, res, detalles))
@@ -547,11 +617,25 @@ class ZeraiApp(QObject):
     def _ask_permiso(self, nombre, payload):
         ev, res, detalles = payload
         detalle = ", ".join(f"{k}={v}" for k, v in (detalles or {}).items())[:300]
-        r = QMessageBox.question(None, "Permiso ZeraiME",
-                                 f"¿Permitir la acción «{nombre}»?\n{detalle}",
-                                 QMessageBox.Yes | QMessageBox.No)
-        res["ok"] = r == QMessageBox.Yes
+        box = QMessageBox(None)
+        box.setWindowTitle("Permiso ZeraiME")
+        box.setText(f"¿Permitir la acción «{nombre}»?\n{detalle}")
+        b_si = box.addButton("Autorizar", QMessageBox.AcceptRole)
+        b_todo = box.addButton("Autorizar todo (sesión)", QMessageBox.AcceptRole)
+        box.addButton("Denegar", QMessageBox.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked == b_todo:
+            self._autorizar_todo = True
+            res["ok"] = True
+        elif clicked == b_si:
+            res["ok"] = True
+        else:
+            res["ok"] = False
         ev.set()
+
+    def _revocar_permisos(self):
+        self._autorizar_todo = False
 
     def _on_token(self, t):
         self._buf = t

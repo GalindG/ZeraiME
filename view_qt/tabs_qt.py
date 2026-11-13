@@ -1,9 +1,12 @@
 """Paneles General / Programas / Chat sobre el motor Frutiger Aero."""
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
                                QComboBox, QSlider, QTextEdit, QTextBrowser,
-                               QScrollArea, QFileDialog)
+                               QScrollArea, QFileDialog, QMenu, QApplication)
 
 from model.config_manager import cargar_configuracion, guardar_configuracion
 from view_qt import motor_aero as M
@@ -236,15 +239,24 @@ class PanelProgramas(_PanelBase):
 
 
 class PanelChat(_PanelBase):
-    enviar = Signal(str, bool, str)   # texto, es_codigo, adjunto
+    enviar = Signal(str, bool, object)   # texto, es_codigo, [rutas adjuntas]
     detener = Signal()
     separar = Signal()
     config_api = Signal()
+    nuevo_chat = Signal()
+    regenerar = Signal(str)
+    revocar_permisos = Signal()
+    buscar_internet = Signal(str)
+    enviar_imagen = Signal(str)
+    buscador_archivos = Signal()
+    depurador = Signal()
 
     def __init__(self, nombre, parent=None):
         super().__init__(nombre, parent)
         t = M.tok(nombre)
-        self._adjunto = ""
+        self._adjuntos = []
+        self._ultimo_user = ""
+        self._ultima_respuesta = ""
         lay = QVBoxLayout(self)
         hb = QHBoxLayout()
         hb.setSpacing(4)
@@ -281,6 +293,11 @@ class PanelChat(_PanelBase):
                   self.btn_adjuntar, self.btn_separar, self.btn_config,
                   self.combo_sesiones):
             hb.addWidget(w)
+        self.btn_menu_sup = M.BotonGel("⋯", t["tab"], alto=24)
+        self.btn_menu_sup.setFixedWidth(34)
+        self.btn_menu_sup.setToolTip("Menú del chat: nuevo, copiar, regenerar, bloques, permisos")
+        self.btn_menu_sup.clicked.connect(self._menu_sup)
+        hb.addWidget(self.btn_menu_sup)
         lay.addLayout(hb)
         self._refrescar_sesiones()
 
@@ -298,8 +315,17 @@ class PanelChat(_PanelBase):
         self.lbl_stream.setStyleSheet(
             f"color:{M.tok(nombre)['texto']};font-size:11px;background:transparent;")
         lay.addWidget(self.lbl_stream)
+        self.lbl_chips = QLabel("")
+        self.lbl_chips.setWordWrap(True)
+        self.lbl_chips.setStyleSheet("font-size:11px;background:transparent;")
+        lay.addWidget(self.lbl_chips)
 
         hb2 = QHBoxLayout()
+        self.btn_menu_ent = M.BotonGel("⋯", t["tab"], alto=28)
+        self.btn_menu_ent.setFixedWidth(34)
+        self.btn_menu_ent.setToolTip("Modo código, constructor, investigar, imagen, archivos, depurador")
+        self.btn_menu_ent.clicked.connect(self._menu_ent)
+        hb2.addWidget(self.btn_menu_ent)
         self.entrada = QLineEdit()
         self.entrada.setPlaceholderText("Escríbele a Zerai...")
         self.entrada.returnPressed.connect(self._enviar)
@@ -326,10 +352,25 @@ class PanelChat(_PanelBase):
         self.panel_agente.setVisible(not self.panel_agente.isVisible())
 
     def _adjuntar(self):
-        ruta, _ = QFileDialog.getOpenFileName(self, "Adjuntar archivo")
-        if ruta:
-            self._adjunto = ruta
-            self.btn_adjuntar.setText("✓ adjunto")
+        rutas, _ = QFileDialog.getOpenFileNames(
+            self, "Adjuntar archivos", "",
+            "Todos (*.pdf *.docx *.xlsx *.md *.txt *.csv *.json *.png *.jpg *.jpeg *.gif *.webp *.bmp *.py *.js *.html);;")
+        for r in rutas:
+            if r not in self._adjuntos and len(self._adjuntos) < 8:
+                self._adjuntos.append(r)
+        self._render_chips()
+
+    def _render_chips(self):
+        if not self._adjuntos:
+            self.lbl_chips.setText("")
+            return
+        self.lbl_chips.setText("📎 " + "  ·  ".join(
+            f"{i}:{Path(r).name}" for i, r in enumerate(self._adjuntos)))
+
+    def _quitar_adjunto(self, i):
+        if 0 <= i < len(self._adjuntos):
+            self._adjuntos.pop(i)
+            self._render_chips()
 
     def _refrescar_sesiones(self):
         from services.tools import cache_proyecto
@@ -347,28 +388,40 @@ class PanelChat(_PanelBase):
             return
         from services.tools import cache_proyecto
         try:
-            msgs = cache_proyecto.cargar_mensajes_sesion(sid)
+            d = cache_proyecto.retomar_sesion(sid)
         except Exception:
-            msgs = []
+            d = {}
         self.historial.clear()
-        for m in msgs:
+        for m in (d.get("mensajes") or []):
             if m.get("rol") == "usuario":
                 self.append_user(m.get("texto", ""))
             elif m.get("rol") == "ia":
                 self.append_ia(m.get("texto", ""))
+        extra = []
+        if d.get("plan"):
+            extra.append("PLAN: " + str(d["plan"])[:400])
+        if d.get("pendientes"):
+            extra.append("PENDIENTES: " + str(d["pendientes"])[:300])
+        if d.get("parcial"):
+            extra.append("PARCIAL: " + str(d["parcial"])[:300])
+        if extra:
+            self.panel_agente.clear()
+            self.panel_agente.append("\n".join(extra))
 
     def set_traza(self, evento):
         self.panel_agente.append(str(evento))
 
     def _enviar(self):
         texto = self.entrada.text().strip()
-        if not texto:
+        if not texto and not self._adjuntos:
             return
         self.entrada.clear()
-        adj = self._adjunto
-        self._adjunto = ""
-        self.btn_adjuntar.setText("Adjuntar")
-        self.append_user(texto)
+        adj = list(self._adjuntos)
+        self._adjuntos = []
+        self._render_chips()
+        self._ultimo_user = texto
+        if texto:
+            self.append_user(texto)
         self.enviar.emit(texto, self.combo_modo.currentText() == "Código", adj)
 
     def stream_delta(self, t):
@@ -376,7 +429,70 @@ class PanelChat(_PanelBase):
 
     def stream_fin(self, texto):
         self.lbl_stream.setText("")
+        self._ultima_respuesta = texto
         self.append_ia(texto)
+
+    def _menu_sup(self):
+        m = QMenu(self)
+        m.addAction("Nuevo chat", self._nuevo)
+        m.addAction("Copiar chat completo", self._copiar_chat)
+        m.addAction("Regenerar última respuesta", self._regenerar)
+        m.addAction("Bloques de código…", self._bloques)
+        m.addAction("Volver a pedir permisos", lambda: self.revocar_permisos.emit())
+        m.exec(QCursor.pos())
+
+    def _menu_ent(self):
+        m = QMenu(self)
+        m.addAction("Modo código (Simple)", lambda: self.combo_modo.setCurrentText("Código"))
+        m.addAction("Constructor", self._constructor)
+        m.addAction("Buscar en internet", lambda: self.buscar_internet.emit(self.entrada.text()))
+        m.addAction("Enviar imagen…", self._imagen)
+        m.addAction("Buscador de archivos…", lambda: self.buscador_archivos.emit())
+        m.addAction("Depurador de código…", lambda: self.depurador.emit())
+        m.exec(QCursor.pos())
+
+    def _constructor(self):
+        self.combo_modo.setCurrentText("Código")
+        self.entrada.setFocus()
+
+    def _imagen(self):
+        ruta, _ = QFileDialog.getOpenFileName(
+            self, "Enviar imagen", "", "Imágenes (*.png *.jpg *.jpeg *.gif *.webp *.bmp)")
+        if ruta:
+            self.enviar_imagen.emit(ruta)
+
+    def _nuevo(self):
+        self.historial.clear()
+        self.nuevo_chat.emit()
+
+    def _copiar_chat(self):
+        QApplication.clipboard().setText(self.historial.toPlainText())
+
+    def _regenerar(self):
+        if self._ultimo_user:
+            self.enviar.emit(self._ultimo_user,
+                             self.combo_modo.currentText() == "Código", [])
+
+    def _bloques(self):
+        import re
+        texto = self._ultima_respuesta or ""
+        partes = re.split(r"```", texto)
+        bloques = [partes[i] for i in range(1, len(partes), 2)]
+        if len(partes) % 2 == 0:
+            bloques.append(partes[-1] + "\n[cerca parcial]")
+        dlg = QWidget(self, Qt.Window)
+        dlg.setWindowTitle("Bloques de código")
+        vl = QVBoxLayout(dlg)
+        ta = QTextEdit()
+        ta.setReadOnly(True)
+        ta.setPlainText("\n\n-----\n\n".join(bloques) if bloques else "(sin bloques)")
+        vl.addWidget(ta)
+        for i, b in enumerate(bloques):
+            btn = M.BotonGel(f"Copiar bloque {i+1}", M.tok(self._nombre)["tab"], alto=24)
+            btn.clicked.connect(lambda _=False, bb=b: QApplication.clipboard().setText(bb))
+            vl.addWidget(btn)
+        dlg.resize(500, 400)
+        dlg.show()
 
     @staticmethod
     def _md(texto):
