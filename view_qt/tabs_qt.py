@@ -6,7 +6,8 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
                                QComboBox, QSlider, QTextEdit, QTextBrowser,
-                               QScrollArea, QFileDialog, QMenu, QApplication)
+                               QScrollArea, QFileDialog, QMenu, QApplication,
+                               QListWidget, QCheckBox)
 
 from model.config_manager import cargar_configuracion, guardar_configuracion
 from view_qt import motor_aero as M
@@ -108,6 +109,98 @@ class PanelGeneral(_PanelBase):
         v.addWidget(card_p)
         b_guardar = M.BotonGel("Guardar y aplicar", t["tab"])
         b_guardar.clicked.connect(self._guardar_identidad)
+
+        adv = M.TarjetaCristal()
+        av = QVBoxLayout(adv)
+        av.addWidget(_titulo("Voz de la IA"))
+        self.combo_voz = QComboBox()
+        self._recargar_voces()
+        av.addWidget(self.combo_voz)
+        for lbl, clave, mn, mx in (("Velocidad", "voz_velocidad", 50, 200),
+                                   ("Tono", "voz_tono", -6, 6),
+                                   ("Dinamismo", "voz_dinamismo", 0, 150)):
+            av.addWidget(QLabel(lbl))
+            s = QSlider(Qt.Horizontal)
+            s.setRange(mn, mx)
+            s.setObjectName(clave)
+            av.addWidget(s)
+            setattr(self, "sl_" + clave, s)
+        self.sl_voz_velocidad.setValue(int(float(cfg.get("voz_velocidad", 1.0)) * 100))
+        self.sl_voz_tono.setValue(int(cfg.get("voz_tono", 0)))
+        self.sl_voz_dinamismo.setValue(int(float(cfg.get("voz_dinamismo", 1.0)) * 100))
+        b_pv = M.BotonGel("Probar voz", t["tab"], alto=24)
+        b_pv.clicked.connect(self._probar_voz)
+        av.addWidget(b_pv)
+
+        av.addWidget(_titulo("Escucha continua"))
+        self.ck_escucha = QCheckBox("Activar escucha (di \"Zerai\" + mensaje)")
+        self.ck_escucha.setChecked(bool(cfg.get("escucha_continua_activa", False)))
+        av.addWidget(self.ck_escucha)
+        self.combo_sens = QComboBox()
+        self.combo_sens.addItems(["Baja", "Media", "Alta"])
+        self.combo_sens.setCurrentText(cfg.get("sensibilidad_wake", "Media"))
+        av.addWidget(self.combo_sens)
+        self.ed_palabra = QLineEdit(cfg.get("palabra_activacion", ""))
+        self.ed_palabra.setPlaceholderText("Palabra de activación (vacío = nombre IA)")
+        av.addWidget(self.ed_palabra)
+
+        av.addWidget(_titulo("Micrófono de entrada"))
+        self.combo_mic = QComboBox()
+        self._recargar_mics()
+        av.addWidget(self.combo_mic)
+        b_pm = M.BotonGel("Probar micrófono (4s)", t["tab"], alto=24)
+        b_pm.clicked.connect(self._probar_mic)
+        av.addWidget(b_pm)
+
+        av.addWidget(_titulo("Carpeta de trabajo"))
+        hb_c = QHBoxLayout()
+        self.ed_carpeta = QLineEdit(cfg.get("ruta_archivos", ""))
+        b_ex = M.BotonGel("Examinar...", t["tab"], alto=24)
+        b_ex.clicked.connect(self._examinar_carpeta)
+        hb_c.addWidget(self.ed_carpeta, 1)
+        hb_c.addWidget(b_ex)
+        av.addLayout(hb_c)
+
+        av.addWidget(_titulo("Mensajes automáticos"))
+        self.ed_msg_exito = QLineEdit(cfg.get("mensaje_exito", "¡Listo!"))
+        self.ed_msg_bateria = QLineEdit(cfg.get("mensaje_bateria", ""))
+        self.ed_msg_record = QLineEdit(cfg.get("mensaje_recordatorio", ""))
+        for w in (self.ed_msg_exito, self.ed_msg_bateria, self.ed_msg_record):
+            av.addWidget(w)
+
+        av.addWidget(_titulo("Vocabulario aprendido"))
+        self.lista_vocab = QListWidget()
+        self._recargar_vocab()
+        av.addWidget(self.lista_vocab)
+        hb_v = QHBoxLayout()
+        self.ed_vocab = QLineEdit()
+        b_va = M.BotonGel("Agregar", t["tab"], alto=24)
+        b_va.clicked.connect(self._vocab_add)
+        b_vd = M.BotonGel("Eliminar", "#B94A48", alto=24, peligro=True)
+        b_vd.clicked.connect(self._vocab_del)
+        hb_v.addWidget(self.ed_vocab, 1)
+        hb_v.addWidget(b_va)
+        hb_v.addWidget(b_vd)
+        av.addLayout(hb_v)
+
+        av.addWidget(_titulo("Memoria personal"))
+        self.lista_mem = QListWidget()
+        self._recargar_mem()
+        av.addWidget(self.lista_mem)
+        hb_m = QHBoxLayout()
+        self.ed_mem_k = QLineEdit()
+        self.ed_mem_v = QLineEdit()
+        b_ma = M.BotonGel("Agregar dato", t["tab"], alto=24)
+        b_ma.clicked.connect(self._mem_add)
+        b_md = M.BotonGel("Eliminar", "#B94A48", alto=24, peligro=True)
+        b_md.clicked.connect(self._mem_del)
+        hb_m.addWidget(self.ed_mem_k)
+        hb_m.addWidget(self.ed_mem_v)
+        hb_m.addWidget(b_ma)
+        hb_m.addWidget(b_md)
+        av.addLayout(hb_m)
+        v.addWidget(adv)
+
         v.addWidget(b_guardar)
         v.addStretch(1)
         scroll.setWidget(inner)
@@ -167,7 +260,136 @@ class PanelGeneral(_PanelBase):
         cfg["sexo_ia"] = self.combo_sexo_ia.currentText()
         cfg["sexo_usuario"] = self.combo_sexo_user.currentText()
         cfg["personalidad"] = self.ed_personalidad.toPlainText()
+        cfg["voz_tts"] = self.combo_voz.currentText()
+        cfg["voz_velocidad"] = self.sl_voz_velocidad.value() / 100.0
+        cfg["voz_tono"] = self.sl_voz_tono.value()
+        cfg["voz_dinamismo"] = self.sl_voz_dinamismo.value() / 100.0
+        cfg["escucha_continua_activa"] = self.ck_escucha.isChecked()
+        cfg["sensibilidad_wake"] = self.combo_sens.currentText()
+        cfg["palabra_activacion"] = self.ed_palabra.text()
+        cfg["microfono_dispositivo"] = self.combo_mic.currentText()
+        cfg["ruta_archivos"] = self.ed_carpeta.text()
+        cfg["mensaje_exito"] = self.ed_msg_exito.text()
+        cfg["mensaje_bateria"] = self.ed_msg_bateria.text()
+        cfg["mensaje_recordatorio"] = self.ed_msg_record.text()
         guardar_configuracion(cfg)
+
+    def _recargar_voces(self):
+        self.combo_voz.clear()
+        try:
+            from services.voice.voice_output import listar_voces
+            voces = listar_voces()
+        except Exception:
+            voces = []
+        self.combo_voz.addItems(voces or ["default"])
+        self.combo_voz.setCurrentText(cargar_configuracion().get("voz_tts", "default"))
+
+    def _recargar_mics(self):
+        self.combo_mic.clear()
+        ops = ["Salida predeterminada"]
+        try:
+            import sounddevice as sd
+            for i, d in enumerate(sd.query_devices()):
+                if d.get("max_input_channels", 0) > 0:
+                    ops.append(d["name"])
+        except Exception:
+            pass
+        self.combo_mic.addItems(ops)
+        self.combo_mic.setCurrentText(
+            cargar_configuracion().get("microfono_dispositivo", ops[0]))
+
+    def _probar_voz(self):
+        self._guardar_identidad()
+        def w():
+            try:
+                from services.voice.voice_output import hablar
+                hablar("Hola, soy Zerai. Esta es una prueba de voz.")
+            except Exception:
+                pass
+        import threading
+        threading.Thread(target=w, daemon=True).start()
+
+    def _probar_mic(self):
+        def w():
+            try:
+                from services.voice.voice_input import iniciar_grabacion, detener_grabacion, procesar_audio
+                iniciar_grabacion()
+                import time
+                time.sleep(4)
+                ruta = detener_grabacion()
+                texto = procesar_audio(ruta) if ruta else ""
+                self.lbl_estado_mic = texto or "(sin transcripción)"
+            except Exception as exc:
+                self.lbl_estado_mic = f"error: {exc}"
+        import threading
+        threading.Thread(target=w, daemon=True).start()
+
+    def _examinar_carpeta(self):
+        d = QFileDialog.getExistingDirectory(self, "Carpeta de trabajo")
+        if d:
+            self.ed_carpeta.setText(d)
+
+    def _recargar_vocab(self):
+        self.lista_vocab.clear()
+        self.lista_vocab.addItems(cargar_configuracion().get("vocabulario_extra", []) or [])
+
+    def _vocab_add(self):
+        w = self.ed_vocab.text().strip()
+        if not w:
+            return
+        cfg = cargar_configuracion()
+        lst = cfg.get("vocabulario_extra", []) or []
+        if w not in lst:
+            lst.append(w)
+        cfg["vocabulario_extra"] = lst
+        guardar_configuracion(cfg)
+        self.ed_vocab.clear()
+        self._recargar_vocab()
+
+    def _vocab_del(self):
+        it = self.lista_vocab.currentItem()
+        if not it:
+            return
+        cfg = cargar_configuracion()
+        lst = cfg.get("vocabulario_extra", []) or []
+        if it.text() in lst:
+            lst.remove(it.text())
+        cfg["vocabulario_extra"] = lst
+        guardar_configuracion(cfg)
+        self._recargar_vocab()
+
+    def _recargar_mem(self):
+        self.lista_mem.clear()
+        try:
+            from model.memory_manager import cargar_memoria
+            for k, v in (cargar_memoria() or {}).items():
+                self.lista_mem.addItem(f"{k}: {v}")
+        except Exception:
+            pass
+
+    def _mem_add(self):
+        k, v = self.ed_mem_k.text().strip(), self.ed_mem_v.text().strip()
+        if not k:
+            return
+        try:
+            from model.memory_manager import agregar_nota
+            agregar_nota(k, v)
+        except Exception:
+            pass
+        self.ed_mem_k.clear(); self.ed_mem_v.clear()
+        self._recargar_mem()
+
+    def _mem_del(self):
+        it = self.lista_mem.currentItem()
+        if not it:
+            return
+        k = it.text().split(":", 1)[0].strip()
+        try:
+            from model.memory_manager import eliminar_nota
+            eliminar_nota(k)
+        except Exception:
+            pass
+        self._recargar_mem()
 
 
 class PanelProgramas(_PanelBase):
@@ -190,10 +412,16 @@ class PanelProgramas(_PanelBase):
         b_add = M.BotonGel("Agregar Programa", t["tab"])
         b_add.clicked.connect(self._agregar)
         lay.addWidget(b_add)
+        self.lbl_error = QLabel("")
+        self.lbl_error.setStyleSheet("color:#c0392b;")
+        lay.addWidget(self.lbl_error)
         lay.addWidget(_titulo("Programas configurados"))
-        self.lista = QVBoxLayout()
-        lay.addLayout(self.lista)
-        lay.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        cont = QWidget()
+        self.lista = QVBoxLayout(cont)
+        scroll.setWidget(cont)
+        lay.addWidget(scroll, 1)
         self._refrescar()
 
     def _examinar(self):
@@ -202,10 +430,19 @@ class PanelProgramas(_PanelBase):
             self.ed_ruta.setText(ruta)
 
     def _agregar(self):
+        import os
         alias = self.ed_alias.text().strip().lower()
         ruta = self.ed_ruta.text().strip()
-        if not alias or not ruta:
+        if not ruta:
+            self.lbl_error.setText("Indica la ruta del ejecutable.")
             return
+        if not alias:
+            alias = Path(ruta).stem.lower()
+            self.ed_alias.setText(alias)
+        if not os.path.exists(ruta):
+            self.lbl_error.setText(f"La ruta no existe: {ruta}")
+            return
+        self.lbl_error.setText("")
         cfg = cargar_configuracion()
         cfg.setdefault("programas", {})[alias] = ruta
         guardar_configuracion(cfg)
@@ -220,11 +457,21 @@ class PanelProgramas(_PanelBase):
             if w:
                 w.deleteLater()
         cfg = cargar_configuracion()
-        for alias, ruta in (cfg.get("programas") or {}).items():
+        programas = cfg.get("programas") or {}
+        if not programas:
+            vac = QLabel("Aún no has agregado ningún programa.")
+            self.lista.addWidget(vac)
+            return
+        for alias in sorted(programas):
             fila = QWidget()
             h = QHBoxLayout(fila)
             h.setContentsMargins(0, 0, 0, 0)
-            h.addWidget(QLabel(alias), 1)
+            col = QVBoxLayout()
+            col.addWidget(QLabel(alias))
+            ruta_lbl = QLabel(programas[alias])
+            ruta_lbl.setStyleSheet("font-size:10px;")
+            col.addWidget(ruta_lbl)
+            h.addLayout(col, 1)
             b = M.BotonGel("Eliminar", "#B94A48", alto=24, peligro=True)
             b.setObjectName("eli_prog")
             b.clicked.connect(lambda _=False, a=alias: self._eliminar(a))
