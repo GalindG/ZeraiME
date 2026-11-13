@@ -704,8 +704,9 @@ class ZeraiApp(QObject):
     def _enviar_imagen(self, ruta):
         def w():
             try:
-                from services.image_vision import analizar_imagen_elegida
-                desc = analizar_imagen_elegida(ruta, "Describe la imagen.", None)
+                from services import image_vision as iv
+                perfil = iv.preparar_vision("chat", bool(self.config.get("modo_api_chat", False)))
+                desc = iv.analizar_imagen_elegida(ruta, "Describe la imagen.", perfil)
             except Exception as exc:
                 desc = f"[visión no disponible: {exc}]"
             self.puente.respuesta.emit(f"Imagen {ruta}:\n{desc}")
@@ -1087,16 +1088,18 @@ class ZeraiApp(QObject):
                          args=(texto, es_codigo, adjuntos or [], modo, rid),
                          daemon=True).start()
 
-    def _preparar_adjuntos(self, rutas):
+    def _preparar_adjuntos(self, rutas, rol="chat"):
         from utils.file_reader import extraer_texto_archivo
+        from services import image_vision as iv
         partes = []
+        api = bool(self.config.get("modo_api_" + rol, False))
         for r in rutas:
             try:
                 if r.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")):
                     try:
-                        from services.image_vision import analizar_imagen_elegida
-                        desc = analizar_imagen_elegida(
-                            r, "Describe la imagen para el asistente.", None)
+                        perfil = iv.preparar_vision(rol, api)
+                        desc = iv.analizar_imagen_elegida(
+                            r, "Describe la imagen para el asistente.", perfil)
                     except Exception as exc:
                         desc = f"[visión no disponible: {exc}]"
                     partes.append(f"=== {r} (imagen) ===\n{desc}")
@@ -1110,7 +1113,7 @@ class ZeraiApp(QObject):
         from services import ai_agent
         from services.confirmaciones import confirmaciones
         from services.run_context import RunContext, usar
-        adjunto = self._preparar_adjuntos(adjuntos) if adjuntos else ""
+        adjunto = self._preparar_adjuntos(adjuntos, "codigo" if es_codigo else "chat") if adjuntos else ""
         cfg = dict(self.config)
         cfg["_interaccion"] = modo
         try:
