@@ -21,7 +21,9 @@ def main():
     _dpi()
     from PySide6.QtWidgets import QApplication
     from view_qt.app_window_qt import ZeraiApp
+    from view_qt import acrilico_qt
     app = QApplication(sys.argv)
+    acrilico_qt.instalar_filtro(app)
     app.setApplicationName("ZeraiME")
     app.setQuitOnLastWindowClosed(False)
     zerai = ZeraiApp()

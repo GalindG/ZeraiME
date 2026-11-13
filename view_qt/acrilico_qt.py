@@ -1,18 +1,36 @@
-"""Acrílico real de Windows para ventanas Qt (DWM).
+"""Acrílico real + esquinas redondeadas REALES de Windows 11 para ventanas Qt.
 
-Siempre activo: DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE=38, valor 3).
-Si el SO no lo soporta, degrada a ACCENT_ENABLE_ACRYLICBLURBEHIND (sigue siendo
-acrílico, nunca "solo transparente"). Todo vía ctypes sobre int(winId()).
+Enfoque qframelesswindow: se conservan los estilos nativos (WS_THICKFRAME,
+WS_CAPTION, ...) y se quita solo la barra de título con WM_NCCALCSIZE, de modo
+que DWM sigue redondeando la ventana y aplicando el backdrop. Encima:
+DWMWA_SYSTEMBACKDROP_TYPE=3 (acrílico) y DWMWA_WINDOW_CORNER_PREFERENCE=2.
+El fondo Qt es transparente: NO se pinta un rectángulo redondeado propio.
 """
 
 import ctypes
 import sys
+from ctypes import wintypes
+
+from PySide6.QtCore import QAbstractNativeEventFilter
 
 DWMWA_SYSTEMBACKDROP_TYPE = 38
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 DWMWA_WINDOW_CORNER_PREFERENCE = 33
 DWMWCP_ROUND = 2
 DWMSBT_ACRYLIC = 3
+
+GWL_STYLE = -16
+WS_CAPTION = 0x00C00000
+WS_THICKFRAME = 0x00040000
+WS_SYSMENU = 0x00080000
+WS_MINIMIZEBOX = 0x00020000
+WS_MAXIMIZEBOX = 0x00010000
+SWP_FRAMECHANGED = 0x0020
+SWP_NOMOVE = 0x0002
+SWP_NOSIZE = 0x0001
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+WM_NCCALCSIZE = 0x0083
 
 ACCENT_ENABLE_ACRYLICBLURBEHIND = 4
 WCA_ACCENT_POLICY = 19
@@ -21,6 +39,12 @@ WCA_ACCENT_POLICY = 19
 class _MARGINS(ctypes.Structure):
     _fields_ = [("cxLeftWidth", ctypes.c_int), ("cxRightWidth", ctypes.c_int),
                 ("cyTopHeight", ctypes.c_int), ("cyBottomHeight", ctypes.c_int)]
+
+
+class _MSG(ctypes.Structure):
+    _fields_ = [("hwnd", wintypes.HWND), ("message", wintypes.UINT),
+                ("wParam", wintypes.WPARAM), ("lParam", wintypes.LPARAM),
+                ("time", wintypes.DWORD), ("pt", wintypes.POINT)]
 
 
 class _ACCENT_POLICY(ctypes.Structure):
@@ -32,6 +56,31 @@ class _WCA_DATA(ctypes.Structure):
     _fields_ = [("Attribute", ctypes.c_int),
                 ("Data", ctypes.POINTER(_ACCENT_POLICY)),
                 ("SizeOfData", ctypes.c_size_t)]
+
+
+class FiltroFrameless(QAbstractNativeEventFilter):
+    """Quita la barra de título dejando el marco nativo para que DWM redondee."""
+
+    def nativeEventFilter(self, eventType, message):
+        try:
+            if eventType not in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
+                return False, 0
+            msg = ctypes.cast(int(message), ctypes.POINTER(_MSG)).contents
+            if msg.message == WM_NCCALCSIZE and msg.wParam:
+                return True, 0
+        except Exception:
+            pass
+        return False, 0
+
+
+_filtro_instalado = False
+
+
+def instalar_filtro(app):
+    global _filtro_instalado
+    if not _filtro_instalado and sys.platform == "win32":
+        app.installNativeEventFilter(FiltroFrameless())
+        _filtro_instalado = True
 
 
 def _hwnd(widget):
@@ -57,34 +106,47 @@ def _fallback_acrylic(hwnd, claro):
         return False
 
 
-def aplicar_acrilico(widget, claro=True):
-    """Aplica acrílico DWM a la ventana Qt. Devuelve True si lo logró."""
+def redondear_region(widget, radio):
+    """Recorta la ventana (incluido el blur) a un rectángulo redondeado real."""
+    if sys.platform != "win32":
+        return
+    try:
+        hwnd = _hwnd(widget)
+        w, h = widget.width(), widget.height()
+        if not hwnd or w < 4 or h < 4:
+            return
+        rgn = ctypes.windll.gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, radio * 2, radio * 2)
+        ctypes.windll.user32.SetWindowRgn(ctypes.c_void_p(hwnd), rgn, True)
+    except Exception:
+        pass
+
+
+def preparar_nativa(widget, claro=True):
+    """Acrílico siempre activo + esquinas redondeadas reales (región DWM)."""
     if sys.platform != "win32":
         return False
     hwnd = _hwnd(widget)
     if not hwnd:
         return False
+    dwm = ctypes.windll.dwmapi
     try:
-        dwm = ctypes.windll.dwmapi
-        # Extender el marco al área cliente para que el backdrop cubra todo.
-        m = _MARGINS(-1, -1, -1, -1)
-        dwm.DwmExtendFrameIntoClientArea(ctypes.c_void_p(hwnd), ctypes.byref(m))
         valor = ctypes.c_int(DWMSBT_ACRYLIC)
-        ok = dwm.DwmSetWindowAttribute(
+        dwm.DwmSetWindowAttribute(
             ctypes.c_void_p(hwnd), DWMWA_SYSTEMBACKDROP_TYPE,
-            ctypes.byref(valor), ctypes.sizeof(valor)) == 0
-        try:
-            esquina = ctypes.c_int(DWMWCP_ROUND)
-            dwm.DwmSetWindowAttribute(
-                ctypes.c_void_p(hwnd), DWMWA_WINDOW_CORNER_PREFERENCE,
-                ctypes.byref(esquina), ctypes.sizeof(esquina))
-        except Exception:
-            pass
-        if ok:
-            return True
+            ctypes.byref(valor), ctypes.sizeof(valor))
+        esquina = ctypes.c_int(DWMWCP_ROUND)
+        dwm.DwmSetWindowAttribute(
+            ctypes.c_void_p(hwnd), DWMWA_WINDOW_CORNER_PREFERENCE,
+            ctypes.byref(esquina), ctypes.sizeof(esquina))
     except Exception:
         pass
-    return _fallback_acrylic(hwnd, claro)
+    ok = _fallback_acrylic(hwnd, claro)
+    redondear_region(widget, widget.tema.get("radio", 14) if hasattr(widget, "tema") else 14)
+    return ok
+
+
+def aplicar_acrilico(widget, claro=True):
+    return preparar_nativa(widget, claro)
 
 
 def modo_oscuro(widget, oscuro):

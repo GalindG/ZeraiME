@@ -18,6 +18,8 @@ guardar_configuracion(cfg)
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QTimer
 app = QApplication(sys.argv)
+from view_qt import acrilico_qt
+acrilico_qt.instalar_filtro(app)
 from view_qt.app_window_qt import ZeraiApp
 z = ZeraiApp()
 for nombre in ("general", "programas", "chat"):
