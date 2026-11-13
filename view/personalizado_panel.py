@@ -13,23 +13,6 @@ from view.temas import TEMAS
 
 
 def abrir_personalizado(cuadro):
-    ventana = ctk.CTkToplevel(cuadro.ventana)
-    ventana.title("Tema Personalizado")
-    ventana.geometry("500x350")
-    ventana.attributes("-topmost", True)
-    perfil = obtener_config_api("codigo")
-    ctk.CTkLabel(ventana, text=f"Propuesta de colores · {perfil.get('perfil') or 'perfil API de código'}").pack(
-        anchor="w", padx=14, pady=(12, 4))
-    entrada = ctk.CTkEntry(ventana, placeholder_text="Ej. Aero azul con acento coral")
-    entrada.pack(fill="x", padx=14)
-    vista = ctk.CTkFrame(ventana, border_width=1)
-    vista.pack(fill="x", padx=14, pady=10)
-    muestra = ctk.CTkLabel(vista, text="ZeraiME\nVista previa de texto y superficies", justify="left")
-    muestra.pack(anchor="w", padx=10, pady=6)
-    acento = ctk.CTkLabel(vista, text="Acento", corner_radius=6, width=100)
-    acento.pack(anchor="w", padx=10, pady=(0, 8))
-    estado = ctk.CTkLabel(ventana, text="", wraplength=460)
-    estado.pack(fill="x", padx=10)
     pendiente = None
     run = None
     cerrado = False
@@ -40,7 +23,22 @@ def abrir_personalizado(cuadro):
         if run:
             run.cancel()
         ventana.destroy()
-    ventana.protocol("WM_DELETE_WINDOW", cerrar)
+
+    ventana = cuadro.panel_accion("Tema Personalizado", cerrar)
+    perfil = obtener_config_api("codigo")
+    ctk.CTkLabel(ventana, text=f"Propuesta de colores · {perfil.get('perfil') or 'perfil API de código'}").pack(
+        anchor="w", padx=14, pady=(12, 4))
+    entrada = ctk.CTkEntry(ventana, placeholder_text="Ej. Aero azul con acento coral")
+    entrada.pack(fill="x", padx=14)
+    vista = ctk.CTkFrame(ventana, border_width=1)
+    vista._conservar_tema = True
+    vista.pack(fill="x", padx=14, pady=10)
+    muestra = ctk.CTkLabel(vista, text="ZeraiME\nVista previa de texto y superficies", justify="left")
+    muestra.pack(anchor="w", padx=10, pady=6)
+    acento = ctk.CTkLabel(vista, text="Acento", corner_radius=6, width=100)
+    acento.pack(anchor="w", padx=10, pady=(0, 8))
+    estado = ctk.CTkLabel(ventana, text="", wraplength=460)
+    estado.pack(fill="x", padx=10)
 
     def mostrar(datos):
         nonlocal pendiente

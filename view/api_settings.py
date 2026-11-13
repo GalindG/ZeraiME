@@ -42,8 +42,10 @@ def abrir_config_api(owner):
         choices[key].pack(fill="x")
     require_key = ctk.CTkSwitch(scroll, text="El servidor requiere API key")
     require_key.pack(anchor="w", pady=(10, 4))
-    vision = ctk.CTkSwitch(scroll, text="Este proveedor/modelo acepta imágenes")
-    vision.pack(anchor="w")
+    label("Capacidad de imágenes")
+    modos_vision = {"Automática": None, "Activada": True, "Desactivada": False}
+    vision = ctk.CTkComboBox(scroll, values=list(modos_vision), state="readonly")
+    vision.pack(fill="x")
     label('Parámetros adicionales JSON (p. ej. {"thinking":{"type":"disabled"}})')
     params = ctk.CTkTextbox(scroll, height=65)
     params.pack(fill="x")
@@ -75,7 +77,7 @@ def abrir_config_api(owner):
         for key, field in choices.items():
             field.set(profile.get(key, "auto" if key == "tools_nativas" else "max_tokens"))
         (require_key.select if profile.get("requiere_clave", True) else require_key.deselect)()
-        (vision.select if profile.get("vision") else vision.deselect)()
+        vision.set(next(k for k, v in modos_vision.items() if v is profile.get("vision")))
         params.delete("1.0", "end")
         params.insert("1.0", json.dumps(profile.get("parametros") or {}, ensure_ascii=False))
         for role, field in role_choices.items():
@@ -85,7 +87,7 @@ def abrir_config_api(owner):
     def values():
         data = {key: field.get().strip() for key, field in entries.items()}
         data.update({key: field.get() for key, field in choices.items()})
-        data.update(requiere_clave=bool(require_key.get()), vision=bool(vision.get()),
+        data.update(requiere_clave=bool(require_key.get()), vision=modos_vision[vision.get()],
                     parametros=json.loads(params.get("1.0", "end").strip() or "{}"))
         return data
 

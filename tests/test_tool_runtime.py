@@ -68,7 +68,7 @@ class ToolRuntimeTests(TestCase):
     def test_json_schemas_of_every_tool_are_valid(self):
         from services.tools import registro, catalogo
         catalogo.registrar_catalogo()
-        self.assertEqual(len(registro.todos()), 42)
+        self.assertEqual(len(registro.todos()), 43)
         try:
             from jsonschema import Draft7Validator
         except ImportError:
@@ -100,10 +100,10 @@ class ToolRuntimeTests(TestCase):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / 'input.png'
             Image.new('RGB', (8, 8), 'red').save(path)
-            config = {'vision': True, 'api_key': 'fake', 'base_url': 'http://localhost/v1', 'modelo_chat': 'image-model'}
-            with patch('model.constantes.obtener_config_api', return_value=config), patch('services.api_client.ClienteAPIOnline.stream') as invoke:
+            config = {'vision': True, 'api_key': 'fake', 'base_url': 'http://localhost/v1', 'modelo_vision': 'image-model'}
+            with patch('services.api_client.ClienteAPIOnline.stream') as invoke:
                 invoke.return_value = type('R', (), {'content': 'red image'})()
-                image_vision._descripcion_via_api(str(path))
+                self.assertEqual(image_vision._descripcion_via_api(str(path), perfil=config), 'red image')
             image_url = invoke.call_args.args[0][0]['content'][1]['image_url']['url']
             self.assertTrue(image_url.startswith('data:image/jpeg;base64,'))
             self.assertTrue(base64.b64decode(image_url.split(',', 1)[1]).startswith(b'\xff\xd8'))
@@ -114,6 +114,32 @@ class ToolRuntimeTests(TestCase):
             path = Path(td) / 'fake.png'
             path.write_bytes(b'PNG')
             self.assertFalse(imagen_valida(path))
+
+    def test_download_stream_keeps_the_file_only_after_verification(self):
+        import hashlib
+        from services.confirmaciones import confirmaciones
+        from services.tools import catalogo, registro
+
+        catalogo.registrar_catalogo()
+        datos = b"un recurso binario\x00"
+        with tempfile.TemporaryDirectory() as td, usar(RunContext.crear("descarga", td, {})):
+            destino = Path(td) / "assets" / "recurso.bin"
+            solicitud = {"url": "https://example.com/recurso.bin", "destino": "assets/recurso.bin"}
+            with patch("services.tools.descargas.requests.get") as get:
+                respuesta = get.return_value.__enter__.return_value
+                respuesta.iter_content.return_value = [datos[:4], datos[4:]]
+                with confirmaciones(lambda *_: False):
+                    self.assertFalse(registro.obtener("descargar").ejecutar(solicitud).ok)
+                get.assert_not_called()
+                with confirmaciones(lambda *_: True):
+                    tool = registro.obtener("descargar")
+                    self.assertFalse(tool.ejecutar({**solicitud, "sha256": "a" * 64}).ok)
+                    self.assertFalse(destino.exists())
+                    self.assertEqual(list(destino.parent.iterdir()), [])
+                    resultado = tool.ejecutar({**solicitud, "sha256": hashlib.sha256(datos).hexdigest()})
+                    self.assertTrue(resultado.ok, resultado)
+                    self.assertEqual(resultado.artefactos, ("assets/recurso.bin",))
+                    self.assertEqual(destino.read_bytes(), datos)
 
     def test_vision_unavailable_does_not_download_a_model(self):
         from services import image_vision

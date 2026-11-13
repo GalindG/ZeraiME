@@ -1,0 +1,16 @@
+{
+  "aceptacion": {
+    "ts_inicio": 1794545774.390993,
+    "workspace": "C:\\Users\\galin\\Documents\\GitHub\\ZeraiME",
+    "objetivo_proyecto": "Abre la configuracion de WiFi del equipo.",
+    "resumen": "[gesto:saludar] Configuración de WiFi abierta en el equipo (ms-settings:network-wifi).\n\nSi necesitas algo más, como listar adaptadores o revisar el estado de la red, indícamelo.",
+    "plan": {
+      "items": [],
+      "pendientes": 0
+    },
+    "agotado": false,
+    "ts_ultimo": 1794545774.3965578,
+    "titulo": "Abre la configuracion de WiFi del equipo.",
+    "rutas": {}
+  }
+}

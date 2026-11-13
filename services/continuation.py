@@ -11,10 +11,12 @@ def unir_sin_repetir(previous, continuation):
     return previous + continuation
 
 
-def completar_generacion(generar, mensajes, debe_detenerse=None, intentos=3):
-    history, text, usage = list(mensajes), "", {}
+def completar_generacion(generar, mensajes, debe_detenerse=None, intentos=3, *,
+                         al_reintentar=None, parcial_como_asistente=True):
+    base = list(mensajes)
+    history, text, usage = base, "", {}
     result = ResultadoGeneracion()
-    for _ in range(intentos):
+    for intento in range(intentos):
         if debe_detenerse and debe_detenerse():
             return ResultadoGeneracion(text, estado="cancelado", usage=usage)
         result = normalizar_resultado(generar(history))
@@ -32,18 +34,38 @@ def completar_generacion(generar, mensajes, debe_detenerse=None, intentos=3):
                 finish_reason=result.finish_reason, usage=usage, tool_calls=result.tool_calls,
                 reasoning_content=result.reasoning_content, error=result.error)
         if not result.incompleto:
-            return ResultadoGeneracion(unir_sin_repetir(text, result),
+            contenido = str(result) if result.tool_calls else unir_sin_repetir(text, result)
+            return ResultadoGeneracion(contenido,
                 finish_reason=result.finish_reason, usage=usage,
                 tool_calls=result.tool_calls, reasoning_content=result.reasoning_content)
         if result.tool_calls:
-            # Una llamada parcial se regenera entera; sus argumentos nunca se ejecutan.
-            history.append({"role": "system", "content":
-                "La llamada quedó cortada y NO fue ejecutada. Reemite la llamada completa, con argumentos pequeños y válidos."})
+            text = ""
+            instruccion = ("La llamada anterior quedó cortada y no se ejecutó. "
+                           "Emite una sola acción pequeña y completa con argumentos válidos.")
         else:
             text = unir_sin_repetir(text, result)
-            history.append({"role": "assistant", "content": str(result)})
-            history.append({"role": "user", "content":
-                "La salida se interrumpió. Continúa exactamente desde el último carácter; no repitas texto ni reinicies archivos. Si aún no respondiste, emite ahora la acción o respuesta concreta."})
+            instruccion = ("Continúa el texto parcial desde su final sin repetirlo. "
+                           "Completa solo la siguiente parte." if text.strip() else
+                           "El intento anterior terminó sin una salida utilizable. "
+                           "Responde directamente a la petición o emite una sola acción pequeña y completa.")
+        if intento + 1 < intentos:
+            if text.strip() and parcial_como_asistente:
+                history = [*base, {"role": "assistant", "content": text},
+                           {"role": "user", "content": instruccion}]
+            else:
+                if text.strip():
+                    instruccion += "\n\nFinal del texto parcial:\n" + text[-6000:]
+                history = [*base, {"role": "system", "content": instruccion}]
+            if al_reintentar:
+                al_reintentar(result)
+    error = result.error
+    if result.estado == "truncado":
+        error = ("La generación alcanzó el límite de tokens tras los reintentos"
+                 if text.strip() or result.tool_calls else
+                 "El modelo agotó el límite de tokens antes de devolver texto o una acción completa")
+    elif not error:
+        error = ("La transmisión terminó sin confirmar la respuesta" if result.estado == "desconectado"
+                 else "La generación quedó incompleta tras los reintentos")
     return ResultadoGeneracion(text or str(result), finish_reason=result.finish_reason, usage=usage,
         tool_calls=result.tool_calls, reasoning_content=result.reasoning_content,
-        estado=result.estado, error=result.error or "Se agotaron los intentos de continuación")
+        estado=result.estado, error=error)

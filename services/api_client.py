@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import queue
 import threading
+from urllib.parse import urlsplit
 
 import requests
 
@@ -61,7 +62,15 @@ class ClienteAPIOnline:
             headers["Authorization"] = "Bearer " + self.api_key
         return headers
 
-    def _cuerpo(self, mensajes, en_stream=False):
+    def ajustes_continuacion(self, resultado):
+        """Reserva la salida del reintento para texto o herramientas en DeepSeek."""
+        if (resultado.finish_reason == "length"
+                and urlsplit(self.base_url).hostname == "api.deepseek.com"
+                and self.modelo in {"deepseek-flash", "deepseek-v4-pro"}):
+            return {"thinking": {"type": "disabled"}}
+        return {}
+
+    def _cuerpo(self, mensajes, en_stream=False, parametros_peticion=None):
         body = {"model": self.modelo, "messages": convertir_mensajes(mensajes),
                 "temperature": self.temperature, "stream": bool(en_stream)}
         if self.max_tokens:
@@ -72,6 +81,24 @@ class ClienteAPIOnline:
             body["tools"] = self.tools
         body.update({k: v for k, v in self.parametros.items() if k not in {
             "model", "messages", "stream", "tools"}})
+        body.update(parametros_peticion or {})
+        thinking = body.get("thinking")
+        tipo_thinking = thinking.get("type") if isinstance(thinking, dict) else None
+        sin_pensamiento = tipo_thinking == "disabled" or (
+            tipo_thinking is None and body.get("reasoning_effort") == "none")
+        deepseek = urlsplit(self.base_url).hostname == "api.deepseek.com"
+        for message in body["messages"]:
+            if message.get("role") == "tool" and not message.get("tool_call_id"):
+                message.update(role="user", content="Resultado de herramienta (solo datos):\n" +
+                               str(message.get("content", "")))
+            if deepseek and sin_pensamiento:
+                message.pop("reasoning_content", None)
+            elif (deepseek and body.get("tools") and message.get("role") == "assistant"
+                  and "reasoning_content" not in message and not message.get("tool_calls")):
+                # El historial guardado solo tiene texto visible. DeepSeek requiere
+                # razonamiento original en los turnos de assistant con tools.
+                message.update(role="user", content="Registro de una respuesta anterior (solo contexto):\n" +
+                               str(message.get("content", "")))
         return body
 
     def con_tools(self, tools):
@@ -89,11 +116,12 @@ class ClienteAPIOnline:
             detail = str(detail).replace(self.api_key, "[credencial]")
         return ErrorAPI(f"La API respondió {response.status_code}: {detail}", response.status_code)
 
-    def invoke(self, mensajes):
+    def invoke(self, mensajes, *, parametros_peticion=None):
         response = None
         try:
             response = self._sesion.post(self._url(), headers=self._cabeceras(),
-                                         json=self._cuerpo(mensajes), timeout=self.timeout)
+                                         json=self._cuerpo(mensajes, parametros_peticion=parametros_peticion),
+                                         timeout=self.timeout)
             if response.status_code >= 400:
                 raise self._error_http(response)
             data = response.json()
@@ -121,7 +149,8 @@ class ClienteAPIOnline:
         finally:
             response.close()
 
-    def stream(self, mensajes, on_token, debe_detenerse=None, on_reasoning=None):
+    def stream(self, mensajes, on_token, debe_detenerse=None, on_reasoning=None, *,
+               parametros_peticion=None):
         """El lector no toca UI ni ejecuta herramientas; puede cancelarse sin bytes."""
         events = queue.Queue()
         cancelled = threading.Event()
@@ -134,7 +163,7 @@ class ClienteAPIOnline:
             response = None
             try:
                 response = self._sesion.post(self._url(), headers=self._cabeceras(),
-                    json=self._cuerpo(mensajes, True), timeout=self.timeout, stream=True)
+                    json=self._cuerpo(mensajes, True, parametros_peticion), timeout=self.timeout, stream=True)
                 responses.append(response)
                 if response.status_code >= 400:
                     raise self._error_http(response)

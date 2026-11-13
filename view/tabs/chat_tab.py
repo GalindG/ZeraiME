@@ -2,7 +2,7 @@ from services.run_context import RunContext, actual, usar, cancelado
 from services.ui_dispatch import ColaUI, trabajo_ui
 from model.markdown_blocks import bloques_markdown
 from view.markdown_view import mostrar_markdown
-from view.temas import aplicar_chat, obtener_tema
+from view.temas import aplicar_chat, aplicar_estado, colores_tema, obtener_tema
 import os
 import queue
 import threading
@@ -100,6 +100,7 @@ class ChatTab(ctk.CTkFrame):
         self._run_actual = None
         self._cola_ui_trabajo = ColaUI()
         self._dialogos_tools = []
+        self._sesion_autorizada = None
         self.after(30, self._bombear_ui_trabajo)
         self.generacion_abortada = False
         self._bubble_labels: list = []
@@ -513,9 +514,14 @@ class ChatTab(ctk.CTkFrame):
 
     def _abrir_menu_overflow(self):
         menu = self._crear_menu_oscuro()
-        menu.add_command(label="📝  Nuevo chat", command=self._nuevo_chat)
+        ocupado = self._stream_generando or self.btn_enviar.cget("state") == "disabled"
+        estado = "disabled" if ocupado else "normal"
+        menu.add_command(label="📝  Nuevo chat", command=self._nuevo_chat, state=estado)
         menu.add_command(label="📋  Copiar chat completo", command=self._copiar_chat_completo)
-        menu.add_command(label="↻  Regenerar última respuesta", command=self._regenerar_ultima_respuesta)
+        menu.add_command(label="↻  Regenerar última respuesta", command=self._regenerar_ultima_respuesta, state=estado)
+        if self._sesion_autorizada:
+            menu.add_separator()
+            menu.add_command(label="Volver a pedir permisos", command=self.revocar_permisos_sesion)
         try:
             x = self.btn_overflow.winfo_rootx()
             y = self.btn_overflow.winfo_rooty() + self.btn_overflow.winfo_height() + 6
@@ -555,13 +561,14 @@ class ChatTab(ctk.CTkFrame):
 
     def _pintar_boton_api(self, boton, activo: bool, tooltip: str):
         try:
+            tema = obtener_tema(self.config)
             if activo:
-                boton.configure(fg_color=COLOR_BTN_DESPERTAR, text_color="#FFFFFF",
-                                border_color=COLOR_ROSA_SUAVE)
+                boton.configure(fg_color=tema.acento, text_color=tema.sobre_acento,
+                                border_color=tema.acento)
                 aplicar_tooltip(boton, f"{tooltip} — ACTIVO")
             else:
-                boton.configure(fg_color=COLOR_ICONO_FONDO, text_color=COLOR_ICONO_TEXTO,
-                                border_color=COLOR_PILL_BORDE)
+                boton.configure(fg_color=tema.superficie, text_color=tema.texto,
+                                border_color=tema.borde)
                 aplicar_tooltip(boton, f"{tooltip} — apagado")
         except Exception:
             pass
@@ -578,6 +585,9 @@ class ChatTab(ctk.CTkFrame):
         self._pintar_boton_api(
             self.btn_api_code, api_code,
             "Modo API — código (reemplaza Qwen por la API)")
+        cuadro = getattr(self, "caja_rapida_externa", None)
+        if cuadro:
+            cuadro.sincronizar_proveedor()
 
     def _puede_activar_api(self, mostrar_aviso: bool = True, rol=None) -> bool:
         from model.provider_config import api_disponible
@@ -654,18 +664,20 @@ class ChatTab(ctk.CTkFrame):
 
     def set_estado_escucha(self, estado: str):
         mapa = {
-            "inactivo": ("🎙 Pausado", "#7E7191", COLOR_PILL_BORDE),
-            "escuchando": ("🎙 Escuchando", COLOR_ROSA_SUAVE, COLOR_PILL_BORDE),
-            "capturando": ("🎙 Te escucho…", "#FFFFFF", COLOR_BTN_DESPERTAR),
-            "interrumpido": ("🤫 Te escucho", COLOR_ROSA_SUAVE, COLOR_BTN_DESPERTAR),
-            "despertado": ("✨ ¡Zerai!", "#FFFFFF", COLOR_BTN_DESPERTAR),
-            "cargando_modelo": ("🎙 Preparando…", "#A79BB8", COLOR_PILL_BORDE),
-            "error_modelo": ("🎙 No disponible", "#E06666", COLOR_PILL_BORDE),
+            "inactivo": ("🎙 Pausado", "tenue", "borde"),
+            "escuchando": ("🎙 Escuchando", "texto", "borde"),
+            "capturando": ("🎙 Te escucho…", "texto", "acento"),
+            "interrumpido": ("🤫 Te escucho", "texto", "acento"),
+            "despertado": ("✨ ¡Zerai!", "texto", "acento"),
+            "cargando_modelo": ("🎙 Preparando…", "tenue", "borde"),
+            "error_modelo": ("🎙 No disponible", "error", "borde"),
         }
-        texto, color, borde = mapa.get(estado, ("🎙 Escuchando", COLOR_ROSA_SUAVE, COLOR_PILL_BORDE))
+        texto, rol, borde = mapa.get(estado, mapa["escuchando"])
+        tema = obtener_tema(self.config)
         try:
-            self.lbl_escucha.configure(text=texto, text_color=color)
-            self.pill_escucha.configure(border_color=borde)
+            aplicar_estado(self.lbl_escucha, tema, texto, rol)
+            self.pill_escucha._roles_tema = {"fg_color": "superficie", "border_color": borde}
+            self.pill_escucha.configure(border_color=getattr(tema, borde))
         except Exception:
             pass
 
@@ -1236,8 +1248,10 @@ class ChatTab(ctk.CTkFrame):
         except Exception:
             pass
 
-    def _limpiar_chat_visual(self):
+    def _limpiar_chat_visual(self, *, conservar_permisos=False):
         """Borra las burbujas actuales sin tocar la sesión ni el modelo."""
+        if not conservar_permisos:
+            self._sesion_autorizada = None
         for widget in self.scroll_chat.winfo_children():
             try:
                 widget.destroy()
@@ -1258,10 +1272,12 @@ class ChatTab(ctk.CTkFrame):
     def _cargar_sesion_en_chat(self, s: dict):
         """Re-renderiza los mensajes guardados y restaura el historial del modelo."""
         from services.tools import cache_proyecto
+        from utils.workspace import ruta_base
         mensajes = s.get("mensajes")
         if not mensajes:
             mensajes = cache_proyecto.cargar_mensajes_sesion(s.get("id"))
-        self._limpiar_chat_visual()
+        identidad = (os.path.realpath(ruta_base()), s.get("id"))
+        self._limpiar_chat_visual(conservar_permisos=self._sesion_autorizada == identidad)
         self._historial_sesion = []
         self._cargando_sesion = True
         try:
@@ -1306,12 +1322,21 @@ class ChatTab(ctk.CTkFrame):
             else "chat")
         self.ultimo_modo_codigo = (self._canal_sesion == "tecnico")
         from services.session_checkpoint import cargar as cargar_checkpoint
-        from utils.workspace import ruta_base
         checkpoint = s.get('checkpoint') or cargar_checkpoint(ruta_base(), s.get('id'))
+        modo = checkpoint.get('modo')
+        if not modo and checkpoint.get('objetivo_proyecto') and (checkpoint.get('paso') or checkpoint.get('plan')):
+            modo = "constructor"
+        if modo in ("chat", "simple", "constructor"):
+            self._submodo_codigo = modo if modo != "chat" else "simple"
+            self._var_modo_codigo.set(modo != "chat")
+            self._sincronizar_chip_codigo()
+            if self.caja_rapida_externa is not None:
+                self.caja_rapida_externa.restaurar_modo(modo)
         if checkpoint.get('estado') not in (None, 'terminado'):
             self._agregar_burbuja('Sistema', 'Sesión recuperada: ' + checkpoint.get('estado', 'pendiente') + '. Revisa los pendientes y continúa desde los archivos guardados.', tipo='sistema', persistir=False)
-            if checkpoint.get('respuesta_parcial'):
-                self._agregar_burbuja('Parcial recuperado', checkpoint['respuesta_parcial'], tipo='ia', persistir=False)
+            parcial = checkpoint.get('respuesta_parcial')
+            if parcial and not any(m.get('rol') == 'ia' and m.get('texto') == parcial for m in self._historial_sesion):
+                self._agregar_burbuja('Parcial recuperado', parcial, tipo='ia', persistir=False)
         plan = s.get("plan") or {}
         pensamiento = s.get("ultimo_pensamiento") or ""
         if plan.get("items") or pensamiento:
@@ -1442,6 +1467,7 @@ class ChatTab(ctk.CTkFrame):
                 pill, text=f"⚙ {texto}", font=ctk.CTkFont(size=11),
                 text_color=COLOR_ACCENT_SISTEMA
             ).pack(padx=14, pady=6)
+            aplicar_chat(pill, obtener_tema(self.config))
             self._auto_scroll()
             return
 
@@ -2180,6 +2206,44 @@ class ChatTab(ctk.CTkFrame):
 
         self._iniciar_investigacion(mensaje_crudo)
 
+    def enviar_investigacion_api(self, consulta):
+        """Comparte la sesión y la cancelación del cuadro sin mostrar la pestaña."""
+        if not consulta.strip() or self._stream_generando or self.btn_enviar.cget("state") == "disabled":
+            return False
+        self.generacion_abortada = False
+        self._guardado_pendiente = None
+        self._canal_sesion = "chat"
+        run = self._crear_ejecucion()
+        self._agregar_burbuja("Tú", f"Investigación: {consulta}", tipo="usuario")
+        self._bloquear_ui(procesando=True)
+        self._set_estado_modelo("investigando")
+        if self.caja_rapida_externa is not None:
+            self.caja_rapida_externa.iniciar()
+            self.caja_rapida_externa.estado("Investigando con API")
+        threading.Thread(target=self._investigar_desde_cuadro, args=(consulta,),
+                         kwargs={"ejecucion": run}, daemon=True).start()
+        return True
+
+    @trabajo_ui
+    def _investigar_desde_cuadro(self, consulta):
+        run = actual()
+
+        def fase(texto):
+            if self.caja_rapida_externa is not None:
+                self._encolar_ui(run.run_id, self.caja_rapida_externa.estado, texto)
+
+        try:
+            resultado = generar_investigacion_profunda(consulta, callback_progreso=fase, api=True)
+            texto = (self._formatear_investigacion_texto(resultado) if resultado.get("ok")
+                     else resultado.get("mensaje") or "No se pudo completar la investigación.")
+        except Exception as exc:
+            resultado = {}
+            texto = f"Error de investigación: {exc}"
+        if not run.cancel_event.is_set():
+            self._encolar_ui(run.run_id, self._finalizar_respuesta,
+                             run.config.get("nombre_ia", "Zerai"), texto, run.run_id,
+                             resultado.get("respuesta_voz") or texto)
+
     def _iniciar_investigacion(self, mensaje_crudo: str):
         mensaje = inyectar_identidad_oculta(mensaje_crudo)
 
@@ -2267,7 +2331,7 @@ class ChatTab(ctk.CTkFrame):
         texto_voz = resultado.get("respuesta_voz", "Investigación completada.")
 
         if self.caja_rapida_externa is not None:
-            self.caja_rapida_externa.mostrar_respuesta(texto_voz)
+            self.caja_rapida_externa.mostrar_respuesta(self._formatear_investigacion_texto(resultado))
 
         if self.voz_activada:
             hablar(
@@ -2334,6 +2398,9 @@ class ChatTab(ctk.CTkFrame):
             lineas.append("Análisis:")
             lineas.append(datos["analisis"])
             lineas.append("")
+
+        if datos.get("contexto_general"):
+            lineas.extend(("Contexto general del modelo", datos["contexto_general"], ""))
 
         if datos.get("conclusion"):
             lineas.append("Conclusión:")
@@ -2649,11 +2716,16 @@ class ChatTab(ctk.CTkFrame):
         self._mostrar_toast(f"📋 {mensaje_toast}")
 
     def _copiar_chat_completo(self):
-        if not self.transcript_lines:
+        self._drenar_cola_stream()
+        lineas = [linea for linea in self.transcript_lines if linea]
+        if self._stream_generando and self._stream_texto:
+            autor = self.config.get("nombre_ia") or "ZeraiME"
+            lineas.append(f"{autor} (en curso): {self._stream_texto}")
+        if not lineas:
             self._mostrar_toast("No hay nada que copiar todavía")
             return
 
-        texto_completo = "\n\n".join(linea for linea in self.transcript_lines if linea)
+        texto_completo = "\n\n".join(lineas)
         self._copiar_texto(texto_completo, "Chat completo copiado al portapapeles")
 
     def _mostrar_toast(self, texto: str):
@@ -2690,6 +2762,11 @@ class ChatTab(ctk.CTkFrame):
             "pendiente": ("Pendiente · guardado", "#A79BB8", COLOR_PILL_BORDE),
         }
         texto, color, borde = mapa.get(estado, ("⚪ Dormido", "#A79BB8", COLOR_PILL_BORDE))
+        tema = obtener_tema(self.config)
+        colores = colores_tema(tema)
+        color = colores["aviso"] if color == COLOR_ACCENT_SISTEMA else (
+            tema.tenue if color == "#A79BB8" else tema.texto)
+        borde = tema.borde if borde == COLOR_PILL_BORDE else tema.acento
         self._estado_actual = estado
         cuadro = getattr(self, "caja_rapida_externa", None)
         if cuadro is not None:
@@ -2838,7 +2915,6 @@ class ChatTab(ctk.CTkFrame):
         self.btn_adjuntar.configure(state="disabled")
         self.btn_mic_manual.configure(state="disabled")
         self.btn_extra.configure(state="disabled")
-        self.btn_overflow.configure(state="disabled")
         self.btn_liberar_ram.configure(state="disabled")
 
         if procesando:
@@ -2858,7 +2934,6 @@ class ChatTab(ctk.CTkFrame):
         self.btn_adjuntar.configure(state="normal")
         self.btn_mic_manual.configure(state="normal")
         self.btn_extra.configure(state="normal")
-        self.btn_overflow.configure(state="normal")
         self.btn_apagar.configure(state="normal")
         self.btn_despertar.configure(state="disabled")
         self.btn_detener.configure(state="disabled")
@@ -3246,7 +3321,7 @@ class ChatTab(ctk.CTkFrame):
                 self._drenar_cola_stream()
                 if self._stream_texto:
                     self._finalizar_burbuja_stream(self.config.get('nombre_ia', 'Zerai'), self._stream_texto + '\n(interrumpido)')
-        for window in self._dialogos_tools:
+        for window in list(self._dialogos_tools):
             try:
                 window.destroy()
             except Exception:
@@ -3262,6 +3337,8 @@ class ChatTab(ctk.CTkFrame):
         from utils.workspace import ruta_base
         sid = cache_proyecto.sesion_activa_id() or cache_proyecto.nueva_sesion()
         run = RunContext.crear(sid, ruta_base(), config if config is not None else self.config)
+        if self._sesion_autorizada != (run.workspace, run.session_id):
+            self._sesion_autorizada = None
         self._run_actual = run
         self._stream_sesion = run.run_id
         self._stream_generando = True
@@ -3514,7 +3591,7 @@ class ChatTab(ctk.CTkFrame):
 
         self._encolar_ui(actual().run_id, self._finalizar_respuesta, autor, respuesta, sesion)
 
-    def _finalizar_respuesta(self, autor: str, respuesta: str, sesion=None):
+    def _finalizar_respuesta(self, autor: str, respuesta: str, sesion=None, texto_voz=None):
         # Respuesta de una generación vieja ya superada: se ignora para no
         # contaminar la burbuja actual.
         if sesion is not None and sesion != self._stream_sesion:
@@ -3581,7 +3658,7 @@ class ChatTab(ctk.CTkFrame):
 
         if self.voz_activada and not autor.startswith("⚠️"):
             hablar(
-                respuesta,
+                respuesta if texto_voz is None else texto_voz,
                 self.config.get("voz_tts"),
                 self.config.get("voz_velocidad", 1.0),
                 self.config.get("voz_tono", 0.0),
@@ -3828,30 +3905,42 @@ class ChatTab(ctk.CTkFrame):
         except Exception:
             pass
 
+    def revocar_permisos_sesion(self):
+        self._sesion_autorizada = None
+        self._mostrar_toast("Zerai volverá a pedir permisos en esta sesión.")
+
     def _pedir_permiso_tool(self, nombre, params):
         run = actual()
         ev, holder = threading.Event(), {'ok': False}
+        vence = time.monotonic() + 90
+
         def open_dialog():
-            if run and run.cancel_event.is_set():
-                ev.set(); return
+            if ev.is_set() or time.monotonic() >= vence or (run and run.cancel_event.is_set()):
+                ev.set()
+                return
+            if run and self._sesion_autorizada == (run.workspace, run.session_id):
+                holder['ok'] = True
+                ev.set()
+                return
             self._set_estado_modelo('esperando permiso')
             try:
-                self._confirmar_permiso_tool(nombre, params, ev, holder)
+                self._confirmar_permiso_tool(nombre, params, ev, holder, run=run, vence=vence)
             except Exception:
                 ev.set()
         self._encolar_ui(run.run_id if run else self._stream_sesion, open_dialog)
-        end = time.monotonic() + 90
         while not ev.wait(0.1):
-            if (run and run.cancel_event.is_set()) or time.monotonic() >= end:
+            if (run and run.cancel_event.is_set()) or time.monotonic() >= vence:
+                ev.set()
                 return False
         return bool(holder['ok']) and not (run and run.cancel_event.is_set())
 
 
-    def _confirmar_permiso_tool(self, nombre, params, ev, holder, *, padre=None):
+    def _confirmar_permiso_tool(self, nombre, params, ev, holder, *, padre=None, run=None, vence=None):
+        vence = vence if vence is not None else time.monotonic() + 90
         ventana = ctk.CTkToplevel(self)
         self._dialogos_tools.append(ventana)
         ventana.title("Permiso de herramienta")
-        ventana.geometry("480x300")
+        ventana.geometry("480x330" if run else "480x300")
         ventana.minsize(440, 260)
         cuadro = self.caja_rapida_externa
         if padre is None:
@@ -3884,27 +3973,37 @@ class ChatTab(ctk.CTkFrame):
             caja.insert("1.0", detalle)
             caja.configure(state="disabled")
 
+        if run:
+            ctk.CTkLabel(
+                ventana, text="Autorizar todo aprueba también los comandos de esta sesión hasta que salgas o revoques el permiso.",
+                wraplength=400, justify="left", anchor="w",
+            ).pack(fill="x", padx=20)
+
         fila = ctk.CTkFrame(ventana, fg_color="transparent")
         fila.pack(pady=(8, 16))
 
-        def decidir(ok):
-            holder["ok"] = bool(ok)
-            try:
+        def decidir(ok, todo=False):
+            vigente = run is None or (self._run_actual is run and not run.cancel_event.is_set())
+            if not ev.is_set():
+                holder["ok"] = ok and vigente and time.monotonic() < vence
+                if holder["ok"] and todo:
+                    self._sesion_autorizada = (run.workspace, run.session_id)
+                    self._mostrar_toast("Permisos automáticos para esta sesión.")
                 ev.set()
-            except Exception:
-                pass
-            try:
-                ventana.destroy()
-            except Exception:
-                pass
+            ventana.destroy()
 
         ctk.CTkButton(
-            fila, text="✓ Autorizar", width=140, corner_radius=8,
+            fila, text="✓ Autorizar", width=120, corner_radius=8,
             fg_color=COLOR_BTN_DESPERTAR, hover_color=COLOR_BTN_DESPERTAR_HOVER,
             command=lambda: decidir(True),
         ).pack(side="left", padx=(0, 10))
+        if run:
+            ctk.CTkButton(
+                fila, text="Autorizar todo", width=130, corner_radius=8,
+                command=lambda: decidir(True, todo=True),
+            ).pack(side="left", padx=(0, 10))
         ctk.CTkButton(
-            fila, text="✕ Denegar", width=140, corner_radius=8,
+            fila, text="✕ Denegar", width=120, corner_radius=8,
             fg_color="transparent", border_width=1, border_color="#3A2C4E",
             text_color="#CFC2DA", hover_color="#3A2C4E",
             command=lambda: decidir(False),
@@ -3912,7 +4011,15 @@ class ChatTab(ctk.CTkFrame):
 
         ventana.bind("<Escape>", lambda _e: decidir(False))
         ventana.protocol("WM_DELETE_WINDOW", lambda: decidir(False))
-        ventana.after(90_000, lambda: decidir(False) if ventana.winfo_exists() else None)
+        timeout = ventana.after(max(1, round((vence - time.monotonic()) * 1000)), lambda: decidir(False))
+
+        def al_cerrar(evento):
+            if evento.widget is ventana:
+                ventana.after_cancel(timeout)
+                self._dialogos_tools.remove(ventana)
+                ev.set()
+
+        ventana.bind("<Destroy>", al_cerrar, add="+")
         return ventana
 
     def _procesar_guardado_pendiente(self, respuesta: str):

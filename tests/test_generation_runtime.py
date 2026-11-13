@@ -99,6 +99,28 @@ class GenerationRuntimeTests(TestCase):
         result = completar_generacion(generate, [])
         self.assertEqual(len(calls), 3)
         self.assertTrue(result.incompleto)
+        self.assertIn("límite de tokens", result.error)
+
+    def test_deepseek_recovery_keeps_the_request_and_switches_thinking_for_the_run(self):
+        from services.ai_agent import _invocar_con_stream
+        client = ClienteAPIOnline("fixture", "https://api.deepseek.com", "deepseek-flash",
+                                  max_tokens=400, parametros={"reasoning_effort": "high"})
+        cortada = SSE([{"choices": [{"delta": {"reasoning_content": "partial"}, "finish_reason": "length"}]}])
+        completa = lambda: SSE([{"choices": [{"delta": {"content": "Resultado"}, "finish_reason": "stop"}]}])
+        request = {"role": "user", "content": "Crea el primer módulo del proyecto."}
+        ajustes = {}
+        with patch.object(client._sesion, "post", side_effect=[cortada, completa(), completa()]) as post:
+            result = _invocar_con_stream(client, [request], lambda _: None, parametros_continuacion=ajustes)
+            _invocar_con_stream(client, [request], lambda _: None, parametros_continuacion=ajustes)
+        self.assertEqual(result, "Resultado")
+        primera, reintento, siguiente = [call.kwargs["json"] for call in post.call_args_list]
+        self.assertNotIn("thinking", primera)
+        self.assertEqual(reintento["thinking"], {"type": "disabled"})
+        self.assertEqual(siguiente["thinking"], reintento["thinking"])
+        self.assertEqual(reintento["max_tokens"], primera["max_tokens"])
+        self.assertEqual([m for m in reintento["messages"] if m["role"] == "user"], [request])
+        self.assertFalse(any(m["role"] == "assistant" for m in reintento["messages"]))
+        self.assertNotIn("thinking", client.parametros)
 
     def test_exhausted_native_continuation_keeps_the_partial_but_cannot_execute_it(self):
         call = {'id': 'partial', 'function': {'name': 'crear', 'arguments': '{"nombre":'}}
@@ -154,6 +176,20 @@ class GenerationRuntimeTests(TestCase):
         self.assertEqual(convertir_mensajes(messages), messages)
         self.assertNotIn("Authorization", self.client()._cabeceras())
 
+    def test_deepseek_tools_can_include_a_recovered_transcript(self):
+        client = ClienteAPIOnline("fixture", "https://api.deepseek.com", "deepseek-flash",
+                                  tools=[{"type": "function"}])
+        historico = {"role": "assistant", "content": "Trabajo pendiente."}
+        actual = {"role": "assistant", "reasoning_content": "reasoning",
+                  "tool_calls": [{"id": "1"}], "content": ""}
+        resultado = {"role": "tool", "tool_call_id": "1", "content": "resultado"}
+        textual = {"role": "tool", "content": "resultado textual"}
+        enviados = client._cuerpo([historico, actual, resultado, textual])["messages"]
+        self.assertEqual(enviados[0]["role"], "user")
+        self.assertIn(historico["content"], enviados[0]["content"])
+        self.assertEqual(enviados[1:3], [actual, resultado])
+        self.assertEqual(enviados[3]["role"], "user")
+
     def test_retry_classification_uses_status(self):
         self.assertFalse(ErrorAPI("bad", 401).reintentable)
         self.assertTrue(ErrorAPI("busy", 429).reintentable)
@@ -191,6 +227,20 @@ class GenerationRuntimeTests(TestCase):
 
 
 class ProviderConfigurationTests(TestCase):
+    def test_legacy_deepseek_flash_is_available_for_images_by_default(self):
+        from model import provider_config
+        from services.image_vision import preparar_vision
+        profile = provider_config._normalizar({
+            "base_url": "https://api.deepseek.com", "api_key": "fixture-key",
+            "modelo_chat": "deepseek-flash", "modelo_codigo": "deepseek-v4-pro",
+        })
+        with patch.object(provider_config, "obtener_config_api", return_value=profile):
+            self.assertEqual(preparar_vision("chat", True)["modelo_vision"], "deepseek-flash")
+            self.assertEqual(preparar_vision("codigo", True)["modelo_vision"], "deepseek-flash")
+            profile["vision"] = False
+            with self.assertRaises(ValueError):
+                preparar_vision("chat", True)
+
     def test_profile_output_limit_caps_requested_tokens_but_allows_smaller_requests(self):
         from services import ai_agent
         profile = {'api_key': 'fixture-key', 'base_url': 'http://127.0.0.1:1234/v1',
@@ -227,6 +277,33 @@ class ProviderConfigurationTests(TestCase):
         self.assertEqual(set(roles), {'chat'})
         native.assert_not_called()
 
+    def test_focused_api_turn_keeps_tools_for_files_downloads_and_installation(self):
+        from langchain_core.messages import HumanMessage
+        from services import ai_agent
+        from services.tools import bucle
+
+        client = ClienteAPIOnline("", "http://localhost/v1", "coder", max_tokens=512)
+        disponibles = []
+
+        def capturar(llm, *_args, **_kwargs):
+            disponibles.append({t["function"]["name"] for t in llm.tools})
+            return ResultadoGeneracion("Respuesta")
+
+        def tarea(mensajes, generar, **_kwargs):
+            generar(mensajes)
+            generar([*mensajes, {"role": "system", "content": "CONTROL DE PROGRESO: resuelve el archivo pendiente."}])
+            return {"respuesta": "Archivo guardado."}
+
+        with patch.object(ai_agent, "obtener_config_api", return_value={"tools_nativas": "si"}), \
+                patch.object(ai_agent, "_invocar_con_stream", side_effect=capturar), \
+                patch.object(bucle, "ejecutar_tarea", side_effect=tarea):
+            ai_agent._invocar_con_tools(client, [HumanMessage(content="Crea un launcher")],
+                True, None, {}, None, "Crea un launcher", requiere_cambios=True)
+        normal, enfocado = disponibles
+        self.assertIn("leer", normal)
+        self.assertNotIn("leer", enfocado)
+        self.assertTrue({"crear", "descargar", "instalar", "probar"} <= enfocado)
+
     def test_migration_and_role_selection_preserve_legacy(self):
         from model import constantes
         from model.provider_config import guardar_perfil_api, obtener_config_api
@@ -253,6 +330,24 @@ class ProviderConfigurationTests(TestCase):
 
 
 class NativeAgentTests(TestCase):
+    def test_pending_plan_is_reused_when_resuming_before_the_first_file(self):
+        from services.run_context import RunContext, usar
+        from services.tools import bucle, cache_proyecto
+        from services.tools.plan import Plan
+        with tempfile.TemporaryDirectory() as td, patch("utils.workspace.ruta_base", return_value=td):
+            sid = cache_proyecto.nueva_sesion("Crea el juego", canal="tecnico")
+            with usar(RunContext.crear(sid, td, {})):
+                cache_proyecto.guardar_sesion({"objetivo": "Crea el juego", "archivos": []})
+                plan = Plan()
+                plan.crear("Crear el módulo principal")
+                cache_proyecto.guardar_plan(plan)
+                res = bucle.ejecutar_tarea([], lambda _: ResultadoGeneracion(
+                    finish_reason="length", error="Límite de tokens"), es_codigo=True,
+                    objetivo="Continúa con este proyecto", max_pasos=1)
+            self.assertEqual(res["plan"].items[0]["texto"], "Crear el módulo principal")
+            self.assertIn("límite de tokens", res["respuesta"].lower())
+            self.assertNotIn("clave", res["respuesta"].lower())
+
     def test_tool_result_is_paired_by_id(self):
         from services.tools import bucle
         with tempfile.TemporaryDirectory() as td, patch("utils.workspace.ruta_base", return_value=td):

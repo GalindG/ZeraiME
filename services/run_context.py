@@ -102,7 +102,9 @@ def con_ejecucion(function):
             objective = str(args[0] if args else kwargs.get('mensaje_usuario', ''))
             if own:
                 cache_proyecto.agregar_mensaje_sesion(run.session_id, 'usuario', objective, 'usuario', 'tecnico' if kwargs.get('modo_codigo') else 'chat')
+            modo = run.config.get('_interaccion')
             checkpoint.actualizar(estado='generando', objetivo=objective,
+                **({'modo': modo} if modo else {}),
                 backend={role: {'perfil': value.get('perfil'), 'modelo': value.get('modelo_codigo' if role == 'codigo' else 'modelo_chat')}
                          for role, value in run.config.get('_proveedores', {}).items()})
             callback = kwargs.get('on_token')

@@ -218,7 +218,7 @@ def _alguno(archivos: list[str], patron: str) -> bool:
 
 def _entrada(archivos: list[str], lenguaje: str) -> str:
     preferidos = {
-        "python": ("main.py", "app.py", "run.py", "src/main.py", "src/app.py"),
+        "python": ("main.py", "app.py", "run.py", "launcher.py", "src/main.py", "src/app.py"),
         "javascript": ("index.js", "server.js", "src/index.js", "src/main.js",
                        "app.js"),
         "typescript": ("src/index.ts", "src/main.ts", "index.ts"),
@@ -722,7 +722,7 @@ def _h_entorno(p: dict) -> str:
 
 def _h_instalar(p: dict) -> str:
     """Instala toolchains faltantes o dependencias del proyecto."""
-    from services.tools.ejecutar import ejecutar_sync
+    from services.tools.ejecutar import ejecutar_sync, _formatear_resultado
 
     objetivo = p.get("lenguajes") or p.get("lenguaje") or p.get("paquete") \
         or p.get("comando") or ""
@@ -732,6 +732,18 @@ def _h_instalar(p: dict) -> str:
     comandos = []
     if p.get("comando"):
         comandos = [str(p["comando"])]
+    elif p.get("paquete"):
+        paquete = p["paquete"].strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", paquete):
+            return "ERROR: indica el nombre del paquete de Python o usa 'comando' para un requisito específico."
+        raiz, _ = resolver_seguro(p.get("proyecto") or ".")
+        if not raiz or not os.path.isdir(raiz):
+            return "ERROR: el proyecto debe existir dentro del workspace."
+        python = _python_proyecto(raiz)
+        if python == "python":
+            comandos.append("python -m venv .venv")
+            python = ".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python"
+        comandos.append(f"./{python} -m pip install {paquete}")
     else:
         datos = detectar(p.get("proyecto") or "", detallado=True)
         if not datos.get("ok"):
@@ -757,10 +769,10 @@ def _h_instalar(p: dict) -> str:
     for cmd in comandos:
         res = ejecutar_sync(cmd, cwd=p.get("proyecto") or ".",
                             timeout=900)
-        estado = "OK" if res.get("ok") else f"FALLÓ (exit {res.get('exit')})"
-        detalle = (res.get("stdout") or "") + (res.get("stderr") or "")
-        resultados.append(f"{cmd}\n  -> {estado}\n"
-                          + "\n".join("  " + l for l in detalle.splitlines()[:20]))
+        resultados.append(f"{cmd}\n{_formatear_resultado(res, limite=2000)}")
+        if not res.get("ok"):
+            estado = "CANCELADO" if res.get("cancelled") else "TIMEOUT" if res.get("timed_out") else "ERROR"
+            return f"{estado}: instalación incompleta.\n\n" + "\n\n".join(resultados)
     refrescar_path()
     return ("Instalación terminada:\n\n" + "\n\n".join(resultados)
             + "\n\nEjecuta [TOOL: entorno] para confirmar que el runtime ya "

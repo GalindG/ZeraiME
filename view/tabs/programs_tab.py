@@ -2,6 +2,7 @@ import os
 from tkinter import filedialog
 import customtkinter as ctk
 from model.config_manager import agregar_programa, eliminar_programa
+from view.temas import aplicar_chat, aplicar_estado, obtener_tema
 
 class ProgramsTab(ctk.CTkFrame):
     def __init__(self, master, config: dict):
@@ -31,16 +32,18 @@ class ProgramsTab(ctk.CTkFrame):
         )
         self.entry_ruta.grid(row=0, column=0, sticky="ew", padx=(0, 6))
 
-        ctk.CTkButton(
-            frame_ruta, text="Examinar...", width=100, command=self._examinar_archivo
-        ).grid(row=0, column=1)
+        from view.aero import BotonAero
+        tema = obtener_tema(self.config)
+        BotonAero(frame_ruta, texto="Examinar...", w=100, h=26, color=tema.acento,
+                  command=self._examinar_archivo, size=11,
+                  bg_transparent=tema.superficie).grid(row=0, column=1)
 
         self.lbl_estado = ctk.CTkLabel(self, text="")
         self.lbl_estado.pack(pady=(0, 4))
 
-        ctk.CTkButton(
-            self, text="➕ Agregar Programa", command=self._agregar_programa
-        ).pack(pady=(0, 15))
+        BotonAero(self, texto="Agregar Programa", w=170, h=28, color=tema.acento,
+                  command=self._agregar_programa, size=11,
+                  bg_transparent=tema.superficie).pack(pady=(0, 15))
 
         ctk.CTkFrame(self, height=1, fg_color="#3A2C4E").pack(fill="x", padx=10, pady=(0, 10))
 
@@ -74,7 +77,7 @@ class ProgramsTab(ctk.CTkFrame):
         self._refrescar_lista()
 
     def _mostrar_estado(self, texto: str, error: bool = False):
-        self.lbl_estado.configure(text=texto, text_color="#E06666" if error else "#3CB371")
+        aplicar_estado(self.lbl_estado, obtener_tema(self.config), texto, "error" if error else "exito")
         self.after(2500, lambda: self.lbl_estado.configure(text=""))
 
     def _construir_lista(self):
@@ -91,11 +94,13 @@ class ProgramsTab(ctk.CTkFrame):
         for widget in self.frame_lista.winfo_children():
             widget.destroy()
         programas = self.config.get("programas", {})
+        tema = obtener_tema(self.config)
         if not programas:
             ctk.CTkLabel(
                 self.frame_lista, text="Aún no has agregado ningún programa.",
                 text_color="#A79BB8"
             ).grid(row=0, column=0, pady=10)
+            aplicar_chat(self.frame_lista, tema)
             return
 
         for i, (nombre, ruta) in enumerate(sorted(programas.items())):
@@ -129,6 +134,7 @@ class ProgramsTab(ctk.CTkFrame):
                 hover_color="#933b3a",
                 command=lambda nombre=nombre: self._eliminar_programa(nombre)
             ).grid(row=0, column=2, padx=10)
+        aplicar_chat(self.frame_lista, tema)
 
     def _eliminar_programa(self, nombre: str):
         eliminar_programa(self.config, nombre)

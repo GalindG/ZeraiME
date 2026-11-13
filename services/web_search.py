@@ -1238,7 +1238,28 @@ def _codificar_url(url: str) -> str:
 
 def _url_bloqueada_para_descarga(url: str) -> bool:
     bajo = (url or "").lower()
-    return any(d in bajo for d in _DOMINIOS_NO_DESCARGAR)
+    try:
+        partes = urlsplit(bajo)
+    except ValueError:
+        return True
+    return (partes.scheme not in ("http", "https") or not partes.hostname
+            or bool(partes.username or partes.password)
+            or any(d in bajo for d in _DOMINIOS_NO_DESCARGAR))
+
+
+def _enlace_publico_investigacion(url):
+    """Los enlaces propuestos deben resolver a una página HTTPS pública."""
+    import ipaddress
+
+    try:
+        partes = urlsplit(url)
+        if (partes.scheme != "https" or not partes.hostname or partes.username
+                or partes.password or partes.port not in (None, 443)):
+            return False
+        direcciones = socket.getaddrinfo(partes.hostname, 443, type=socket.SOCK_STREAM)
+        return bool(direcciones) and all(ipaddress.ip_address(info[4][0]).is_global for info in direcciones)
+    except (OSError, ValueError):
+        return False
 
 
 def _relevancia_simple(consulta: str, texto: str) -> float:
@@ -1385,13 +1406,14 @@ def _extraer_fragmento_relevante(
 
 def _extraer_texto_pagina_con_titulo(
         url: str,
-        timeout: float = _TIMEOUT_INVESTIGACION
+        timeout: float = _TIMEOUT_INVESTIGACION,
+        *, redirigir=True
 ):
     try:
         headers = {
             "User-Agent": "Mozilla/5.0 (ZeraiME investigador local)"
         }
-        resp = requests.get(url, headers=headers, timeout=timeout)
+        resp = requests.get(url, headers=headers, timeout=timeout, allow_redirects=redirigir)
 
         if resp.status_code != 200:
             print(f"[INVESTIGACION] Descartado {url} status {resp.status_code}")
@@ -1657,14 +1679,14 @@ def _score_candidato_inv(titulo: str, url: str, snippet: str, claves) -> float:
 
 
 def _candidatos_variante(query: str, permitir_no_espanol: bool = False,
-                         max_resultados: int = 6, claves_core=None) -> list:
+                         max_resultados: int = 6, claves_core=None, *, fallback=True) -> list:
     """Candidatos para investigación vía la cadena nueva; si no, ddgs.
 
     El gate de relevancia usa el TEMA CENTRAL (``claves_core``), no la
     variante, para no colar páginas no relacionadas (ej. "los últimos años").
     """
     claves = claves_core or _palabras_clave_investigacion(query)
-    query_limpia = _reescribir_consulta(query) or query
+    query_limpia = (_reescribir_consulta(query) or query) if fallback else query
     salida = []
     if buscar_en_cadena is not None:
         try:
@@ -1683,7 +1705,7 @@ def _candidatos_variante(query: str, permitir_no_espanol: bool = False,
             if score < _UMBRAL_RELEVANCIA_INVESTIGACION:
                 continue
             salida.append((score, href, body, body[:80]))
-        if salida:
+        if salida or not fallback:
             return salida
 
     filtrados = []
@@ -1704,8 +1726,11 @@ def _candidatos_variante(query: str, permitir_no_espanol: bool = False,
 def obtener_investigacion_profunda(
         consulta: str,
         max_fuentes: int = _MAX_FUENTES_INVESTIGACION,
-        callback_progreso=None
+        callback_progreso=None,
+        *, lectura_completa=False, consultas=(), enlaces=()
 ) -> dict:
+    from services.run_context import comprobar
+
     consulta = (consulta or "").strip()
 
     def _avisar(texto: str):
@@ -1724,7 +1749,8 @@ def obtener_investigacion_profunda(
             "error": "La consulta de investigación está vacía."
         }
 
-    if not verificar_conexion():
+    comprobar()
+    if not lectura_completa and not verificar_conexion():
         return {
             "ok": False,
             "error": "No hay conexión a internet para investigar."
@@ -1747,10 +1773,11 @@ def obtener_investigacion_profunda(
     # contra estas palabras clave, no contra su propia consulta).
     claves_core = _palabras_clave_investigacion(termino)
 
-    _avisar("Consultando Wikipedia")
-    for fuente_wiki in _buscar_wikipedia_investigacion(termino, max_resultados=2):
-        if _agregar_fuente_investigacion(fuentes, urls_vistas, fuente_wiki, max_fuentes):
-            _avisar(f"{len(fuentes)}/{max_fuentes} fuentes")
+    if not lectura_completa:
+        _avisar("Consultando Wikipedia")
+        for fuente_wiki in _buscar_wikipedia_investigacion(termino, max_resultados=2):
+            if _agregar_fuente_investigacion(fuentes, urls_vistas, fuente_wiki, max_fuentes):
+                _avisar(f"{len(fuentes)}/{max_fuentes} fuentes")
     if fuentes:
         _avisar(f"{len(fuentes)} fuentes encontradas")
 
@@ -1761,14 +1788,17 @@ def obtener_investigacion_profunda(
     _max_por_variante = 1 if _es_temporal else max_fuentes
 
     def _procesar(query: str, etiqueta: str, permitir_no_espanol: bool = False,
-                  penalizacion: float = 0.0, tipo: str = "web"):
+                  penalizacion: float = 0.0, tipo: str = "web", cupo=None,
+                  directos=()):
+        comprobar()
         if len(fuentes) >= max_fuentes:
             return
         _avisar(f"Buscando: {etiqueta}")
         print(f"[INVESTIGACION] Buscando ({etiqueta}): '{query}'")
-        candidatos = _candidatos_variante(
-            query, permitir_no_espanol=permitir_no_espanol,
-            claves_core=claves_core)
+        candidatos = ([(1.0, url, "", "") for url in directos] if directos else
+                      _candidatos_variante(query, permitir_no_espanol=permitir_no_espanol,
+                                          claves_core=None if lectura_completa else claves_core,
+                                          fallback=not lectura_completa))
         if not candidatos:
             print("[INVESTIGACION] Sin candidatos.")
             return
@@ -1777,7 +1807,8 @@ def obtener_investigacion_profunda(
         agregadas_aqui = 0
 
         for puntaje_snippet, href, body, preview in candidatos[:5]:
-            if len(fuentes) >= max_fuentes or agregadas_aqui >= _max_por_variante:
+            comprobar()
+            if len(fuentes) >= max_fuentes or agregadas_aqui >= (cupo or _max_por_variante):
                 break
 
             if href in urls_vistas or href in urls_intentadas:
@@ -1787,13 +1818,16 @@ def obtener_investigacion_profunda(
                 print(f"[INVESTIGACION] Descartado dominio bloqueado: {href}")
                 urls_intentadas.add(href)
                 continue
+            if directos and not _enlace_publico_investigacion(href):
+                continue
 
             urls_intentadas.add(href)
             _avisar(f"Leyendo fuente {len(fuentes) + 1}/{max_fuentes}")
-            print(f"[INVESTIGACION] Descargando candidato DDG: {href}")
+            print(f"[INVESTIGACION] Leyendo página: {href}")
 
             titulo_pagina, texto_pagina = _extraer_texto_pagina_con_titulo(
-                _codificar_url(href))
+                _codificar_url(href), **({"redirigir": False} if directos else {}))
+            comprobar()
 
             titulo = titulo_pagina or body[:80] or _dominio_de_url(href)
 
@@ -1810,6 +1844,8 @@ def obtener_investigacion_profunda(
                     texto_pagina, consulta, _MAX_CHARS_FRAGMENTO_INVESTIGACION)
 
             if len(fragmento) < 120:
+                if lectura_completa:
+                    continue
                 # La descarga falló o no dio texto: usar el snippet de DDG
                 # como fuente débil (máximo 2) en vez de perder el dato.
                 if snippets_usados[0] >= 2:
@@ -1838,7 +1874,7 @@ def obtener_investigacion_profunda(
 
             # El snippet del buscador suele traer el dato clave (nombre,
             # ubicación, bio) que la página no expone: se antepone siempre.
-            if body and body.strip() and body.strip()[:60].lower() not in \
+            if not lectura_completa and body and body.strip() and body.strip()[:60].lower() not in \
                     fragmento.lower():
                 fragmento = (body.strip() + "\n" + fragmento)[
                     :_MAX_CHARS_FRAGMENTO_INVESTIGACION]
@@ -1855,19 +1891,27 @@ def obtener_investigacion_profunda(
                 "tipo": tipo,
                 "score": score,
             }
+            if lectura_completa:
+                candidato["contenido"] = texto_pagina
 
             if _agregar_fuente_investigacion(
                     fuentes, urls_vistas, candidato, max_fuentes):
                 agregadas_aqui += 1
                 _avisar(f"{len(fuentes)}/{max_fuentes} fuentes")
 
-    for query, etiqueta in _construir_variantes_investigacion(termino):
-        if len(fuentes) >= max_fuentes:
-            break
-        _procesar(query, etiqueta)
+    if lectura_completa:
+        if enlaces:
+            _procesar(termino, "enlaces primarios", cupo=2, directos=enlaces)
+        for query in dict.fromkeys((*consultas, termino[:180])):
+            _procesar(query, "búsqueda web", cupo=2)
+    else:
+        for query, etiqueta in _construir_variantes_investigacion(termino):
+            if len(fuentes) >= max_fuentes:
+                break
+            _procesar(query, etiqueta)
 
     # Refinamiento: si sigue pobre, buscar el núcleo de la entidad.
-    if len(fuentes) < 2:
+    if not lectura_completa and len(fuentes) < 2:
         palabras = [p for p in termino.split() if p]
         nucleo = " ".join(palabras[:3])
         if nucleo and nucleo != termino:
@@ -1876,7 +1920,7 @@ def obtener_investigacion_profunda(
             _procesar(f"{nucleo} biografía", "núcleo biografía")
 
     # Último recurso: fuentes en inglés (penalizadas).
-    if len(fuentes) < 2:
+    if not lectura_completa and len(fuentes) < 2:
         print(
             "[INVESTIGACION] Muy pocas fuentes en español, "
             "intentando inglés como último recurso."

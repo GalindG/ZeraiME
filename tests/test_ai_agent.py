@@ -17,6 +17,16 @@ class AIAgentPureTests(TestCase):
         self.assertTrue(self.mod._tiene_tema_definido(
             "qué es The Legend of Zelda Ocarina Of Time"))
 
+    def test_marca_gesto_se_oculta_aunque_no_haya_salto(self):
+        for texto in ("[gesto:saludar] Hola.",
+                      "[gesto:saludar]\nHola.",
+                      "[GESTO:MOLESTA]Hola.",
+                      "  [gesto:saludar] Hola."):
+            with self.subTest(texto=texto):
+                self.assertEqual(
+                    self.mod._PATRON_MARCA_GESTO.sub("", texto, count=1), "Hola.",
+                )
+
     def test_info_aprendida_ignora_frases_sin_tema(self):
         web = importar("services.web_search", self)
         datos = {

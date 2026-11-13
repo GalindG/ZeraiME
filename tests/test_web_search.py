@@ -264,6 +264,20 @@ class InvestigacionBusquedaTests(TestCase):
         tipos = [f.get("tipo") for f in resultado["fuentes"]]
         self.assertIn("snippet", tipos)
 
+    def test_investigacion_completa_preserves_late_evidence_and_excludes_snippets(self):
+        pagina = "SQLite WAL y las transacciones concurrentes. " * 40 + "EVIDENCIA AL FINAL"
+        candidatos = [(8, "https://example.com/caida", pagina, ""),
+                      (7, "https://example.com/manual", "SQLite WAL", "")]
+        with patch.object(self.mod, "_candidatos_variante", return_value=candidatos) as buscar, \
+             patch.object(self.mod, "_extraer_texto_pagina_con_titulo",
+                          side_effect=lambda url: ("Manual", pagina) if url.endswith("manual") else ("", "")):
+            resultado = self.mod.obtener_investigacion_profunda(
+                "SQLite WAL", lectura_completa=True, consultas=["SQLite WAL checkpoint manual"])
+        self.assertTrue(resultado["ok"])
+        self.assertEqual(len(resultado["fuentes"]), 1)
+        self.assertTrue(resultado["fuentes"][0]["contenido"].endswith("EVIDENCIA AL FINAL"))
+        self.assertTrue(any(call.args[0] == "SQLite WAL checkpoint manual" for call in buscar.call_args_list))
+
     def test_factual_usa_cadena(self):
         candidatos = [{
             "titulo": "Kerygma Flores",

@@ -23,7 +23,11 @@ from services.voice.voice_output import (
     hablar, listar_voces_disponibles, asegurar_piper_y_voz_default, RUTA_VOCES_DIR,
     voces_incompletas, reparar_voces_incompletas,
 )
-from view.avatar_widget import listar_avatares, RUTA_AVATARES_DIR
+from view.avatar_widget import (
+    ESCALA_AVATAR_MAX, ESCALA_AVATAR_MIN, RUTA_AVATARES_DIR,
+    limitar_escala_avatar, listar_avatares,
+)
+from view.temas import aplicar_chat, aplicar_estado, obtener_tema
 
 class GeneralTab(ctk.CTkFrame):
     def __init__(self, master, config: dict, on_avatar_cambiado=None, on_escucha_cambiada=None,
@@ -59,8 +63,9 @@ class GeneralTab(ctk.CTkFrame):
         for widget in self.winfo_children():
             widget.destroy()
 
-        scroll = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        scroll = ctk.CTkScrollableFrame(self, fg_color="#14101B")
         scroll.pack(fill="both", expand=True, padx=0, pady=0)
+        self._scroll_principal = scroll
 
         ctk.CTkLabel(
             scroll, text="Perfil activo", anchor="w",
@@ -87,16 +92,21 @@ class GeneralTab(ctk.CTkFrame):
         botones_perfil = ctk.CTkFrame(frame_perfil, fg_color="transparent")
         botones_perfil.grid(row=0, column=1)
 
-        ctk.CTkButton(
-            botones_perfil, text="➕ Nuevo", width=80, command=self._nuevo_perfil
-        ).pack(side="left", padx=(0, 6))
-        ctk.CTkButton(
-            botones_perfil, text="📋 Duplicar", width=90, command=self._duplicar_perfil
-        ).pack(side="left", padx=(0, 6))
-        ctk.CTkButton(
-            botones_perfil, text="🗑 Eliminar", width=90, fg_color="#B94A48",
-            hover_color="#933b3a", command=self._eliminar_perfil_actual
-        ).pack(side="left")
+        from view.aero import BotonAero
+        tema = obtener_tema(self.config)
+        self._aero_perfil = [
+            BotonAero(botones_perfil, texto="Nuevo", w=80, h=26, color=tema.acento,
+                      command=self._nuevo_perfil, size=11,
+                      bg_transparent=tema.superficie),
+            BotonAero(botones_perfil, texto="Duplicar", w=90, h=26, color=tema.acento,
+                      command=self._duplicar_perfil, size=11,
+                      bg_transparent=tema.superficie),
+            BotonAero(botones_perfil, texto="Eliminar", w=90, h=26, color="#B94A48",
+                      command=self._eliminar_perfil_actual, size=11,
+                      bg_transparent=tema.superficie),
+        ]
+        for b in self._aero_perfil:
+            b.pack(side="left", padx=(0, 6))
 
         self.lbl_estado_perfil = ctk.CTkLabel(scroll, text="")
         self.lbl_estado_perfil.pack(fill="x", padx=10, pady=(0, 5))
@@ -120,7 +130,21 @@ class GeneralTab(ctk.CTkFrame):
             scroll, values=avatares or ["(sin avatares)"], command=self._on_avatar_seleccionado
         )
         self.combo_avatar.set(self.config.get("avatar_activo") or (avatares[0] if avatares else "(sin avatares)"))
-        self.combo_avatar.pack(fill="x", padx=10, pady=(0, 15))
+        self.combo_avatar.pack(fill="x", padx=10, pady=(0, 8))
+
+        fila_tamano = ctk.CTkFrame(scroll, fg_color="transparent")
+        fila_tamano.pack(fill="x", padx=10)
+        ctk.CTkLabel(fila_tamano, text="Tamaño del avatar").pack(side="left")
+        self.lbl_tamano_avatar = ctk.CTkLabel(fila_tamano, text="")
+        self.lbl_tamano_avatar.pack(side="right")
+        self.slider_tamano_avatar = ctk.CTkSlider(
+            scroll, from_=ESCALA_AVATAR_MIN, to=ESCALA_AVATAR_MAX, number_of_steps=21,
+            command=self._mostrar_tamano_avatar,
+        )
+        self.slider_tamano_avatar.pack(fill="x", padx=10, pady=(2, 15))
+        self.slider_tamano_avatar.bind("<ButtonRelease-1>", self._guardar_tamano_avatar)
+        self.slider_tamano_avatar.bind("<MouseWheel>", self._guardar_tamano_avatar)
+        self.sincronizar_tamano_avatar()
 
         ctk.CTkLabel(
             scroll, text="Nombre de la IA", anchor="w",
@@ -679,6 +703,18 @@ class GeneralTab(ctk.CTkFrame):
 
         self._refrescar_memoria()
         self._refrescar_vocabulario()
+        tema = obtener_tema(self.config)
+        aplicar_chat(self, tema)
+        self.aplicar_fondo(tema)
+
+    def aplicar_fondo(self, tema):
+        try:
+            self._scroll_principal.configure(fg_color=tema.fondo)
+        except Exception:
+            pass
+        botones = getattr(self, "_aero_perfil", [])
+        for i, b in enumerate(botones):
+            b.set_color("#B94A48" if i == len(botones) - 1 else tema.acento)
 
     def _guardar_identidad(self, _event=None):
         try:
@@ -705,12 +741,33 @@ class GeneralTab(ctk.CTkFrame):
         if self.on_avatar_cambiado:
             self.on_avatar_cambiado(nombre_avatar)
 
-    def _mostrar_estado_perfil(self, texto: str, color: str = "#3CB371"):
-        self.lbl_estado_perfil.configure(text=texto, text_color=color)
+    def _mostrar_tamano_avatar(self, escala):
+        self.lbl_tamano_avatar.configure(text=f"{escala:.0%}")
+
+    def sincronizar_tamano_avatar(self):
+        escala = limitar_escala_avatar(self.config.get("avatar_escala"))
+        self.slider_tamano_avatar.set(escala)
+        self._mostrar_tamano_avatar(escala)
+
+    def _guardar_tamano_avatar(self, _evento):
+        escala = round(self.slider_tamano_avatar.get(), 2)
+        if escala == limitar_escala_avatar(self.config.get("avatar_escala")):
+            return
+        self.config["avatar_escala"] = escala
+        guardar_configuracion(self.config)
+        if self.on_avatar_cambiado:
+            self.on_avatar_cambiado(self.config.get("avatar_activo"))
+
+    def _mostrar_estado_perfil(self, texto: str, rol: str = "exito"):
+        aplicar_estado(self.lbl_estado_perfil, obtener_tema(self.config), texto, rol)
         self.after(2500, lambda: self.lbl_estado_perfil.configure(text=""))
 
     def _on_perfil_seleccionado(self, nombre_perfil: str):
         establecer_perfil_activo(nombre_perfil)
+        self._cargar_perfil_en_vista(nombre_perfil)
+        self._mostrar_estado_perfil(f"Perfil '{nombre_perfil}' activado")
+
+    def _cargar_perfil_en_vista(self, nombre_perfil):
         nueva_config = cargar_configuracion(nombre_perfil)
 
         self.config.clear()
@@ -723,7 +780,8 @@ class GeneralTab(ctk.CTkFrame):
             pass
 
         self._construir_widgets()
-        self._mostrar_estado_perfil(f"Perfil '{nombre_perfil}' activado")
+        if self.on_avatar_cambiado:
+            self.on_avatar_cambiado(self.config.get("avatar_activo"))
 
     def _nuevo_perfil(self):
         dialogo = ctk.CTkInputDialog(text="Nombre del nuevo perfil:", title="Nuevo perfil")
@@ -733,18 +791,7 @@ class GeneralTab(ctk.CTkFrame):
 
         crear_perfil_heredando(nombre.strip(), self.config)
         establecer_perfil_activo(nombre.strip())
-        nueva_config = cargar_configuracion(nombre.strip())
-
-        self.config.clear()
-        self.config.update(nueva_config)
-
-        try:
-            from services.ai_agent import invalidar_cache_llm
-            invalidar_cache_llm()
-        except Exception:
-            pass
-
-        self._construir_widgets()
+        self._cargar_perfil_en_vista(nombre.strip())
         self._mostrar_estado_perfil(
             f"Perfil '{nombre.strip()}' creado (heredó tu nombre, voz y micro)")
 
@@ -759,40 +806,18 @@ class GeneralTab(ctk.CTkFrame):
 
         crear_perfil(nombre.strip(), basado_en=self.config)
         establecer_perfil_activo(nombre.strip())
-        nueva_config = cargar_configuracion(nombre.strip())
-
-        self.config.clear()
-        self.config.update(nueva_config)
-
-        try:
-            from services.ai_agent import invalidar_cache_llm
-            invalidar_cache_llm()
-        except Exception:
-            pass
-
-        self._construir_widgets()
+        self._cargar_perfil_en_vista(nombre.strip())
         self._mostrar_estado_perfil(f"Perfil '{nombre.strip()}' creado a partir de '{perfil_actual}'")
 
     def _eliminar_perfil_actual(self):
         perfil_actual = self.combo_perfil.get()
         if len(listar_perfiles()) <= 1:
-            self._mostrar_estado_perfil("No puedes borrar el único perfil que queda", color="#B94A48")
+            self._mostrar_estado_perfil("No puedes borrar el único perfil que queda", "error")
             return
 
         eliminar_perfil(perfil_actual)
         nuevo_activo = obtener_perfil_activo()
-        nueva_config = cargar_configuracion(nuevo_activo)
-
-        self.config.clear()
-        self.config.update(nueva_config)
-
-        try:
-            from services.ai_agent import invalidar_cache_llm
-            invalidar_cache_llm()
-        except Exception:
-            pass
-
-        self._construir_widgets()
+        self._cargar_perfil_en_vista(nuevo_activo)
         self._mostrar_estado_perfil(f"Perfil '{perfil_actual}' eliminado, ahora activo: '{nuevo_activo}'")
 
     def _seleccionar_carpeta(self):
@@ -824,7 +849,7 @@ class GeneralTab(ctk.CTkFrame):
         except Exception:
             pass
 
-        self.lbl_estado.configure(text="¡Guardado y aplicado!", text_color="#3CB371")
+        aplicar_estado(self.lbl_estado, obtener_tema(self.config), "¡Guardado y aplicado!", "exito")
         self.after(2000, lambda: self.lbl_estado.configure(text=""))
 
     def _configurar_voz(self):
@@ -838,16 +863,13 @@ class GeneralTab(ctk.CTkFrame):
 
     def _finalizar_configurar_voz(self, exito: bool):
         self.btn_configurar_voz.configure(state="normal", text="🎙 Configurar mi voz")
-        if exito:
-            self.lbl_estado_voz.configure(text="Perfil de voz guardado correctamente.", text_color="#3CB371")
-        else:
-            self.lbl_estado_voz.configure(
-                text="No se pudo grabar. Revisa que tu micrófono esté conectado.", text_color="#B94A48"
-            )
+        texto = ("Perfil de voz guardado correctamente." if exito
+                 else "No se pudo grabar. Revisa que tu micrófono esté conectado.")
+        aplicar_estado(self.lbl_estado_voz, obtener_tema(self.config), texto, "exito" if exito else "error")
         self.after(3000, lambda: self.lbl_estado_voz.configure(text=""))
 
-    def _mostrar_estado_tts(self, texto: str, color: str = "#3CB371"):
-        self.lbl_estado_tts.configure(text=texto, text_color=color)
+    def _mostrar_estado_tts(self, texto: str, rol: str = "exito"):
+        aplicar_estado(self.lbl_estado_tts, obtener_tema(self.config), texto, rol)
         self.after(2500, lambda: self.lbl_estado_tts.configure(text=""))
 
     def _refrescar_voces_tts(self, descargar=False):
@@ -912,17 +934,17 @@ class GeneralTab(ctk.CTkFrame):
                     0, lambda: self._mostrar_estado_tts(f"🔊 {msg}"))
             )
         except Exception as e:
-            self.after(0, lambda: self._mostrar_estado_tts(f"No se pudo reparar: {e}", "#B94A48"))
+            self.after(0, lambda mensaje=str(e): self._mostrar_estado_tts(f"No se pudo reparar: {mensaje}", "error"))
 
         def _finalizar():
             self.btn_reparar_voces.configure(text="🔧 Reparar")
             self._refrescar_voces_tts()
             if resultados and all(resultados.values()):
-                self._mostrar_estado_tts("Voces reparadas correctamente.", "#3CB371")
+                self._mostrar_estado_tts("Voces reparadas correctamente.")
             elif resultados:
                 fallidas = [n for n, ok in resultados.items() if not ok]
                 self._mostrar_estado_tts(
-                    f"No se pudieron reparar: {', '.join(fallidas)}", "#B94A48")
+                    f"No se pudieron reparar: {', '.join(fallidas)}", "error")
 
         self.after(0, _finalizar)
 
@@ -935,7 +957,7 @@ class GeneralTab(ctk.CTkFrame):
             self.btn_actualizar_voces.configure(state="normal")
             self._refrescar_voces_tts()
             if not ok:
-                self._mostrar_estado_tts("No se pudo descargar la voz.", "#B94A48")
+                self._mostrar_estado_tts("No se pudo descargar la voz.", "error")
 
         self.after(0, finalizar)
 
@@ -973,8 +995,8 @@ class GeneralTab(ctk.CTkFrame):
             self.config.get("voz_dinamismo", 0.0),
         )
 
-    def _mostrar_estado_wake(self, texto: str, color: str = "#3CB371"):
-        self.lbl_estado_wake.configure(text=texto, text_color=color)
+    def _mostrar_estado_wake(self, texto: str, rol: str = "exito"):
+        aplicar_estado(self.lbl_estado_wake, obtener_tema(self.config), texto, rol)
         self.after(2500, lambda: self.lbl_estado_wake.configure(text=""))
 
     def _on_toggle_escucha(self):
@@ -1113,7 +1135,7 @@ class GeneralTab(ctk.CTkFrame):
         if principal is None or not principal.esta_listo():
             self._mostrar_estado_wake(
                 "La escucha continua aún no está lista, espera unos segundos",
-                color="#E0B84B")
+                rol="aviso")
             return
         try:
             principal.set_activo(False)
@@ -1341,12 +1363,14 @@ class GeneralTab(ctk.CTkFrame):
             widget.destroy()
 
         memoria = cargar_memoria()
+        tema = obtener_tema(self.config)
 
         if not memoria:
             ctk.CTkLabel(
                 self.frame_memoria, text="Todavía no hay datos guardados.",
                 text_color="#A79BB8"
             ).grid(row=0, column=0, pady=10)
+            aplicar_chat(self.frame_memoria, tema)
             return
 
         for i, (clave, valor) in enumerate(sorted(memoria.items())):
@@ -1372,13 +1396,14 @@ class GeneralTab(ctk.CTkFrame):
                 hover_color="#933b3a",
                 command=lambda clave=clave: self._eliminar_dato(clave)
             ).grid(row=0, column=1, padx=10)
+        aplicar_chat(self.frame_memoria, tema)
 
     def _eliminar_dato(self, clave: str):
         eliminar_nota(clave)
         self._refrescar_memoria()
 
-    def _mostrar_estado_vocab(self, texto: str, color: str = "#3CB371"):
-        self.lbl_estado_vocab.configure(text=texto, text_color=color)
+    def _mostrar_estado_vocab(self, texto: str, rol: str = "exito"):
+        aplicar_estado(self.lbl_estado_vocab, obtener_tema(self.config), texto, rol)
         self.after(2500, lambda: self.lbl_estado_vocab.configure(text=""))
 
     def _refrescar_vocabulario(self):
@@ -1386,12 +1411,14 @@ class GeneralTab(ctk.CTkFrame):
             widget.destroy()
 
         vocabulario = self.config.get("vocabulario_extra", [])
+        tema = obtener_tema(self.config)
 
         if not vocabulario:
             ctk.CTkLabel(
                 self.frame_vocabulario, text="Todavía no hay palabras aprendidas.",
                 text_color="#A79BB8"
             ).grid(row=0, column=0, pady=10)
+            aplicar_chat(self.frame_vocabulario, tema)
             return
 
         for i, palabra in enumerate(sorted(vocabulario, key=str.lower)):
@@ -1408,6 +1435,7 @@ class GeneralTab(ctk.CTkFrame):
                 hover_color="#933b3a",
                 command=lambda palabra=palabra: self._eliminar_palabra_vocab(palabra)
             ).grid(row=0, column=1, padx=10)
+        aplicar_chat(self.frame_vocabulario, tema)
 
     def _agregar_palabra_vocab(self):
         palabra = self.entry_palabra_vocab.get().strip()
@@ -1416,7 +1444,7 @@ class GeneralTab(ctk.CTkFrame):
 
         vocabulario = self.config.get("vocabulario_extra", [])
         if palabra.lower() in [v.lower() for v in vocabulario]:
-            self._mostrar_estado_vocab(f"'{palabra}' ya estaba en la lista", color="#B94A48")
+            self._mostrar_estado_vocab(f"'{palabra}' ya estaba en la lista", "error")
             return
 
         vocabulario.append(palabra)

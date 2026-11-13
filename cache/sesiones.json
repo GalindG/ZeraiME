@@ -1,0 +1,30 @@
+{
+  "aceptacion": {
+    "ts_inicio": 1794545774.390993,
+    "workspace": "C:\\Users\\galin\\Documents\\GitHub\\ZeraiME",
+    "objetivo_proyecto": "Abre la configuracion de WiFi del equipo.",
+    "resumen": "[gesto:saludar] Configuración de WiFi abierta en el equipo (ms-settings:network-wifi).\n\nSi necesitas algo más, como listar adaptadores o revisar el estado de la red, indícamelo.",
+    "plan": {
+      "items": [],
+      "pendientes": 0
+    },
+    "agotado": false,
+    "ts_ultimo": 1794545774.3965578,
+    "titulo": "Abre la configuracion de WiFi del equipo.",
+    "rutas": {}
+  },
+  "aceptacion2": {
+    "ts_inicio": 1794545884.612729,
+    "workspace": "C:\\Users\\galin\\Documents\\GitHub\\ZeraiME",
+    "objetivo_proyecto": "Busca en el equipo un archivo llamado tinytask.",
+    "resumen": "Búsqueda completada. Encontré tinytask en `C:\\Users\\galin\\Downloads`:\n\n| Archivo | Tamaño | Fecha |\n|---|---|---|\n| `C:\\Users\\galin\\Downloads\\tinytask.exe` | 36 KB | 2026-05-25 13:18 |\n| `C:\\Users\\galin\\Downloads\\tinytask.ini` | 0 KB | 2026-09-04 10:58 |\n| `C:\\Users\\galin\\Downloads\\Pruebas\\tinytask.ini` | 0 KB | 2026-08-07 23:02 |\n\nNotas:\n- El ejecutable es TinyTask (grabador de macros). El `.ini`",
+    "plan": {
+      "items": [],
+      "pendientes": 0
+    },
+    "agotado": false,
+    "ts_ultimo": 1794545884.6192274,
+    "titulo": "Busca en el equipo un archivo llamado tinytask.",
+    "rutas": {}
+  }
+}

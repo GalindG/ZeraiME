@@ -93,6 +93,36 @@ class AccionesWindowsTests(TestCase):
         cambiar.assert_called_once_with(0.35, "usb-id")
         self.assertEqual(vistos, [("volumen", params)])
 
+    def test_quick_volume_requires_a_quantity_or_an_explicit_order(self):
+        interpretar = windows_actions.interpretar_volumen
+        for entrada, esperado in (
+            ("40", {"nivel": 40}), ("+10", {"delta": 10}), ("-10", {"delta": -10}),
+            ("sube el volumen 10", {"delta": 10}),
+            ("Baja el volumen al 30%.", {"nivel": 30}),
+        ):
+            with self.subTest(entrada=entrada):
+                self.assertEqual(interpretar(entrada, solo_cantidad=True), esperado)
+        self.assertIsNone(interpretar("40"))
+        self.assertIsNone(interpretar("escribe una función que suba el volumen"))
+        self.assertIsNone(interpretar("sube el volumen 10 y abre CMD"))
+        for invalido in ("+101", "-101", "150", "sube el volumen", "pon el volumen a 1000"):
+            with self.subTest(invalido=invalido), self.assertRaises(ValueError):
+                interpretar(invalido, solo_cantidad=True)
+
+    def test_relative_volume_clamps_and_rejection_leaves_device_untouched(self):
+        for actual, cambio, final in ((0.95, 10, 1.0), (0.05, -10, 0.0)):
+            with self.subTest(actual=actual, cambio=cambio):
+                params = windows_actions.validar_volumen({"delta": cambio})
+                with patch("utils.system_tools._obtener_volumen_actual", side_effect=[actual, final]) as leer, \
+                        patch("utils.system_tools._set_volumen_absoluto", return_value=True) as cambiar:
+                    with confirmaciones(lambda *_: False), self.assertRaises(PermissionError):
+                        windows_actions.ejecutar("volumen", params)
+                    leer.assert_not_called()
+                    cambiar.assert_not_called()
+                    with confirmaciones(lambda nombre, detalle: nombre == "volumen" and detalle == params):
+                        self.assertEqual(windows_actions.ejecutar("volumen", params)["volumen"], final)
+                    cambiar.assert_called_once_with(final, None)
+
 
 class PaletaTests(TestCase):
     def test_inherits_layout_and_restores_previous_selection(self):

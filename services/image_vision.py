@@ -215,28 +215,48 @@ def analizar_imagen(ruta_imagen: str,
 
 
 
+def _perfil_vision_en_uso():
+    from model.config_manager import cargar_configuracion
+    from model.provider_config import perfil_vision_api
+    config = cargar_configuracion()
+    modo = config.get("_interaccion")
+    roles = ("codigo",) if modo in ("simple", "constructor") else (
+        ("chat",) if modo == "chat" else ("chat", "codigo"))
+    for rol in roles:
+        if config.get("modo_api_" + rol) and (perfil := perfil_vision_api(rol)):
+            return perfil
+    return None
+
+
 def _api_vision_activa():
-    from model.constantes import obtener_config_api
-    from model.provider_config import api_disponible
-    cfg = obtener_config_api('vision')
-    return bool(cfg.get('vision') and api_disponible(cfg))
+    return _perfil_vision_en_uso() is not None
 
 
 
 def _descripcion_via_api(ruta_imagen, prompt=PROMPT_DESCRIPCION, tamano_maximo=TAMANO_MAXIMO_IMAGEN, max_tokens=400,
                          perfil=None):
-    from model.constantes import obtener_config_api
     from services.api_client import ClienteAPIOnline
-    cfg = perfil if perfil is not None else obtener_config_api('vision')
-    if not cfg.get('vision'):
+    from services.continuation import completar_generacion
+    cfg = perfil if perfil is not None else _perfil_vision_en_uso()
+    if not cfg:
         return ''
     image = _codificar_imagen_base64(ruta_imagen, tamano_maximo)
     client = ClienteAPIOnline(cfg.get('api_key', ''), cfg['base_url'], cfg.get('modelo_vision') or cfg['modelo_chat'],
         max_tokens=max_tokens, timeout=cfg.get('timeout', 90), parametros=cfg.get('parametros'), token_param=cfg.get('token_param', 'max_tokens'))
     try:
         from services.run_context import cancelado
-        return client.stream([{'role': 'user', 'content': [{'type': 'text', 'text': prompt},
-            {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + image}}]}], None, debe_detenerse=cancelado).content
+        mensajes = [{'role': 'user', 'content': [{'type': 'text', 'text': prompt},
+            {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + image}}]}]
+        parametros = {}
+        def generar(historial):
+            return client.stream(historial, None, debe_detenerse=cancelado, parametros_peticion=parametros)
+
+        resultado = completar_generacion(generar, mensajes, cancelado,
+            al_reintentar=lambda parcial: parametros.update(client.ajustes_continuacion(parcial)),
+            parcial_como_asistente=False)
+        if resultado.incompleto:
+            raise ValueError(resultado.error or 'El análisis visual quedó interrumpido.')
+        return resultado.content
     except Exception as exc:
         if perfil is not None:
             raise
@@ -246,15 +266,13 @@ def _descripcion_via_api(ruta_imagen, prompt=PROMPT_DESCRIPCION, tamano_maximo=T
 
 def preparar_vision(rol, api):
     """Resuelve la capacidad antes de enviar datos o de cargar un modelo local."""
-    from model.provider_config import api_disponible, obtener_config_api
+    from model.provider_config import perfil_vision_api
     from model.runtime_settings import obtener_ajustes
     if api:
-        for destino in (rol, "vision"):
-            cfg = obtener_config_api(destino)
-            if cfg.get("vision") and api_disponible(cfg):
-                modelo = cfg.get("modelo_vision") or cfg.get("modelo_codigo" if destino == "codigo" else "modelo_chat")
-                return {**cfg, "modelo_vision": modelo}
-        raise ValueError("Selecciona un perfil API con visión en Configuración API.")
+        perfil = perfil_vision_api(rol)
+        if perfil:
+            return perfil
+        raise ValueError("El modelo API seleccionado requiere un perfil con imágenes habilitadas en Configuración API.")
     if not obtener_ajustes()["vision_local"]:
         raise ValueError("La visión local está desactivada en Recursos del agente.")
     if not _modelo_vision_existe():

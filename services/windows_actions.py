@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import threading
 import time
 
 from services.confirmaciones import autorizar, politica_activa
@@ -23,6 +24,37 @@ ESQUEMA = (
 )
 TEMAS = ("ram", "disco", "procesos", "puertos", "red", "git")
 SALIDA_PREDETERMINADA = "Salida predeterminada"
+_BLOQUEO_VOLUMEN = threading.Lock()
+_CANTIDAD = r"\d+(?:[.,]\d+)?"
+_PETICION_VOLUMEN = re.compile(
+    rf"(sube|baja|pon|deja|ajusta|fija)\s+(?:el\s+)?volumen"
+    rf"(?:\s+(?:(a|al|en)\s+)?({_CANTIDAD})\s*(?:%|puntos?)?)?[.!]?",
+    re.IGNORECASE,
+)
+
+
+def interpretar_volumen(texto, *, solo_cantidad=False):
+    """Interpreta una orden completa. Las cantidades sueltas requieren elegir Volumen."""
+    texto = texto.strip()
+    if solo_cantidad:
+        cantidad = re.fullmatch(rf"([+-]?)({_CANTIDAD})\s*%?", texto)
+        if cantidad:
+            signo, numero = cantidad.groups()
+            valor = float(numero.replace(",", "."))
+            if valor <= 100:
+                return {"delta": -valor if signo == "-" else valor} if signo else {"nivel": valor}
+    orden = _PETICION_VOLUMEN.fullmatch(texto)
+    if orden:
+        verbo, destino, numero = orden.groups()
+        if numero:
+            valor = float(numero.replace(",", "."))
+            if valor <= 100:
+                if not destino and verbo.lower() in ("sube", "baja"):
+                    return {"delta": valor if verbo.lower() == "sube" else -valor}
+                return {"nivel": valor}
+    if solo_cantidad or orden:
+        raise ValueError("Escribe un nivel de 0 a 100 o un cambio como +10 o -10.")
+    return None
 
 
 def dispositivos_salida():
@@ -62,6 +94,27 @@ def programas_instalados(config):
     return programas
 
 
+def validar_volumen(parametros):
+    magnitudes = {"nivel", "delta"} & parametros.keys()
+    if len(magnitudes) != 1 or set(parametros) - {"nivel", "delta", "dispositivo"}:
+        raise ValueError("Indica un nivel o un cambio de volumen.")
+    campo = magnitudes.pop()
+    valor = parametros[campo]
+    minimo = 0 if campo == "nivel" else -100
+    if not isinstance(valor, (int, float)) or isinstance(valor, bool) or not minimo <= valor <= 100:
+        raise ValueError("El valor de volumen está fuera del intervalo permitido.")
+    dispositivo = parametros.get("dispositivo") or SALIDA_PREDETERMINADA
+    if not isinstance(dispositivo, str):
+        raise ValueError("Indica un dispositivo de salida válido.")
+    identificador = None
+    if dispositivo != SALIDA_PREDETERMINADA:
+        dispositivos = dispositivos_salida()
+        if dispositivo not in dispositivos:
+            raise ValueError("El dispositivo de salida indicado no está disponible.")
+        identificador = dispositivos[dispositivo]
+    return {campo: valor, "dispositivo": dispositivo, "id": identificador}
+
+
 def validar(propuesta, carpeta, config):
     if not isinstance(propuesta, dict) or set(propuesta) != {"accion", "parametros"}:
         raise ValueError("La propuesta debe contener acción y parámetros.")
@@ -69,6 +122,8 @@ def validar(propuesta, carpeta, config):
     p = propuesta["parametros"]
     if not isinstance(accion, str) or not isinstance(p, dict):
         raise ValueError("Acción inválida.")
+    if accion == "volumen":
+        return accion, validar_volumen(p)
     base = str(Path(carpeta).resolve(strict=True))
     if not Path(base).is_dir():
         raise ValueError("Elige una carpeta de trabajo.")
@@ -104,18 +159,6 @@ def validar(propuesta, carpeta, config):
         return accion, {"carpeta": base}
     if accion == "diagnosticar" and p.get("tema") in TEMAS:
         return accion, {"tema": p["tema"], "carpeta": base}
-    if accion == "volumen":
-        nivel = p.get("nivel")
-        if isinstance(nivel, (int, float)) and not isinstance(nivel, bool) and 0 <= nivel <= 100:
-            dispositivo = p.get("dispositivo") or SALIDA_PREDETERMINADA
-            if not isinstance(dispositivo, str):
-                raise ValueError("Indica un dispositivo de salida válido.")
-            if dispositivo == SALIDA_PREDETERMINADA:
-                return accion, {"nivel": nivel, "dispositivo": dispositivo, "id": None}
-            dispositivos = dispositivos_salida()
-            if dispositivo not in dispositivos:
-                raise ValueError("El dispositivo de salida indicado no está disponible.")
-            return accion, {"nivel": nivel, "dispositivo": dispositivo, "id": dispositivos[dispositivo]}
     if accion == "red":
         nombre, habilitar = p.get("adaptador"), p.get("habilitar")
         if isinstance(nombre, str) and re.fullmatch(r"[\w .()-]{1,80}", nombre) and isinstance(habilitar, bool):
@@ -251,9 +294,20 @@ def ejecutar(accion, p):
         return {"solicitudes_enviadas": abiertos}
     if accion == "volumen":
         from utils.system_tools import _obtener_volumen_actual, _set_volumen_absoluto
-        if not _set_volumen_absoluto(p["nivel"] / 100, p.get("id")):
-            raise RuntimeError("Windows no pudo cambiar el volumen del dispositivo seleccionado.")
-        return {"volumen": _obtener_volumen_actual(p.get("id")), "dispositivo": p["dispositivo"]}
+        dispositivo = p.get("id")
+        with _BLOQUEO_VOLUMEN:
+            comprobar()
+            nivel = p.get("nivel")
+            if nivel is None:
+                actual = _obtener_volumen_actual(dispositivo)
+                if actual is None:
+                    raise RuntimeError("Windows no pudo leer el volumen actual.")
+                nivel = max(0, min(100, actual * 100 + p["delta"]))
+            comprobar()
+            if not _set_volumen_absoluto(nivel / 100, dispositivo):
+                raise RuntimeError("Windows no pudo cambiar el volumen del dispositivo seleccionado.")
+            resultado = _obtener_volumen_actual(dispositivo)
+        return {"volumen": resultado, "dispositivo": p["dispositivo"]}
     if accion == "diagnosticar":
         import psutil
         tema = p["tema"]

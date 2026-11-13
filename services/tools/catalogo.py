@@ -1073,13 +1073,20 @@ def registrar_catalogo():
                    ("detectar", "receta", "proyecto", "entorno_proyecto"),
                    riesgo="auto"))
     registrar(Tool("instalar",
-                   "Instala un runtime/toolchain que falte o ejecuta un "
-                   "comando de instalación. Acepta 'lenguajes' (go,rust,cpp) "
-                   "o 'comando' explícito. Pide confirmación (instala en el "
-                   "sistema o descarga de red).",
-                   _h_instalar, {"lenguajes": O, "comando": O, "proyecto": O},
+                   "Instala una dependencia de Python con 'paquete' (por ejemplo pygame) "
+                   "en el entorno virtual de 'proyecto'. También acepta 'lenguajes' "
+                   "(toolchains) o 'comando' explícito para gestores y manifiestos.",
+                   _h_instalar, {"lenguajes": O, "paquete": O, "comando": O, "proyecto": O},
                    ("install", "instalar_toolchain", "dependencias"),
                    riesgo="confirmar"))
+    from services.tools.descargas import _h_descargar
+    registrar(Tool("descargar",
+                   "Descarga una URL HTTP/HTTPS a 'destino', ruta relativa dentro del proyecto. "
+                   "Sirve para recursos, modelos, datos, archivos ZIP o ruedas Python. "
+                   "Opcional: sha256 esperado, timeout en segundos y reemplazar.",
+                   _h_descargar, {"url": E, "destino": E, "sha256": O,
+                                  "timeout": {"tipo": "integer"}, "reemplazar": B},
+                   ("download",), riesgo="confirmar"))
     from services.tools.pruebas import _h_probar
     registrar(Tool("probar",
                    "Ejecuta los tests REALES del proyecto (detecta pytest, "
@@ -1149,18 +1156,16 @@ def registrar_catalogo():
                     "navegador": O, "headless": B, "analizar": B},
                    ("playwright", "probar_web", "interactuar_web",
                     "navegar", "ui_web"), riesgo="auto"))
-    from services.tools.escritorio import _h_ui_escritorio
+    from services.tools.escritorio import ejecutar_ui
     registrar(Tool("ui_escritorio",
-                   "Abre y prueba una app de ESCRITORIO: enfoca su ventana, "
-                   "hace click por control o coordenadas, escribe, pulsa "
-                   "teclas, toma capturas y comprueba títulos/textos. Solo "
-                   "actúa sobre apps que abra el agente. 'acciones' es una "
-                   "lista JSON: abrir, focus, click, type, press, screenshot, "
-                   "assert_title, assert_text, listar_controles, close. "
-                   "Siempre pide confirmación.",
-                   _h_ui_escritorio,
+                   "Prueba la app de escritorio del proyecto. comando/cwd abre, "
+                   "captura y cierra. Para probar el flujo usa acciones JSON: "
+                   "abrir, click (x/y de la captura), press (key/segundos), type, "
+                   "wait (segundos), assert_title, assert_text, screenshot, close. "
+                   "pregunta analiza la última captura con visión. Requiere permiso.",
+                   ejecutar_ui,
                    {"comando": O, "cwd": O, "titulo": O, "sesion": O,
-                    "acciones": O, "pregunta": O},
+                    "acciones": O, "pregunta": O, "mantener_abierta": B},
                    ("escritorio", "gui", "pyautogui", "pywinauto",
                     "interactuar_escritorio"), riesgo="confirmar"))
 
@@ -1216,3 +1221,86 @@ def registrar_catalogo():
     registrar(Tool("notas_leer", "Lee las notas guardadas del proyecto "
                                  "(cache/notas.json).",
                    _h_notas_leer, {"clave": O}, ("nota_leer",), riesgo="auto"))
+
+    # ------------------------------------------- control total del equipo (A)
+    from services.tools import control_equipo as ce
+    N = {"tipo": "integer", "requerido": False}
+    registrar(Tool("volumen",
+                   "Controla el volumen del equipo. nivel: 0-100 absoluto; "
+                   "delta: cambio (+/-); texto: orden natural ('súbelo un "
+                   "poquito', 'ponlo en 20', 'máximo', 'silencia'); "
+                   "silenciar: true/false; dispositivo: salida de audio.",
+                   ce._h_volumen,
+                   {"nivel": N, "delta": N, "texto": O, "silenciar": B,
+                    "dispositivo": O},
+                   ("volume", "sonido", "audio"), riesgo="auto"))
+    registrar(Tool("abrir_carpeta", "Abre una carpeta del equipo en el "
+                   "Explorador. ruta: carpeta a abrir.",
+                   ce._h_abrir_carpeta, {"ruta": E},
+                   ("explorador", "open_folder"), riesgo="auto"))
+    registrar(Tool("abrir_programa", "Abre un programa instalado por su "
+                   "nombre/alias (config o menú Inicio).",
+                   ce._h_abrir_programa, {"nombre": E},
+                   ("launch", "ejecutar_programa", "app"), riesgo="auto"))
+    registrar(Tool("abrir", "Abre una ruta, archivo, carpeta, programa o URL. "
+                   "Si es http(s) lo abre en el navegador; si es ms-settings "
+                   "abre esa configuración; si es ruta existente la abre.",
+                   ce._h_abrir, {"ruta": O, "url": O, "nombre": O},
+                   ("open", "abrir_archivo"), riesgo="auto",
+                   requiere_uno=("ruta", "url", "nombre")))
+    registrar(Tool("red", "Red del equipo. accion: estado (lista adaptadores), "
+                   "config (abre ms-settings), conectar/desconectar "
+                   "(adaptador + habilitar, pide permiso).",
+                   ce._h_red, {"accion": O, "adaptador": O, "habilitar": B},
+                   ("network", "wifi", "internet"), riesgo="auto"))
+    registrar(Tool("diagnosticar", "Diagnóstico de solo lectura del equipo. "
+                   "tema: ram, disco, procesos, puertos o red.",
+                   ce._h_diagnosticar, {"tema": O},
+                   ("diagnostico", "diag"), riesgo="auto"))
+    registrar(Tool("recordatorio", "Crea un recordatorio/tarea con fecha. "
+                   "descripcion: texto; fecha: ISO 8601 futuro (opcional, "
+                   "por defecto +1h).",
+                   ce._h_recordatorio, {"descripcion": E, "fecha": O},
+                   ("reminder", "alarma", "tarea"), riesgo="auto"))
+    registrar(Tool("excel", "Crea/lee/modifica archivos .xlsx reales con "
+                   "openpyxl. accion: crear (datos: filas JSON), leer, "
+                   "hojas, modificar (celda+valor o datos; pide permiso). "
+                   "ruta: archivo; hoja: nombre de hoja.",
+                   ce._h_excel,
+                   {"accion": O, "ruta": E, "hoja": O, "datos": O,
+                    "celda": O, "valor": O},
+                   ("xlsx", "spreadsheet", "hoja_calculo"), riesgo="auto"))
+    registrar(Tool("organizar_archivos",
+                   "Organiza archivos de una carpeta con reglas reversibles "
+                   "(diario WAL + deshacer). carpeta: objetivo; reglas: JSON "
+                   "[{extensiones, contiene, destino}] (por defecto por "
+                   "extensión); accion: deshacer revierte la última. Pide permiso.",
+                   ce._h_organizar_archivos,
+                   {"carpeta": O, "ruta": O, "reglas": O, "recursivo": B,
+                    "accion": O, "diario": O},
+                   ("organizar", "ordenar", "clasificar"), riesgo="confirmar"))
+    registrar(Tool("control_sistema",
+                   "Control del sistema. accion: wifi, red, bluetooth, bateria, "
+                   "energia, activacion, windowsupdate, pantalla, fondo, apps, "
+                   "modo_avion, sonido, dispositivos, fecha, idioma, privacidad, "
+                   "cuentas, almacenamiento (abren ms-settings); taskmgr, "
+                   "captura, info, procesos; brillo (nivel), apagar, reiniciar, "
+                   "suspender, hibernar, bloquear, vaciar_papelera (piden permiso).",
+                   ce._h_control_sistema, {"accion": E, "nivel": O},
+                   ("sistema", "configuracion", "settings", "windows"),
+                   riesgo="auto"))
+    registrar(Tool("investigar",
+                   "Investiga un tema en internet con navegador real: busca en "
+                   "Google/Bing, lee páginas completas y sintetiza con citas. "
+                   "consulta: qué investigar; profundidad: completa o rapida.",
+                   ce._h_investigar, {"consulta": E, "profundidad": O},
+                   ("investigacion", "research", "investiga"), riesgo="auto"))
+    registrar(Tool("buscar_archivo",
+                   "Busca archivos REALES del equipo por nombre (índice SQLite "
+                   "con fallback). consulta: nombre o frase (limpia verbos); "
+                   "carpeta: limitar a una carpeta; limite: cuántos; "
+                   "refrescar: true reindexa. Reporta rutas encontradas.",
+                   ce._h_buscar_archivo,
+                   {"consulta": E, "carpeta": O, "limite": N, "refrescar": B},
+                   ("buscar_fichero", "find_file", "localizar_archivo",
+                    "buscar_archivo_equipo"), riesgo="auto"))

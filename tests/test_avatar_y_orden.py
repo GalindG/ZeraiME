@@ -20,6 +20,67 @@ class AvatarTests(TestCase):
                 for frame in frames:
                     self.assertEqual(frame.size, (160, 160))
                     self.assertEqual(frame.getchannel("A").getextrema(), (0, 255))
+                    self.assertFalse(any(frame.getchannel("A").histogram()[1:255]))
+
+    def test_manifest_without_threshold_still_removes_partial_alpha(self):
+        datos = dict(manifest(INCLUIDO))
+        datos.pop("umbral_alfa", None)
+        for accion in datos["acciones"]:
+            with self.subTest(accion=accion):
+                frames = cargar_cuadros(INCLUIDO, datos, accion, 160)
+                for frame in frames:
+                    self.assertFalse(any(frame.getchannel("A").histogram()[1:255]))
+
+    def test_left_atlases_have_binary_alpha(self):
+        datos = manifest(INCLUIDO)
+        for accion in ("reposo", "caminar", "saludar"):
+            with self.subTest(accion=accion):
+                frames = cargar_cuadros(INCLUIDO, datos, accion, 160,
+                                        lado="izquierda")
+                self.assertEqual(len(frames), 4)
+                for frame in frames:
+                    self.assertEqual(frame.size, (160, 160))
+                    self.assertFalse(any(frame.getchannel("A").histogram()[1:255]))
+
+    def test_left_side_uses_its_own_atlas(self):
+        datos = manifest(INCLUIDO)
+        derecho = cargar_cuadros(INCLUIDO, datos, "caminar", 160)
+        izquierdo = cargar_cuadros(INCLUIDO, datos, "caminar", 160,
+                                   lado="izquierda")
+        self.assertNotEqual([frame.tobytes() for frame in derecho],
+                            [frame.tobytes() for frame in izquierdo])
+
+    def test_gaze_uses_distinct_poses_for_neutral_left_and_right(self):
+        from unittest.mock import Mock
+        from view.sprite_avatar import SpriteAvatar
+        canvas = Mock()
+        with patch("view.sprite_avatar.ImageTk.PhotoImage", side_effect=lambda f, **_: f), \
+                patch("view.sprite_avatar.time.monotonic", return_value=0.0) as reloj:
+            avatar = SpriteAvatar(INCLUIDO, manifest(INCLUIDO), canvas, 1, 160)
+            avatar.actualizar(0)
+            neutro = avatar.ultimo
+            avatar.actualizar(1)
+            derecha = avatar.ultimo
+            self.assertIs(derecha, avatar.cache[("reposo", "derecha")][3])
+            self.assertNotEqual(derecha.tobytes(), neutro.tobytes())
+            avatar.actualizar(-1)
+            self.assertEqual(avatar.lado, "izquierda")
+            izquierda = avatar.ultimo
+            self.assertIs(izquierda, avatar.cache[("reposo", "izquierda")][3])
+            avatar.actualizar(1)
+            self.assertEqual(avatar.lado, "derecha")
+            self.assertIs(avatar.ultimo, derecha)
+            reloj.return_value = 4.2
+            avatar.actualizar(1)
+            self.assertIs(avatar.ultimo, derecha)
+            avatar.actualizar(-1)
+            self.assertIs(avatar.ultimo, izquierda)
+            avatar.actualizar(1)
+            avatar.actualizar(0)
+            self.assertIs(avatar.ultimo, avatar.cache[("reposo", "derecha")][2])
+            reloj.return_value = 4.4
+            avatar.actualizar(0)
+            self.assertIs(avatar.ultimo, neutro)
 
     def test_import_preserves_original_gif_and_copies_frames(self):
         with tempfile.TemporaryDirectory() as td:

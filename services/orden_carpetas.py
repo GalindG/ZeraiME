@@ -1,4 +1,5 @@
 """Vista previa y diario de movimientos reversibles dentro de una carpeta."""
+from contextlib import contextmanager
 from datetime import datetime
 import json
 import os
@@ -12,6 +13,42 @@ from utils.atomic_store import escribir_json
 
 _lock = threading.RLock()
 _MAX_ARCHIVOS = 2000
+
+
+@contextmanager
+def _lock_cross_proceso(diarios):
+    """Bloqueo entre procesos (además del threading) para el diario WAL."""
+    ruta = Path(diarios) / ".lock"
+    try:
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(ruta, "a+")
+    except OSError:
+        yield
+        return
+    try:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        except OSError:
+            pass
+        yield
+    finally:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        fh.close()
 
 
 def _identidad(path):
@@ -114,7 +151,7 @@ def aplicar(base, foto, movimientos, diarios):
     datos = {"version": 1, "carpeta": str(base), "antes": foto,
              "movimientos": movimientos, "estado": "aplicando", "pendiente": None,
              "carpetas_creadas": []}
-    with _lock:
+    with _lock, _lock_cross_proceso(diarios):
         escribir_json(ruta, datos)
         try:
             for i, item in enumerate(movimientos):
@@ -165,7 +202,7 @@ def _conciliar(datos, base):
 
 def resolver_diario(ruta, deshacer):
     ruta = Path(ruta)
-    with _lock:
+    with _lock, _lock_cross_proceso(ruta.parent):
         datos = json.loads(ruta.read_text(encoding="utf-8"))
         base = Path(datos["carpeta"]).resolve(strict=True)
         if datos["estado"] in ("conservado", "revertido"):

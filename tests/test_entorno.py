@@ -98,3 +98,16 @@ class EntornoDetectarTests(TestCase):
     def test_instalar_sin_objetivo(self):
         salida = self.mod._h_instalar({})
         self.assertIn("ERROR", salida)
+
+    def test_paquete_usa_entorno_virtual_y_propaga_el_fallo_de_pip(self):
+        with patch("services.tools.ejecutar.ejecutar_sync", side_effect=[
+                {"ok": True, "exit": 0},
+                {"ok": False, "exit": 1, "stderr": "No matching distribution"},
+        ]) as ejecutar:
+            salida = self.mod._h_instalar({"paquete": "pygame"})
+        comandos = [llamada.args[0] for llamada in ejecutar.call_args_list]
+        self.assertEqual(comandos[0], "python -m venv .venv")
+        self.assertTrue(comandos[1].startswith("./.venv/"))
+        self.assertTrue(comandos[1].endswith("-m pip install pygame"))
+        self.assertTrue(salida.startswith("ERROR"))
+        self.assertIn("No matching distribution", salida)

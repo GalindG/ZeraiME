@@ -8,6 +8,78 @@ from services.run_context import RunContext, usar
 
 
 class AcceptanceRegressions(TestCase):
+    def test_desktop_gate_launches_and_captures_even_with_passing_unit_tests(self):
+        from services.tools import bucle, traza
+        from services.tools.result import ResultadoHerramienta
+        receta = {'ok': True, 'ui': 'desktop', 'receta': {'probar': ['tests'], 'ejecutar': ['python launcher.py']}}
+        with tempfile.TemporaryDirectory() as td, usar(RunContext('desktop', td)), \
+                patch('services.tools.entorno.detectar', return_value=receta), \
+                patch('services.tools.pruebas._h_probar', return_value='OK 2 pruebas'), \
+                patch('services.tools.escritorio.ejecutar_ui',
+                      return_value=ResultadoHerramienta(True, 'OK', artefactos=('inicio.png',))) as ui:
+            Path(td, 'launcher.py').write_text('pass\n')
+            Path(td, 'inicio.png').touch()
+            registro = traza.Traza(guardar_log=False)
+            self.assertEqual(bucle._verificacion_ejecutable(['launcher.py'], registro, 1), [])
+            self.assertEqual(bucle._verificacion_ejecutable(['launcher.py'], registro, 2), [])
+            ui.assert_called_once_with({'comando': 'python launcher.py', 'cwd': '.'}, verificacion=True)
+            self.assertTrue(any(e.get('accion') == 'captura' for e in registro.eventos))
+            registro.evento('flujo_escritorio', ok=False, detalle='assert_title falló')
+            self.assertIn('assert_title falló',
+                          bucle._verificacion_ejecutable(['launcher.py'], registro, 3)[0])
+
+    def test_desktop_failure_at_last_step_gives_constructor_a_repair_round(self):
+        from services.tools import bucle
+        from services.tools.result import ResultadoHerramienta
+        mensajes = [{'role': 'user', 'content': 'Construye una app de escritorio'}]
+        visto = []
+
+        def generar(historial):
+            visto.append(historial[:])
+            if len(visto) == 1:
+                return "[TOOL: crear | nombre: launcher.py | contenido: import tkinter; tkinter.Tk().mainloop()][/TOOL]"
+            if len(visto) == 2:
+                return "[TOOL: agregar | nombre: launcher.py | contenido: # arreglo de prueba]"
+            return "Comprobado."
+
+        with tempfile.TemporaryDirectory() as td, usar(RunContext('desktop', td)), \
+                patch('services.tools.escritorio.ejecutar_ui', side_effect=[
+                    ResultadoHerramienta(False, 'AttributeError: Kart.mesh', 'error'),
+                    ResultadoHerramienta(True, 'OK', artefactos=('inicio.png',)),
+                ]) as ui:
+            Path(td, 'inicio.png').touch()
+            resultado = bucle.ejecutar_tarea(mensajes, generar, max_pasos=1,
+                objetivo=mensajes[0]['content'], es_codigo=True, es_api=True)
+        self.assertGreater(len(visto), 1, resultado['respuesta'])
+        self.assertTrue(any('AttributeError: Kart.mesh' in m['content'] for m in visto[1]))
+        self.assertEqual(ui.call_count, 2)
+        self.assertFalse(resultado['agotado'])
+
+    def test_resuming_pending_desktop_reproduces_the_startup_failure_first(self):
+        from services import session_checkpoint as checkpoint
+        from services.tools import bucle, cache_proyecto as cache
+        from services.tools.result import ResultadoHerramienta
+        mensajes = [{'role': 'user', 'content': 'Continúa con el proyecto'}]
+        entradas = []
+
+        def generar(historial):
+            entradas.append(historial[:])
+            return 'Queda pendiente.'
+
+        with tempfile.TemporaryDirectory() as td, usar(RunContext('desktop-resume', td)), \
+                patch('services.tools.escritorio.ejecutar_ui',
+                      return_value=ResultadoHerramienta(False, 'TclError: invalid color', 'error')) as ui:
+            Path(td, 'launcher.py').write_text('import tkinter\n')
+            cache.guardar_sesion({'objetivo': 'Crea una app', 'archivos': ['launcher.py']})
+            checkpoint.actualizar(estado='pendiente')
+            self.assertTrue(cache.retomar_sesion('desktop-resume'))
+            self.assertTrue(cache.cargar_sesion()['agotado'])
+            resultado = bucle.ejecutar_tarea(mensajes, generar, max_pasos=1,
+                objetivo=mensajes[0]['content'], es_codigo=True, es_api=True)
+        self.assertTrue(any('TclError: invalid color' in m['content'] for m in entradas[0]))
+        ui.assert_called_once()
+        self.assertTrue(resultado['agotado'])
+
     def test_project_root_includes_root_files_alongside_static_subdirectories(self):
         from services.tools.bucle import _raiz_proyecto
         self.assertEqual(_raiz_proyecto(['main.py', 'static/app.js', 'test_app.py']), '.')
@@ -546,6 +618,38 @@ class AcceptanceRegressions(TestCase):
                     bucle.ejecutar_tarea([], generate, objetivo='corrige value.py', es_codigo=True, max_pasos=5)
                 self.assertTrue(any(m.get('content', '').startswith('CONTROL DE PROGRESO:') for m in seen[3]))
                 self.assertIn('value = 2', leer_archivo_ws('value.py')['texto'])
+
+    def test_api_breaks_repeated_reads_and_targets_the_missing_launcher(self):
+        from services.tools import bucle, cache_proyecto as cache
+        from services.tools.plan import Plan
+        from utils.workspace import crear_archivo_ws
+
+        with tempfile.TemporaryDirectory() as td, patch("utils.workspace.ruta_base", return_value=td):
+            sid = cache.nueva_sesion("Crea una aplicación", canal="tecnico")
+            with usar(RunContext.crear(sid, td, {})):
+                crear_archivo_ws("core.py", "value = 1\n")
+                cache.guardar_sesion({"objetivo": "Crea una aplicación", "archivos": ["core.py"]})
+                plan = Plan()
+                plan.crear("Implementar core.py; Crear Iniciar.bat y launcher.py")
+                cache.guardar_plan(plan)
+                llamadas = []
+
+                def generar(mensajes):
+                    llamadas.append(mensajes)
+                    if not any(m["content"].startswith("CONTROL DE PROGRESO:") and "launcher.py" in m["content"]
+                               for m in mensajes if m["role"] == "system"):
+                        return "[TOOL: leer | nombre: core.py]"
+                    if not (Path(td) / "launcher.py").is_file():
+                        return ("[TOOL: leer | nombre: core.py]\n"
+                                "[TOOL: crear | nombre: launcher.py | contenido: print('arranque')]")
+                    return "Launcher guardado."
+
+                with patch.object(bucle, "_puerta_de_calidad", return_value=[]):
+                    res = bucle.ejecutar_tarea([], generar, es_api=True, es_codigo=True,
+                        objetivo="Continúa el proyecto", max_pasos=12)
+                self.assertIn("launcher.py", res["archivos"])
+                self.assertLess(len(llamadas), 8)
+                self.assertTrue(any("Lectura aplazada" in str(e.get("resultado", "")) for e in res["eventos"]))
 
     def test_existing_ollama_does_not_download_or_kill_processes(self):
         from services import ollama_launcher as launcher

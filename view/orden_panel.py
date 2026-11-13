@@ -19,11 +19,7 @@ class PanelOrden:
         self.diarios = carpeta_datos("operaciones_carpetas")
         self.diario = diario
         self.cerrado = False
-        self.ventana = ctk.CTkToplevel(cuadro.ventana)
-        self.ventana.title("Ordenar carpeta")
-        self.ventana.geometry("555x495")
-        self.ventana.attributes("-topmost", True)
-        self.ventana.protocol("WM_DELETE_WINDOW", self.cerrar)
+        self.ventana = cuadro.panel_accion("Ordenar carpeta", self.cerrar)
         self.carpeta = ctk.StringVar(value="")
         encabezado = ctk.CTkFrame(self.ventana, fg_color="transparent")
         encabezado.pack(fill="x", padx=10, pady=(10, 4))
@@ -43,15 +39,15 @@ class PanelOrden:
         self.conservar.pack(side="left")
         self.deshacer = ctk.CTkButton(botones, text="Deshacer", width=80, state="disabled", command=lambda: self.resolver(True))
         self.deshacer.pack(side="left", padx=4)
-        self.estado = ctk.CTkLabel(self.ventana, text="Elige una carpeta y describe cómo ordenarla.", wraplength=510)
+        self.estado = ctk.CTkLabel(self.ventana, text="Elige una carpeta y describe cómo ordenarla.", wraplength=455)
         self.estado.pack(fill="x", padx=10)
-        self.lista = ctk.CTkTextbox(self.ventana, wrap="none", state="disabled")
+        self.lista = ctk.CTkTextbox(self.ventana, height=145, wrap="none", state="disabled")
         self.lista.pack(fill="both", expand=True, padx=10, pady=(0, 10))
         if diario:
             self.mostrar_diario(*diario)
 
     def elegir(self):
-        seleccion = filedialog.askdirectory(parent=self.ventana, title="Carpeta que quieres ordenar")
+        seleccion = filedialog.askdirectory(parent=self.cuadro.ventana, title="Carpeta que quieres ordenar")
         if seleccion:
             self.carpeta.set(seleccion)
             self.plan = None

@@ -68,7 +68,7 @@ def _cargar_o_descargar_spacy():
         try:
             subprocess.run(
                 [sys.executable, "-m", "spacy", "download", "es_core_news_md"],
-                check=True,
+                check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             import spacy
             return spacy.load("es_core_news_md")

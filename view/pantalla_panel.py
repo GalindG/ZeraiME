@@ -1,9 +1,10 @@
 """Permiso de captura y estado visible del seguimiento de pantalla."""
 import threading
+import time
 
 import customtkinter as ctk
 
-from model.provider_config import obtener_config_api
+from model.provider_config import perfil_vision_api
 from services.run_context import RunContext, usar
 from services.screen_capture import observar_pantalla
 from utils.workspace import ruta_base
@@ -19,11 +20,8 @@ class PanelPantalla:
         self.objetivo = objetivo
         self.run = None
         self.cerrado = False
-        self.ventana = ctk.CTkToplevel(cuadro.ventana)
-        self.ventana.title("Mira mi pantalla")
-        self.ventana.geometry("510x440")
-        self.ventana.attributes("-topmost", True)
-        self.ventana.protocol("WM_DELETE_WINDOW", self.cerrar)
+        self.permiso = None
+        self.ventana = cuadro.panel_accion("Mira mi pantalla", self.cerrar)
         self.origen = ctk.CTkComboBox(self.ventana, values=list(self.ORIGENES),
                                       state="readonly", command=self.describir)
         self.origen.set("Ventana activa" if objetivo else "Monitor")
@@ -42,17 +40,15 @@ class PanelPantalla:
         self.detener.pack(side="right")
         self.estado = ctk.CTkLabel(self.ventana, text="Elige el origen y confirma la captura.")
         self.estado.pack()
-        self.resultado = ctk.CTkScrollableFrame(self.ventana)
+        self.resultado = ctk.CTkScrollableFrame(self.ventana, height=150)
         self.resultado.pack(fill="both", expand=True, padx=12, pady=(2, 12))
         self.describir()
 
     def describir(self, _=None):
         rol = "chat" if self.cuadro.modo_elegido() == "chat" else "codigo"
         if self.cuadro.api.get():
-            cfg = obtener_config_api(rol)
-            if not cfg.get("vision"):
-                cfg = obtener_config_api("vision")
-            proveedor = "API · " + str(cfg.get("perfil") or "perfil visual")
+            cfg = perfil_vision_api(rol)
+            proveedor = "API · " + cfg["modelo_vision"] if cfg else "API · sin modelo visual configurado"
         else:
             proveedor = "Modelo local"
         alcance = self.origen.get()
@@ -72,18 +68,33 @@ class PanelPantalla:
         rol = "chat" if self.cuadro.modo_elegido() == "chat" else "codigo"
         api = bool(self.cuadro.api.get())
         self.run = run = RunContext.crear("pantalla", ruta_base(), self.cuadro.config)
+        with usar(run):
+            self.describir()
         pregunta = self.pregunta.get()
         self.una.configure(state="disabled")
         self.seguir.configure(state="disabled")
         self.origen.configure(state="disabled")
         self.detener.configure(state="normal")
-        self.estado.configure(text="Seguimiento activo · 60 s" if seguir else "Capturando y analizando")
-        self.cuadro.estado("Seguimiento de pantalla" if seguir else "Analizando pantalla")
+        self.estado.configure(text="Esperando confirmación")
+        permiso, decision = threading.Event(), {"ok": False}
+        self.permiso = self.cuadro.chat._confirmar_permiso_tool(
+            "Seguir pantalla" if seguir else "Capturar pantalla",
+            {"origen y proveedor": self.detalle.cget("text"),
+             "duración": "60 s, una captura cada 3 s como máximo" if seguir else "Una captura"},
+            permiso, decision, padre=self.cuadro.ventana)
 
         def publicar(texto):
             self.cuadro.root._despachar_ui(self.presentar, run, texto)
 
         def trabajo():
+            limite = time.monotonic() + 90
+            while not permiso.wait(0.1) and not run.cancel_event.is_set() and time.monotonic() < limite:
+                pass
+            if not decision["ok"] or run.cancel_event.is_set():
+                error = "" if run.cancel_event.is_set() else "Captura denegada."
+                self.cuadro.root._despachar_ui(self.finalizar, run, error)
+                return
+            self.cuadro.root._despachar_ui(self._capturando, run, seguir)
             timer = threading.Timer(60, run.cancel) if seguir else None
             if timer:
                 timer.daemon = True
@@ -102,6 +113,11 @@ class PanelPantalla:
                 self.cuadro.root._despachar_ui(self.finalizar, run, error)
 
         threading.Thread(target=trabajo, daemon=True, name="ZeraiME pantalla").start()
+
+    def _capturando(self, run, seguir):
+        if not self.cerrado and self.run is run and not run.cancel_event.is_set():
+            self.estado.configure(text="Seguimiento activo · 60 s" if seguir else "Capturando y analizando")
+            self.cuadro.estado("Seguimiento de pantalla" if seguir else "Analizando pantalla")
 
     def presentar(self, run, texto):
         if self.cerrado or self.run is not run or run.cancel_event.is_set():
@@ -126,6 +142,8 @@ class PanelPantalla:
         if self.run:
             self.run.cancel()
             self.estado.configure(text="Deteniendo…")
+        if self.permiso is not None and self.permiso.winfo_exists():
+            self.permiso.destroy()
 
     def cerrar(self):
         self.parar()

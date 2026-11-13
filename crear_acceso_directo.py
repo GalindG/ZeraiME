@@ -13,10 +13,12 @@ import shutil
 import subprocess
 import sys
 
+from utils.paths_utils import ICONO_APP
+
 RAIZ = os.path.dirname(os.path.abspath(__file__))
 PYTHONW = os.path.join(RAIZ, ".venv", "Scripts", "pythonw.exe")
 LAUNCHER = os.path.join(RAIZ, "launcher.pyw")
-ICONO = os.path.join(RAIZ, "zeraime.ico")
+ICONO = ICONO_APP
 NOMBRE_ATAJO = "ZeraiME.lnk"
 
 

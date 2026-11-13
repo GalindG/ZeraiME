@@ -388,6 +388,8 @@ def _registrar_en_sesiones(datos: dict) -> str:
         reg["resumen"] = datos["resumen"]
     if datos.get("plan"):
         reg["plan"] = datos["plan"]
+    if "agotado" in datos:
+        reg["agotado"] = bool(datos["agotado"])
     if datos.get("ultimo_pensamiento"):
         reg["ultimo_pensamiento"] = str(
             datos["ultimo_pensamiento"])[:1200]
@@ -663,12 +665,15 @@ def retomar_sesion(sid) -> dict:
     s = cargar_sesion_por_id(sid)
     if not s:
         return {}
+    from services.session_checkpoint import cargar as cargar_checkpoint
+    s["checkpoint"] = cargar_checkpoint(_workspace_actual(), str(sid))
     _escribir_sesion_activa_id(str(sid))
     actual = {
         "objetivo": s.get("objetivo_proyecto") or s.get("objetivo") or "",
         "objetivo_proyecto": s.get("objetivo_proyecto") or "",
         "archivos": list(s.get("archivos") or []),
         "resumen": s.get("resumen") or "",
+        "agotado": bool(s.get("agotado") or s["checkpoint"].get("estado") in ("pendiente", "interrumpido")),
         "ts": time.time(),
     }
     _escribir_json(ARCHIVO_SESION, actual)
@@ -678,8 +683,6 @@ def retomar_sesion(sid) -> dict:
         except Exception:
             pass
     marcar_continuacion()
-    from services.session_checkpoint import cargar as cargar_checkpoint
-    s["checkpoint"] = cargar_checkpoint(_workspace_actual(), str(sid))
     s["mensajes"] = cargar_mensajes_sesion(str(sid))
     return s
 

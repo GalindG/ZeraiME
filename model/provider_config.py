@@ -46,7 +46,7 @@ def _normalizar(profile):
     p["tools_nativas"] = p.get("tools_nativas", "auto")
     if p["tools_nativas"] not in {"auto", "si", "no"}:
         raise ValueError("Tools nativas: auto, si o no")
-    p["vision"] = bool(p.get("vision", False))
+    p["vision"] = None if p.get("vision") is None else bool(p["vision"])
     p["parametros"] = dict(p.get("parametros") or {})
     p["token_param"] = p.get("token_param", "max_tokens")
     if p["token_param"] not in {"max_tokens", "max_completion_tokens"}:
@@ -133,3 +133,22 @@ def api_disponible(config):
     from model.constantes import api_key_configurada
     return (not config.get("requiere_clave", not es_endpoint_local(config.get("base_url", "")))
             or api_key_configurada(config.get("api_key", "")))
+
+
+def modelo_vision_api(config, rol):
+    modelo = config.get("modelo_vision") or config.get("modelo_codigo" if rol == "codigo" else "modelo_chat")
+    capacidad = config.get("vision")
+    if capacidad is None:
+        capacidad = (bool(config.get("modelo_vision"))
+                     or (urlsplit(config.get("base_url", "")).hostname == "api.deepseek.com"
+                         and modelo == "deepseek-flash"))
+    return modelo if capacidad else None
+
+
+def perfil_vision_api(rol="vision"):
+    for destino in dict.fromkeys((rol, "vision")):
+        perfil = obtener_config_api(destino)
+        modelo = modelo_vision_api(perfil, destino)
+        if modelo and api_disponible(perfil):
+            return {**perfil, "vision": True, "modelo_vision": modelo}
+    return None

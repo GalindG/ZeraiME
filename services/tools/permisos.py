@@ -21,10 +21,22 @@ AUTO = {
     # Nuevas tools de ejecución/entorno/UI. El riesgo real de 'ejecutar' y
     # 'probar' se decide por comando en ``requiere_confirmacion``.
     "ejecutar", "probar", "entorno", "procesos_agente", "ui_web",
+    # Control total del equipo (Etapa A). El riesgo real de excel,
+    # control_sistema y red se decide por acción en ``requiere_confirmacion``.
+    "volumen", "abrir_carpeta", "abrir_programa", "abrir", "diagnosticar",
+    "recordatorio", "investigar", "excel", "control_sistema", "red",
+    "buscar_archivo",
 }
 
-# Únicas tools que SIEMPRE piden confirmación (destructivas).
-CONFIRMAR = {"eliminar"}
+# Tools que SIEMPRE piden confirmación (destructivas / reorganizan el disco).
+CONFIRMAR = {"eliminar", "organizar_archivos"}
+
+# Acciones de control_sistema / red que tocan energía o la conectividad.
+_ACCIONES_CONFIRMAR = {
+    "apagar", "reiniciar", "suspender", "hibernar", "bloquear",
+    "vaciar_papelera", "brillo", "adaptador", "desconectar", "desactivar",
+    "modo_avion", "modificar", "editar", "borrar_hoja", "eliminar_hoja",
+}
 
 # Comandos shell que no requieren confirmación (solo lectura/inocuos).
 ALLOWLIST_SHELL = (
@@ -53,6 +65,9 @@ def requiere_confirmacion(nombre: str, params: dict | None = None) -> bool:
     from services.confirmaciones import politica_activa
     if politica_activa() and nombre in ("capturar_pantalla", "ejecutar_python"):
         return True
+    if politica_activa() and nombre in ("descargar", "instalar", "ui_escritorio"):
+        # Estos handlers solicitan permiso con el destino o comando resuelto.
+        return False
     if nombre in ("ejecutar", "probar"):
         if politica_activa():
             # El ejecutor pedirá permiso por la orden exacta, incluso para
@@ -70,6 +85,16 @@ def requiere_confirmacion(nombre: str, params: dict | None = None) -> bool:
             return True
     if nombre in ("instalar", "ui_escritorio"):
         return True
+    if nombre in ("excel", "control_sistema", "red"):
+        accion = str(params.get("accion") or params.get("operacion")
+                     or "").strip().lower()
+        return accion in _ACCIONES_CONFIRMAR
+    if nombre in ("abrir", "abrir_carpeta", "abrir_programa"):
+        from utils.paths_utils import ruta_peligrosa
+        destino = (params.get("ruta") or params.get("carpeta")
+                   or params.get("destino") or params.get("nombre") or "")
+        if ruta_peligrosa(destino):
+            return True
     return tool_requiere_confirmacion(nombre)
 
 

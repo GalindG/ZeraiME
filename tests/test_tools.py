@@ -2588,7 +2588,7 @@ class VisionAPIFallbackTests(TestCase):
 
     def test_descripcion_via_api_sin_config_devuelve_vacio(self):
         import services.image_vision as iv
-        with patch("model.constantes.obtener_config_api",
+        with patch("model.provider_config.obtener_config_api",
                    return_value={"base_url": "", "api_key": "",
                                  "modelo_chat": ""}):
             self.assertEqual(iv._descripcion_via_api("x.png"), "")

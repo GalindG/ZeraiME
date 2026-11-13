@@ -105,12 +105,12 @@ class PanelAgente(ctk.CTkFrame):
             command=self._alternar_razonamiento).pack(side="right", padx=(4, 0))
 
         self.lbl_estado = ctk.CTkLabel(
-            self, text="", font=ctk.CTkFont(size=11), text_color=TENUE,
+            self, text="⏸ detenido", font=ctk.CTkFont(size=11), text_color=TENUE,
             anchor="w")
         self.lbl_estado.pack(fill="x", padx=14)
 
         # Cuerpo scrolleable propio (independiente del scroll del chat).
-        self.cuerpo = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        self.cuerpo = ctk.CTkScrollableFrame(self, fg_color=FONDO)
         self.cuerpo.pack(fill="both", expand=True, padx=8, pady=(4, 10))
 
         # 💭 Burbuja de pensamiento
@@ -119,7 +119,7 @@ class PanelAgente(ctk.CTkFrame):
             border_width=1, border_color=BORDE)
         self.burbuja_pensamiento.pack(fill="x", padx=2, pady=(2, 6))
         self.lbl_pensamiento_titulo = ctk.CTkLabel(
-            self.burbuja_pensamiento, text="💭 Pensando…",
+            self.burbuja_pensamiento, text="💭 Contexto",
             font=ctk.CTkFont(size=11, weight="bold"), text_color=MORADO,
             anchor="w")
         self.lbl_pensamiento_titulo.pack(fill="x", padx=10, pady=(6, 0))
@@ -207,7 +207,7 @@ class PanelAgente(ctk.CTkFrame):
         self._iniciar_tick()
 
     def cargar_contexto(self, plan_items=None, pensamiento: str = ""):
-        """Repinta el plan/último pensamiento al retomar o continuar."""
+        """Repinta el plan/último pensamiento sin reanudar la generación."""
         try:
             if plan_items:
                 self._pintar_etapas(list(plan_items))
@@ -216,10 +216,13 @@ class PanelAgente(ctk.CTkFrame):
                 if texto:
                     self.lbl_pensamiento.configure(
                         text=("Contexto: " + texto)[:420])
-                    self.lbl_pensamiento_titulo.configure(
-                        text="Contexto de la sesión.")
-                    self._activo = True
-                    self._iniciar_tick()
+            if plan_items or pensamiento:
+                self.lbl_pensamiento_titulo.configure(
+                    text="Contexto de la sesión.")
+            else:
+                self.lbl_pensamiento_titulo.configure(text="💭 Contexto")
+                self.lbl_pensamiento.configure(text="")
+            self.detener_animaciones("⏸ detenido")
         except Exception:
             pass
 
@@ -259,7 +262,7 @@ class PanelAgente(ctk.CTkFrame):
         except Exception:
             self._job = None
 
-    def detener_animaciones(self):
+    def detener_animaciones(self, texto="✔ listo"):
         self._activo = False
         job = self._job
         self._job = None
@@ -269,7 +272,8 @@ class PanelAgente(ctk.CTkFrame):
             except Exception:
                 pass
         try:
-            self.lbl_estado.configure(text="✔ listo")
+            self.lbl_estado.configure(text=texto)
+            self.lbl_tiempo.configure(text="")
             for et in self._etapas:
                 if not et["hecho"]:
                     et["icono"].configure(text="○", text_color=TENUE)

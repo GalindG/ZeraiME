@@ -102,6 +102,18 @@ La validación se puede repetir desde la raíz con
 `python -m unittest discover -s tests -t .`. El programa
 `run/acceptance_panel.py` usa un perfil aislado en el directorio de salida y
 genera un informe JSON por etapa (`edit`, `create`, `extend`, `audit`, `simple`).
+
+**Pruebas de escritorio.** El Constructor usa el comando de inicio detectado
+para abrir la app, comprobar que su ventana responde y guardar una captura en
+`cache/capturas`. Si el lanzador falla, devuelve su salida al agente y reserva
+hasta ocho pasos adicionales para corregir y repetir la prueba. El Constructor
+también puede probar un flujo con teclado, clics y aserciones de ventana. Puede
+pedir análisis de la captura si el proveedor elegido admite visión. La apertura
+y las acciones mantienen los permisos de herramienta de la sesión.
+En la prueba con DeepSeek, Zerai reanudó una sesión pendiente, reprodujo un
+error de Tkinter, reparó el lanzador, comprobó el cambio de título al pulsar
+Enter y guardó dos capturas. Con una copia corregida de Sakura Rush, la
+herramienta comprobó el menú, el inicio de carrera, la aceleración y la pausa.
 Las etapas `extend` y `audit` reutilizan la carpeta y la sesión de `create`.
 
 ## Recursos de Zerai Mini

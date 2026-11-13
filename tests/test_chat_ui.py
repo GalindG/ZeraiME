@@ -114,6 +114,92 @@ class ChatUITests(TestCase):
         self.assertTrue(window.winfo_exists())
         window.destroy()
 
+    def test_overflow_can_copy_visible_conversation_during_generation(self):
+        from tkinter import Menu
+        self.chat.transcript_lines[:] = ["Tú: Primera pregunta"]
+        self.chat._stream_generando = True
+        self.chat._bloquear_ui()
+        self.chat._stream_texto = "Texto parcial"
+        with patch.object(Menu, "tk_popup", autospec=True) as popup, patch.object(
+                self.chat, "_copiar_texto") as copiar:
+            self.chat.btn_overflow.invoke()
+            menu = popup.call_args.args[0]
+            self.assertEqual(menu.entrycget(0, "state"), "disabled")
+            self.assertEqual(menu.entrycget(2, "state"), "disabled")
+            menu.invoke(1)
+        texto = copiar.call_args.args[0]
+        self.assertIn("Primera pregunta", texto)
+        self.assertIn("(en curso): Texto parcial", texto)
+
+    def test_authorize_all_applies_to_later_turns_until_leaving_the_session(self):
+        from services.run_context import usar
+        from services.tools import cache_proyecto
+
+        self.root.deiconify()
+        decisiones = []
+
+        def pedir(run, nombre):
+            def worker():
+                with usar(run):
+                    decisiones.append(self.chat._pedir_permiso_tool(nombre, {"comando": "echo prueba"}))
+            hilo = threading.Thread(target=worker, daemon=True)
+            hilo.start()
+            return hilo
+
+        def elegir(texto):
+            self.pump(lambda: bool(self.chat._dialogos_tools))
+            ventana = self.chat._dialogos_tools[-1]
+            for fila in ventana.winfo_children():
+                for boton in fila.winfo_children():
+                    if isinstance(boton, self.mod.ctk.CTkButton) and texto == boton.cget("text"):
+                        boton.invoke()
+                        return
+            self.fail(f"No aparece el botón {texto}")
+
+        primera = self.chat._crear_ejecucion()
+        pedir(primera, "ejecutar")
+        elegir("✓ Autorizar")
+        self.pump(lambda: len(decisiones) == 1)
+        pedir(primera, "instalar")
+        elegir("Autorizar todo")
+        self.pump(lambda: len(decisiones) == 2)
+
+        siguiente = self.chat._crear_ejecucion()
+        self.assertEqual(primera.session_id, siguiente.session_id)
+        pedir(siguiente, "eliminar")
+        self.pump(lambda: len(decisiones) == 3)
+        self.assertEqual(decisiones, [True, True, True])
+        self.assertFalse(self.chat._dialogos_tools)
+
+        self.chat._elegir_sesion("＋ Nueva sesión")
+        distinta = self.chat._crear_ejecucion()
+        self.assertNotEqual(primera.session_id, distinta.session_id)
+        pedir(distinta, "ejecutar")
+        elegir("✕ Denegar")
+        self.pump(lambda: len(decisiones) == 4)
+
+        self.chat._mapa_sesiones["Primera"] = {"id": primera.session_id}
+        self.assertTrue(cache_proyecto.cargar_sesion_por_id(primera.session_id))
+        self.chat._elegir_sesion("Primera")
+        recuperada = self.chat._crear_ejecucion()
+        self.assertEqual(primera.session_id, recuperada.session_id)
+        pedir(recuperada, "ejecutar")
+        elegir("✕ Denegar")
+        self.pump(lambda: len(decisiones) == 5)
+        self.assertEqual(decisiones, [True, True, True, False, False])
+
+    def test_restoring_a_legacy_constructor_checkpoint_sets_the_send_mode(self):
+        self.chat._cargar_sesion_en_chat({
+            "mensajes": [{"rol": "usuario", "texto": "Crea el juego", "canal": "tecnico"},
+                         {"rol": "ia", "texto": "Trabajo pendiente", "canal": "tecnico"}],
+            "checkpoint": {"estado": "pendiente", "paso": 3, "objetivo_proyecto": "Crea el juego",
+                           "respuesta_parcial": "Trabajo pendiente"},
+        })
+        with patch.object(self.chat, "enviar_turno", return_value=False) as enviar:
+            self.send("Continúa con este proyecto porfa")
+        self.assertEqual(enviar.call_args.args[2], "constructor")
+        self.assertEqual(sum("Trabajo pendiente" in linea for linea in self.chat.transcript_lines), 1)
+
     def test_quick_panel_sends_and_copies_each_block_while_chat_is_hidden(self):
         from view.cuadro_rapido import CuadroRapido
         from model.markdown_blocks import bloques_markdown
@@ -150,6 +236,93 @@ class ChatUITests(TestCase):
         copiar = tarjeta.winfo_children()[0].winfo_children()[-1]
         copiar.invoke()
         self.assertEqual(cuadro.ventana.clipboard_get(), "  n = 2\n\n")
+        cuadro.cerrar()
+
+    def test_quick_panel_runs_research_in_place_with_the_full_answer(self):
+        from view.cuadro_rapido import CuadroRapido
+        from services.tools import cache_proyecto
+        self.root.config = self.chat.config
+        with patch("view.cuadro_rapido.AtajoGlobal"):
+            cuadro = CuadroRapido(self.root, self.chat, 250, 100)
+        self.chat.caja_rapida_externa = cuadro
+        self.chat.pack_forget()
+        informe = {"ok": True, "datos": {"resumen": "Resumen", "analisis": "Detalle de la página",
+                                        "contexto_general": "Contexto del modelo"},
+                   "fuentes": [{"id": 1, "titulo": "Manual", "url": "https://example.com/manual"}],
+                   "respuesta_voz": "Resumen de voz"}
+        with patch.object(self.mod, "generar_investigacion_profunda", return_value=informe) as generar:
+            cuadro.investigar()
+            self.assertTrue(cuadro._investigacion_pendiente)
+            cuadro.enviar("SQLite WAL")
+            self.pump(lambda: "Fuentes consultadas" in cuadro.respuesta)
+        self.assertTrue(generar.call_args.kwargs["api"])
+        self.assertFalse(self.chat.winfo_ismapped())
+        self.assertIn("Detalle de la página", cuadro.respuesta)
+        self.assertIn("https://example.com/manual", cuadro.respuesta)
+        mensajes = cache_proyecto.cargar_mensajes_sesion(cache_proyecto.sesion_activa_id())
+        self.assertEqual(mensajes[-1]["texto"], cuadro.respuesta)
+        cuadro.cerrar()
+
+    def test_avatar_input_keeps_draft_when_the_theme_changes_or_constructor_opens(self):
+        import sys
+        from types import SimpleNamespace
+        from customtkinter import CTkToplevel
+        from view.cuadro_rapido import CuadroRapido
+        from view.entrada_avatar import EntradaAvatar
+        from view.temas import TEMAS, aplicar_chat
+
+        if sys.platform != "win32":
+            raise SkipTest("La transparencia del avatar usa Windows.")
+        self.root.config = self.chat.config
+        self.root.esc = int
+        self.root._ancho_pantalla = self.root.winfo_screenwidth()
+        self.root._alto_pantalla = self.root.winfo_screenheight()
+        avatar = SimpleNamespace(ventana=CTkToplevel(self.root), _sprite=None)
+        avatar.ventana.geometry("220x220+30+30")
+        with patch("view.cuadro_rapido.AtajoGlobal"):
+            cuadro = CuadroRapido(self.root, self.chat, 250, 100)
+        campo = cuadro.entrada_avatar = EntradaAvatar(self.root, avatar, cuadro)
+        try:
+            campo.mostrar()
+            borrador = "Primera línea\n" + "Otra línea\n" * 8
+            campo.entrada.insert("1.0", borrador)
+            self.pump(lambda: campo.entrada.cget("height") == 123)
+            aplicar_chat(self.root, TEMAS["Aero azul"])
+            self.assertEqual(campo.entrada.cget("fg_color"), TEMAS["Aero azul"].fondo)
+            self.assertEqual(cuadro.submodo.cget("text_color"), TEMAS["Aero azul"].texto)
+            campo._escape(None)
+            self.assertFalse(campo.visible)
+            self.assertEqual(campo._texto(), borrador)
+            campo._alternar_modo()
+            campo._abrir_codigo("Constructor")
+            self.assertEqual(cuadro.modo_elegido(), "constructor")
+            self.assertEqual(cuadro.entrada.get("1.0", "end-1c"), borrador)
+            self.assertFalse(self.callback_errors)
+        finally:
+            cuadro.cerrar()
+
+    def test_quick_actions_are_embedded_and_stop_without_capture_permission(self):
+        from view.cuadro_rapido import CuadroRapido
+        self.root.config = self.chat.config
+        self.root._despachar_ui = lambda fn, *args: self.chat._encolar_ui(None, fn, *args)
+        with patch("view.cuadro_rapido.AtajoGlobal"):
+            cuadro = CuadroRapido(self.root, self.chat, 250, 100)
+        self.chat.caja_rapida_externa = cuadro
+        cuadro.abrir_acciones("CMD literal")
+        self.assertIs(cuadro.acciones.ventana.winfo_toplevel(), cuadro.ventana)
+        cuadro.mirar_pantalla()
+        self.assertIsNone(cuadro.acciones)
+        self.assertIs(cuadro.pantalla.ventana.winfo_toplevel(), cuadro.ventana)
+
+        def denegar(_, __, ev, holder, **___):
+            holder["ok"] = False
+            ev.set()
+
+        with patch.object(self.chat, "_confirmar_permiso_tool", side_effect=denegar), \
+                patch("view.pantalla_panel.observar_pantalla") as observar:
+            cuadro.pantalla.iniciar(False)
+            self.pump(lambda: cuadro.pantalla.run is None)
+            observar.assert_not_called()
         cuadro.cerrar()
 
     def test_legacy_worker_callbacks_use_the_queue_and_ignore_a_replaced_run(self):

@@ -150,16 +150,19 @@ def coaccionar(valor: str, tipo: str):
     return valor
 
 
-def autocorregir(llamada: dict):
+def autocorregir(llamada: dict, auto: bool = False):
     """Corrige una llamada cruda del protocolo.
 
     Devuelve dict con:
       ok, nombre (canónico), params (corregidos/coaccionados), error, sugerencia.
+
+    ``auto=True`` (Modo API): aplica la corrección fuzzy directamente en vez de
+    devolver un error ambiguo, para no gastar turnos del modelo grande.
     """
     crudo = llamada.get("nombre", "")
     params_in = dict(llamada.get("params") or {})
     canon, ratio, motivo = resolver_tool(crudo)
-    if motivo == "fuzzy":
+    if motivo == "fuzzy" and not auto:
         return {"ok": False, "nombre": None, "params": {}, "ratio": ratio, "error": f"Nombre ambiguo «{crudo}». ¿Querías usar «{canon}»? Reenvía el nombre exacto.", "sugerencia": canon}
     if not canon:
         return {

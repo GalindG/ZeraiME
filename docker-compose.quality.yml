@@ -1,0 +1,21 @@
+services:
+  quality-gate:
+    build: ./docker/quality-gate
+    image: zeraime-quality:latest
+    volumes:
+      - ${ZERAI_PROJECT:-.}:/workspace
+    working_dir: /workspace
+    entrypoint: ["python3", "/opt/quality/runner.py"]
+    command: ["--root", "/workspace", "--mode", "fast"]
+    mem_limit: 2g
+
+  vnu:
+    image: ghcr.io/validator/validator:latest
+    ports:
+      - "8890:8888"
+
+  semgrep:
+    image: semgrep/semgrep
+    volumes:
+      - ${ZERAI_PROJECT:-.}:/src
+    command: ["semgrep", "scan", "--config", "auto", "/src"]

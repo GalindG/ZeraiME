@@ -11,7 +11,7 @@ import uuid
 from services.run_context import actual
 from utils.atomic_store import escribir_json
 
-WRITES = {'crear', 'editar', 'agregar', 'mover', 'mkdir', 'eliminar', 'sql_ejecutar', 'ejecutar', 'instalar', 'ui_escritorio', 'finalizar_proceso'}
+WRITES = {'crear', 'editar', 'agregar', 'mover', 'mkdir', 'eliminar', 'sql_ejecutar', 'ejecutar', 'instalar', 'descargar', 'ui_escritorio', 'finalizar_proceso'}
 
 
 def _path(workspace, session_id):

@@ -13,6 +13,7 @@ import urllib.request
 from utils.paths_utils import get_appdata_dir
 
 APPDATA_DIR = get_appdata_dir()
+_CREAR_SIN_VENTANA = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 RUTA_PIPER_DIR = os.path.join(APPDATA_DIR, "piper")
 RUTA_PIPER_EXE = os.path.join(RUTA_PIPER_DIR, "piper.exe")
 RUTA_VOCES_DIR = os.path.join(APPDATA_DIR, "voces")
@@ -386,7 +387,7 @@ def _aplicar_tono(ruta_wav_original: str, semitonos: float) -> str:
                   f"aresample={frecuencia_muestreo},atempo={1/factor}")
         resultado = subprocess.run(
             ["ffmpeg", "-y", "-i", ruta_wav_original, "-af", filtro, ruta_salida],
-            capture_output=True,
+            capture_output=True, creationflags=_CREAR_SIN_VENTANA,
         )
         if resultado.returncode != 0 or not os.path.exists(ruta_salida):
             return ruta_wav_original
@@ -437,7 +438,7 @@ def _bucle_habla():
             proceso = subprocess.run(
                 comando,
                 input=texto.encode("utf-8"),
-                capture_output=True,
+                capture_output=True, creationflags=_CREAR_SIN_VENTANA,
             )
             if proceso.returncode != 0:
                 salida_err = (proceso.stderr or b"").decode("utf-8", "ignore").strip()

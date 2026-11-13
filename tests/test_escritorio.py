@@ -1,5 +1,5 @@
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from services.run_context import RunContext, usar
 import tempfile
 
@@ -58,6 +58,32 @@ class EscritorioTests(TestCase):
                     self.mod._resolver_sesion({'sesion': 'old'})
 
     def test_screenshots_use_the_validated_cancellable_capture(self):
-        with patch('services.tools.verificador_visual.capturar_pantalla_real', return_value='capture.png') as capture:
-            self.assertEqual(self.mod._capturar('screen'), 'capture.png')
-            capture.assert_called_once_with('screen')
+        from services.screen_capture import Ventana
+        with tempfile.TemporaryDirectory() as td, \
+                patch('services.tools.verificador_visual._carpeta_capturas', return_value=td), \
+                patch('services.screen_capture.capturar_en_subproceso') as capture, \
+                patch.object(self.mod, '_pid_ventana', return_value=42):
+            ruta = self.mod._capturar('screen', Mock(_hWnd=17, title='Proyecto'))
+        self.assertIn('gui_screen_', ruta)
+        capture.assert_called_once_with(ruta, 'ventana', Ventana(17, 42, 'Proyecto'))
+
+    def test_same_title_from_another_process_cannot_be_used(self):
+        ajena = Mock(title='Proyecto', visible=True, isMinimized=False)
+        propia = Mock(title='Proyecto', visible=True, isMinimized=False)
+        with patch.object(self.mod, '_pygetwindow') as windows, \
+                patch.object(self.mod, '_procesos', return_value={42}), \
+                patch.object(self.mod, '_pid_ventana', side_effect=[34, 42]):
+            windows.return_value.getAllWindows.return_value = [ajena, propia]
+            self.assertIs(self.mod._ventana_propia({}, 'Proyecto'), propia)
+
+    def test_automatic_start_has_to_be_authorized_before_launch(self):
+        from services.confirmaciones import confirmaciones
+        with tempfile.TemporaryDirectory() as td, usar(RunContext('desktop', td)), \
+                patch.object(self.mod, '_ejecutar_accion') as accion:
+            permiso = Mock(return_value=False)
+            with confirmaciones(permiso):
+                resultado = self.mod.ejecutar_ui({'comando': 'python launcher.py', 'cwd': td}, verificacion=True)
+            self.assertEqual(resultado.estado, 'denegado')
+            accion.assert_not_called()
+            self.assertIn(td.replace('\\', '\\\\'), permiso.call_args.args[1]['acciones'])
+            self.assertIn('launcher.py', permiso.call_args.args[1]['acciones'])

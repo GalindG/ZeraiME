@@ -35,7 +35,8 @@ def mostrar_markdown(padre, texto, copiar, *, ancho=430, tema=None):
         caja = ctk.CTkTextbox(tarjeta, height=lineas * 18 + 10, wrap="none",
                              font=ctk.CTkFont(family="Consolas", size=12),
                              fg_color=tema.superficie, text_color=tema.texto)
-        caja._roles_tema = {"fg_color": "superficie", "text_color": "texto"}
+        caja._roles_tema = {"fg_color": "superficie", "text_color": "texto",
+                           "scrollbar_button_color": "borde", "scrollbar_button_hover_color": "tenue"}
         caja.pack(fill="x", padx=5, pady=5)
         caja.insert("1.0", bloque.texto)
         caja.configure(state="disabled")

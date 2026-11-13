@@ -6,7 +6,13 @@ from services.generation import ResultadoGeneracion
 
 
 ACCIONES_DE_PROGRESO = frozenset({'crear', 'editar', 'agregar', 'mover', 'mkdir', 'eliminar',
-    'ejecutar', 'ejecutar_python', 'probar', 'verificar', 'ui_web', 'ui_escritorio'})
+    'ejecutar', 'ejecutar_python', 'instalar', 'descargar', 'probar', 'verificar', 'ui_web', 'ui_escritorio'})
+
+# Superficie de acción mínima para modelos pequeños: menos ramas en la gramática
+# GBNF = compilación más rápida y menos confusión. El bucle amplía con
+# ACCIONES_DE_PROGRESO cuando necesita forzar progreso.
+ACCIONES_NUCLEO = frozenset({'crear', 'editar', 'agregar', 'leer', 'listar', 'mkdir',
+    'plan', 'plan_marcar', 'probar'})
 
 
 def esquema(permitidas=None):
@@ -52,12 +58,34 @@ def esquema(permitidas=None):
     return {'oneOf': variants}
 
 
+def _extraer_json(texto):
+    """Recupera el primer objeto JSON aunque el modelo añada texto o cercas."""
+    texto = texto.strip()
+    if texto.startswith("```"):
+        texto = texto.strip("`")
+        if texto.lower().startswith("json"):
+            texto = texto[4:]
+    inicio = texto.find("{")
+    fin = texto.rfind("}")
+    if inicio < 0 or fin <= inicio:
+        return None
+    try:
+        return json.loads(texto[inicio:fin + 1])
+    except Exception:
+        return None
+
+
 def adaptar(result):
     """Solo un sobre completo puede transformarse en una llamada ejecutable."""
     if result.incompleto:
         return result
     try:
-        value = json.loads(str(result))
+        try:
+            value = json.loads(str(result))
+        except Exception:
+            value = _extraer_json(str(result))
+            if value is None:
+                raise ValueError('sin objeto JSON')
         name, params = value['herramienta'], value['argumentos']
         if not isinstance(params, dict) or name not in {v['properties']['herramienta']['const'] for v in esquema()['oneOf']}:
             raise ValueError('Herramienta o argumentos inválidos')

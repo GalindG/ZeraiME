@@ -13,6 +13,7 @@ from utils.atomic_store import escribir_json
 MAX_CUADROS = 48
 MAX_BYTES = 16 * 1024 * 1024
 MAX_PIXELES = 4_000_000
+UMBRAL_ALFA_POR_DEFECTO = 128
 INCLUIDO = Path(__file__).resolve().parents[1] / "resources" / "avatars" / "Zerai_Mini"
 
 
@@ -44,13 +45,21 @@ def _abrir(ruta):
     return imagen
 
 
-def cargar_cuadros(carpeta, datos, accion, tamano):
+def cargar_cuadros(carpeta, datos, accion, tamano, lado="derecha"):
     """Cada cuadro se compone en un lienzo fijo para mantener los pies alineados."""
     resultado = []
+    umbral = datos.get("umbral_alfa", UMBRAL_ALFA_POR_DEFECTO)
+    if type(umbral) is not int or not 0 <= umbral <= 255:
+        raise ValueError("Umbral de transparencia inválido.")
 
     def guardar(origen):
         cuadro = origen.convert("RGBA")
         cuadro.thumbnail((tamano, tamano), Image.Resampling.LANCZOS)
+        if umbral:
+            # Tk mezcla el alfa parcial con el fondo de la ventana. Windows
+            # solo oculta el color exacto, así que ese borde quedaría oscuro.
+            alfa = cuadro.getchannel("A").point(lambda valor: 255 if valor >= umbral else 0)
+            cuadro.putalpha(alfa)
         lienzo = Image.new("RGBA", (tamano, tamano))
         lienzo.paste(cuadro, ((tamano - cuadro.width) // 2, tamano - cuadro.height))
         resultado.append(lienzo)
@@ -68,7 +77,10 @@ def cargar_cuadros(carpeta, datos, accion, tamano):
         columnas, filas, fila = info["columnas"], info["filas"], info["fila"]
         if not 1 <= columnas <= MAX_CUADROS or not 0 <= fila < filas <= 24:
             raise ValueError("Cuadrícula de sprites inválida.")
-        with _abrir(_ruta(carpeta, info["archivo"])) as imagen:
+        archivo = info["archivo"]
+        if lado == "izquierda":
+            archivo = info.get("archivo_izquierda", archivo)
+        with _abrir(_ruta(carpeta, archivo)) as imagen:
             for col in range(columnas):
                 caja = (col * imagen.width // columnas, fila * imagen.height // filas,
                         (col + 1) * imagen.width // columnas, (fila + 1) * imagen.height // filas)
@@ -104,7 +116,8 @@ def importar_avatar(origen, base):
                     raise ValueError("El archivo seleccionado no contiene un GIF.")
                 imagen.verify()
             shutil.copyfile(origen, paquete / "avatar.gif")
-            datos = {"version": 1, "tipo": "gif", "fps": 5, "archivo": "avatar.gif"}
+            datos = {"version": 1, "tipo": "gif", "fps": 5, "archivo": "avatar.gif",
+                     "umbral_alfa": UMBRAL_ALFA_POR_DEFECTO}
         elif origen.is_dir():
             acciones = {}
             grupos = [("reposo", origen)]
@@ -126,7 +139,8 @@ def importar_avatar(origen, base):
             if not acciones:
                 raise ValueError("Selecciona una carpeta con cuadros PNG.")
             acciones.setdefault("reposo", next(iter(acciones.values())))
-            datos = {"version": 1, "tipo": "sprites", "fps": 5, "acciones": acciones}
+            datos = {"version": 1, "tipo": "sprites", "fps": 5, "acciones": acciones,
+                     "umbral_alfa": UMBRAL_ALFA_POR_DEFECTO}
         else:
             raise ValueError("Selecciona un GIF o una carpeta de sprites PNG.")
         escribir_json(paquete / "avatar.json", datos)

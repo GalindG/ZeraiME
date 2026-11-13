@@ -2,10 +2,10 @@ import os
 import tkinter as tk
 from pathlib import Path
 from PIL import Image, ImageTk
-from math import hypot
+from math import hypot, isfinite
 from model.avatar_assets import INCLUIDO, manifest
 from utils.paths_utils import get_appdata_dir
-from view.sprite_avatar import SpriteAvatar
+from view.sprite_avatar import SpriteAvatar, LADO_DERECHA, LADO_IZQUIERDA
 
 APPDATA_DIR = get_appdata_dir()
 RUTA_AVATARES_DIR = os.path.join(APPDATA_DIR, "Avatares")
@@ -15,6 +15,8 @@ ARCHIVO_FONDO_OJOS = "fondo_ojos.png"
 ARCHIVO_BOCA_ABIERTA = "boca_abierta.png"
 
 TAMANO_AVATAR = 220
+ESCALA_AVATAR_MIN = 0.55
+ESCALA_AVATAR_MAX = 1.60
 PROFUNDIDAD_TASKBAR_PX = 5
 RADIO_MOVIMIENTO_PUPILA = 9
 DISTANCIA_MIRADA_MAX_PX = 500
@@ -41,6 +43,23 @@ RIGIDEZ_BOBBING = 0.32
 AMORTIGUACION_BOBBING = 0.72
 
 COLOR_TRANSPARENTE_AVATAR = "#020103"
+COLOR_TRANSPARENTE_GLOBO = "#010203"
+
+INTERVALO_VIAJE_MS = 60
+PASO_VIAJE_PX = 18
+PASOS_VIAJE_MIN = 6
+PASOS_VIAJE_MAX = 60
+MARGEN_INICIO_X = 24
+MARGEN_INICIO_INFERIOR = 48
+
+
+def limitar_escala_avatar(valor):
+    try:
+        escala = float(valor)
+    except (TypeError, ValueError):
+        return 1.0
+    return max(ESCALA_AVATAR_MIN, min(escala, ESCALA_AVATAR_MAX)) if isfinite(escala) else 1.0
+
 
 def listar_avatares() -> list:
     resultado = {INCLUIDO.name} if (INCLUIDO / "avatar.json").is_file() else set()
@@ -59,11 +78,17 @@ class VentanaAvatar:
     def __init__(self, root, nombre_avatar: str, x_inicial: int, y_inicial: int):
         self.root = root
         self.nombre_avatar = None
-        self._tamano = root.esc(TAMANO_AVATAR * float(root.config.get("avatar_escala", 1)))
+        self._tamano = root.esc(TAMANO_AVATAR * limitar_escala_avatar(root.config.get("avatar_escala")))
         self._sprite = None
         self._viaje = None
         self._mirada = 0
         self._globo = None
+        self._globo_burbuja = None
+        self._globo_texto = None
+        self._globo_scroll = None
+        self._globo_cerrar = None
+        self._globo_modo = "label"
+        self._globo_silenciado = False
         self._globo_timer = None
         self._radio_pupila = root.esc(RADIO_MOVIMIENTO_PUPILA)
         self._distancia_max = root.esc(DISTANCIA_MIRADA_MAX_PX)
@@ -146,35 +171,29 @@ class VentanaAvatar:
         if imagen:
             self.canvas.itemconfig(item_id, image=imagen, state="normal")
         else:
-            self.canvas.itemconfig(item_id, state="hidden")
+            self.canvas.itemconfig(item_id, image="", state="hidden")
 
     def cambiar_avatar(self, nombre_avatar: str):
         self.nombre_avatar = nombre_avatar
         carpeta = ruta_carpeta_avatar(nombre_avatar) if nombre_avatar else None
+        for item in (self.id_cuerpo, self.id_fondo_ojos, self.id_pupilas, self.id_boca):
+            self._actualizar_capa_canvas(item, None)
+            self.canvas.coords(item, 0, 0)
         self._sprite = None
         self._viaje = None
+        self._cache_cuerpo = {}
+        self._cache_fondo_ojos = {}
+        self._cache_boca = {}
+        self._img_pupilas = None
         print(f"[Avatar] Cambiando a '{nombre_avatar}' -> carpeta: {carpeta}")
 
         if not carpeta or not os.path.isdir(carpeta):
             print(f"[Avatar] ¡La carpeta no existe o no es un directorio! {carpeta}")
-            self._cache_cuerpo = {}
-            self._cache_fondo_ojos = {}
-            self._cache_boca = {}
-            self._img_pupilas = None
-
-            self._actualizar_capa_canvas(self.id_cuerpo, None)
-            self._actualizar_capa_canvas(self.id_fondo_ojos, None)
-            self._actualizar_capa_canvas(self.id_pupilas, None)
-            self._actualizar_capa_canvas(self.id_boca, None)
             return
 
         try:
             datos = manifest(carpeta)
             if datos:
-                for item in (self.id_cuerpo, self.id_fondo_ojos, self.id_pupilas, self.id_boca):
-                    self._actualizar_capa_canvas(item, None)
-                    self.canvas.coords(item, 0, 0)
-                self._cache_boca = {}
                 self._sprite = SpriteAvatar(carpeta, datos, self.canvas, self.id_cuerpo, self._tamano)
                 self._sprite.actualizar(self._mirada)
                 return
@@ -199,11 +218,6 @@ class VentanaAvatar:
         self._angulo_actual = self._angulo_objetivo = 0.0
         self._offset_bobbing_y = 0.0
         self._velocidad_bobbing = 0.0
-
-        self.canvas.coords(self.id_pupilas, 0, 0)
-        self.canvas.coords(self.id_cuerpo, 0, 0)
-        self.canvas.coords(self.id_fondo_ojos, 0, 0)
-        self.canvas.coords(self.id_boca, 0, 0)
 
         self._boca_abierta_actual = False
         self._refrescar_capa_boca()
@@ -253,7 +267,7 @@ class VentanaAvatar:
         return max(-ANGULO_INCLINACION_MAX_GRADOS, min(ANGULO_INCLINACION_MAX_GRADOS, angulo))
 
     def actualizar_mirada(self, cursor_x: int, cursor_y: int):
-        self._mirada = (cursor_x - self.ventana.winfo_x() - self._tamano / 2) / max(1, self._tamano / 3)
+        self._mirada = (cursor_x - self.ventana.winfo_rootx() - self._tamano / 2) / max(1, self._tamano / 3)
         if self._sprite or self.root.config.get("movimiento_reducido"):
             return
         cx = self.ventana.winfo_x() + self._tamano // 2
@@ -290,15 +304,27 @@ class VentanaAvatar:
             return
         reducido = bool(self.root.config.get("movimiento_reducido"))
         if self._sprite:
-            if self._viaje and not reducido:
-                origen, destino, paso, accion = self._viaje
+            if reducido:
+                self._viaje = None
+            viajando = bool(self._viaje)
+            if viajando:
+                origen, destino, paso, total, accion, guardar = self._viaje
                 paso += 1
-                self._ubicar(*(a + (b - a) * paso / 4 for a, b in zip(origen, destino)))
-                self._viaje = (origen, destino, paso, accion) if paso < 4 else None
-                if paso >= 4:
+                fraccion = paso / max(1, total)
+                self._ubicar(
+                    origen[0] + (destino[0] - origen[0]) * fraccion,
+                    origen[1] + (destino[1] - origen[1]) * fraccion,
+                )
+                if paso >= total:
+                    self._viaje = None
                     self._sprite.gesto(accion)
+                    if guardar:
+                        self._guardar_posicion()
+                else:
+                    self._viaje = (origen, destino, paso, total, accion, guardar)
             self._sprite.actualizar(self._mirada, reducido, self._hablando)
-            self._after_animacion = self.ventana.after(200, self._animar_avatar)
+            intervalo = INTERVALO_VIAJE_MS if (viajando and self._viaje) else 200
+            self._after_animacion = self.ventana.after(intervalo, self._animar_avatar)
             return
         if reducido:
             self._after_animacion = self.ventana.after(200, self._animar_avatar)
@@ -394,17 +420,64 @@ class VentanaAvatar:
             if self._globo:
                 self._globo.withdraw()
 
-    def gesto(self, accion, destino=None):
+    def gesto(self, accion, destino=None, *, guardar=False):
         if not self._sprite or self.root.config.get("movimiento_reducido"):
             return
-        if destino is None and accion == "abrir":
-            destino = (self.ventana.winfo_x() - self.root.esc(18), self.ventana.winfo_y())
-        if destino is not None:
-            origen = (self.ventana.winfo_x(), self.ventana.winfo_y())
-            self._viaje = (origen, destino, 0, accion)
-            self._sprite.gesto("caminar")
-        else:
+        if destino is None:
             self._sprite.gesto(accion)
+            return
+        origen = (self.ventana.winfo_x(), self.ventana.winfo_y())
+        destino = (int(destino[0]), int(destino[1]))
+        distancia = hypot(destino[0] - origen[0], destino[1] - origen[1])
+        if distancia < 1:
+            self._sprite.gesto(accion)
+            return
+        pasos = max(PASOS_VIAJE_MIN,
+                    min(PASOS_VIAJE_MAX, int(round(distancia / PASO_VIAJE_PX))))
+        if destino[0] < origen[0]:
+            self._sprite.lado = LADO_IZQUIERDA
+        elif destino[0] > origen[0]:
+            self._sprite.lado = LADO_DERECHA
+        self._viaje = (origen, destino, 0, pasos, accion, guardar)
+        self._sprite.gesto("caminar")
+
+    def caminar_junto_a(self, x, y, ancho, alto, accion="abrir"):
+        solape = self.root.esc(12)
+        if x - self._tamano + solape >= 0:
+            destino_x = x - self._tamano + solape
+        else:
+            destino_x = x + ancho - solape
+        destino_y = y + alto - self._tamano
+        destino_x = max(0, min(int(destino_x), self.root._ancho_pantalla - self._tamano))
+        destino_y = max(0, min(int(destino_y), self.root._alto_pantalla - self._tamano))
+        cerca = self.root.esc(6)
+        if (abs(destino_x - self.ventana.winfo_x()) < cerca
+                and abs(destino_y - self.ventana.winfo_y()) < cerca):
+            self.gesto(accion)
+        else:
+            self.gesto(accion, (destino_x, destino_y))
+
+    def _posicion_inicio(self):
+        x = self.root.esc(MARGEN_INICIO_X)
+        y = (self.root._alto_pantalla - self._tamano
+             - self.root.esc(MARGEN_INICIO_INFERIOR))
+        x = max(0, min(int(x), self.root._ancho_pantalla - self._tamano))
+        y = max(0, min(int(y), self.root._alto_pantalla - self._tamano))
+        return x, y
+
+    def caminar_a(self, x, y, accion="reposo", *, guardar=False):
+        x = max(0, min(int(x), self.root._ancho_pantalla - self._tamano))
+        y = max(0, min(int(y), self.root._alto_pantalla - self._tamano))
+        if (not self._visible or not self._sprite
+                or self.root.config.get("movimiento_reducido")):
+            self._ubicar(x, y)
+            if guardar:
+                self._guardar_posicion()
+            return
+        self.gesto(accion, (x, y), guardar=guardar)
+
+    def volver_a_inicio(self):
+        self.caminar_a(*self._posicion_inicio(), guardar=True)
 
     def acompanar(self, accion, objetivo=None):
         destino = None
@@ -427,7 +500,7 @@ class VentanaAvatar:
         self.gesto(accion, destino)
 
     def decir(self, texto, abrir):
-        if not self._visible:
+        if not self._visible or self._globo_silenciado:
             return
         import customtkinter as ctk
         from view.temas import obtener_tema
@@ -436,28 +509,129 @@ class VentanaAvatar:
             self._globo = ctk.CTkToplevel(self.ventana)
             self._globo.overrideredirect(True)
             self._globo.attributes("-topmost", True)
-            self._globo_texto = ctk.CTkButton(self._globo, width=230, height=44,
-                                             corner_radius=tema.radio, command=abrir)
-            self._globo_texto.pack(fill="both", expand=True, padx=4, pady=4)
-        self._globo.configure(fg_color=tema.superficie)
-        self._globo_texto.configure(text=texto, fg_color=tema.acento, text_color=tema.sobre_acento)
+            self._globo.configure(fg_color=COLOR_TRANSPARENTE_GLOBO)
+            self._globo.attributes("-transparentcolor", COLOR_TRANSPARENTE_GLOBO)
+            self._globo_burbuja = ctk.CTkFrame(
+                self._globo, fg_color=tema.acento, border_width=0,
+                corner_radius=tema.radio, cursor="hand2")
+            self._globo_burbuja.pack(fill="both", expand=True)
+            self._globo_texto = ctk.CTkLabel(
+                self._globo_burbuja, text="", fg_color="transparent",
+                text_color=tema.sobre_acento, justify="left", anchor="w",
+                wraplength=self.root.esc(300), cursor="hand2")
+            self._globo_scroll = ctk.CTkTextbox(
+                self._globo_burbuja, wrap="word", width=self.root.esc(300),
+                fg_color=tema.acento, text_color=tema.sobre_acento,
+                border_width=0, corner_radius=0,
+                scrollbar_button_color=tema.superficie,
+                scrollbar_button_hover_color=tema.borde, state="disabled")
+            self._globo_cerrar = ctk.CTkButton(
+                self._globo_burbuja, text="✕", width=self.root.esc(24),
+                height=self.root.esc(24), corner_radius=self.root.esc(8),
+                fg_color=tema.acento, hover_color=tema.superficie,
+                text_color=tema.sobre_acento,
+                command=lambda: self._ocultar_globo(manual=True))
+            self._globo_texto.pack(fill="both", expand=True,
+                                   padx=self.root.esc(12), pady=self.root.esc(8))
+            self._globo_modo = "label"
+            for widget in (self._globo_burbuja, self._globo_texto):
+                widget.bind("<Button-1>", lambda _evento: abrir())
+        self._globo.configure(fg_color=COLOR_TRANSPARENTE_GLOBO)
+        self._globo_burbuja.configure(fg_color=tema.acento, corner_radius=tema.radio)
+        self._globo_texto.configure(text=texto, text_color=tema.sobre_acento,
+                                    wraplength=self.root.esc(300))
+        self._globo.update_idletasks()
+        max_alto = min(self.root.esc(420), int(self.root._alto_pantalla * 0.5))
+        alto_texto = self._globo_texto.winfo_reqheight() + self.root.esc(16)
+        modo = "scroll" if alto_texto > max_alto else "label"
+        if modo != self._globo_modo:
+            if modo == "label":
+                self._globo_scroll.pack_forget()
+                self._globo_texto.pack(fill="both", expand=True,
+                                       padx=self.root.esc(12), pady=self.root.esc(8))
+            else:
+                self._globo_texto.pack_forget()
+                self._globo_scroll.pack(
+                    fill="both", expand=True, padx=self.root.esc(10),
+                    pady=(self.root.esc(30), self.root.esc(6)))
+            self._globo_modo = modo
+        self._globo_cerrar.configure(
+            fg_color=tema.acento, hover_color=tema.superficie,
+            text_color=tema.sobre_acento)
+        if modo == "scroll":
+            self._globo_cerrar.place(relx=1.0, x=-self.root.esc(14),
+                                     y=self.root.esc(6), anchor="ne")
+            self._globo_scroll.configure(
+                fg_color=tema.acento, text_color=tema.sobre_acento,
+                scrollbar_button_color=tema.superficie,
+                scrollbar_button_hover_color=tema.borde,
+                height=max_alto - self.root.esc(36))
+            self._globo_scroll.configure(state="normal")
+            self._globo_scroll.delete("1.0", "end")
+            self._globo_scroll.insert("1.0", texto)
+            self._globo_scroll.configure(state="disabled")
+            self._globo_scroll.see("end")
+        else:
+            self._globo_cerrar.place_forget()
         self._colocar_globo()
         self._globo.deiconify()
         self._globo.lift()
         if self._globo_timer:
             self.ventana.after_cancel(self._globo_timer)
-        def ocultar():
             self._globo_timer = None
+        if modo == "label":
+            self._globo_timer = self.ventana.after(8000, self._ocultar_globo)
+
+    def _ocultar_globo(self, manual=False):
+        if self._globo_timer:
+            try:
+                self.ventana.after_cancel(self._globo_timer)
+            except Exception:
+                pass
+            self._globo_timer = None
+        if manual:
+            self._globo_silenciado = True
+        if self._globo is not None:
             self._globo.withdraw()
-        self._globo_timer = self.ventana.after(8000, ocultar)
+
+    def reiniciar_globo(self):
+        self._globo_silenciado = False
+        self._ocultar_globo()
+
+    def decir_progreso(self, texto, abrir):
+        limpio = (texto or "").lstrip()
+        if limpio.startswith("["):
+            cierre = limpio.find("]")
+            if cierre == -1:
+                return
+            limpio = limpio[cierre + 1:].lstrip()
+        if limpio:
+            self.decir(limpio, abrir)
 
     def _colocar_globo(self):
         if self._globo is None:
             return
-        x = self.ventana.winfo_x()
-        y = self.ventana.winfo_y()
-        x = x + self._tamano if x + self._tamano + 240 <= self.root._ancho_pantalla else max(0, x - 240)
-        self._globo.geometry(f"238x54+{x}+{max(0, y + 16)}")
+        self._globo.update_idletasks()
+        ancho = max(self.root.esc(150), min(self.root.esc(380),
+                                            self._globo_burbuja.winfo_reqwidth()))
+        alto = max(self.root.esc(44), self._globo_burbuja.winfo_reqheight())
+        if self._sprite is not None and getattr(self._sprite, "bbox", None):
+            x0, y0, x1, _y1 = self._sprite.bbox
+        else:
+            margen = int(self._tamano * 0.30)
+            x0, y0, x1 = margen, int(self._tamano * 0.04), self._tamano - margen
+        ventana_x = self.ventana.winfo_x()
+        ventana_y = self.ventana.winfo_y()
+        solape = self.root.esc(8)
+        if ventana_x + x1 + ancho - solape <= self.root._ancho_pantalla:
+            x = ventana_x + x1 - solape
+        else:
+            x = ventana_x + x0 - ancho + solape
+        cabeza_y = ventana_y + int(y0) + int(self._tamano * 0.18)
+        y = cabeza_y - alto
+        x = max(0, min(int(x), self.root._ancho_pantalla - int(ancho)))
+        y = max(0, min(int(y), self.root._alto_pantalla - int(alto)))
+        self._globo.geometry(f"{int(ancho)}x{int(alto)}+{x}+{y}")
 
     def _ubicar(self, x, y):
         x = max(0, min(int(x), self.root._ancho_pantalla - self._tamano))
@@ -467,19 +641,32 @@ class VentanaAvatar:
 
     def _guardar_posicion(self, _evento=None):
         from model.config_manager import guardar_configuracion
+        self.ventana.update_idletasks()
         posicion = [self.ventana.winfo_x(), self.ventana.winfo_y()]
         if self.root.config.get("avatar_posicion") != posicion:
             self.root.config["avatar_posicion"] = posicion
             guardar_configuracion(self.root.config)
 
     def escala(self, valor):
-        self.root.config["avatar_escala"] = max(0.55, min(float(valor), 1.4))
-        self._tamano = self.root.esc(TAMANO_AVATAR * self.root.config["avatar_escala"])
-        self.canvas.configure(width=self._tamano, height=self._tamano)
-        self._ubicar(self.ventana.winfo_x(), self.ventana.winfo_y())
-        self.cambiar_avatar(self.nombre_avatar)
         from model.config_manager import guardar_configuracion
+        self.root.config["avatar_escala"] = limitar_escala_avatar(valor)
+        self.aplicar_configuracion()
         guardar_configuracion(self.root.config)
+
+    def aplicar_configuracion(self):
+        config = self.root.config
+        nombre = config.get("avatar_activo")
+        tamano = self.root.esc(TAMANO_AVATAR * limitar_escala_avatar(config.get("avatar_escala")))
+        cambio_tamano = tamano != self._tamano
+        if cambio_tamano:
+            x = self.ventana.winfo_x()
+            pie = self.ventana.winfo_y() + self._tamano
+            self._tamano = tamano
+            self._pivote_rotacion = (tamano / 2, tamano * PIVOTE_ROTACION_Y_FACTOR)
+            self.canvas.configure(width=tamano, height=tamano)
+            self._ubicar(x, pie - tamano)
+        if cambio_tamano or nombre != self.nombre_avatar:
+            self.cambiar_avatar(nombre)
 
     def set_escuchando(self, activo: bool):
         self._escuchando = bool(activo)
