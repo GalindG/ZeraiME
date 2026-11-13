@@ -138,6 +138,26 @@ def icon(p, kind, cx, cy, s, color="#ffffff"):
     elif kind == "globe":
         p.setBrush(_c("#2ea8e6")); p.drawEllipse(QPointF(cx, cy), s * 0.4, s * 0.4)
         p.setBrush(_c("#7cd34f")); p.drawEllipse(QPointF(cx - s * 0.1, cy - s * 0.1), s * 0.18, s * 0.14)
+    elif kind == "stop":
+        p.drawRect(QRectF(cx - s * 0.3, cy - s * 0.3, s * 0.6, s * 0.6))
+    elif kind == "speaker":
+        p.drawPolygon(QPolygonF([QPointF(cx - s * 0.35, cy - s * 0.15), QPointF(cx - s * 0.1, cy - s * 0.15), QPointF(cx + s * 0.2, cy - s * 0.4), QPointF(cx + s * 0.2, cy + s * 0.4), QPointF(cx - s * 0.1, cy + s * 0.15), QPointF(cx - s * 0.35, cy + s * 0.15)]))
+        p.setPen(QPen(_c(color), max(1.5, s * 0.12))); p.setBrush(Qt.NoBrush)
+        p.drawArc(QRectF(cx + s * 0.15, cy - s * 0.3, s * 0.5, s * 0.6), -60 * 16, 120 * 16)
+    elif kind == "clip":
+        p.setPen(QPen(_c(color), max(1.5, s * 0.16))); p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(QRectF(cx - s * 0.2, cy - s * 0.4, s * 0.4, s * 0.7), s * 0.2, s * 0.2)
+        p.drawLine(QPointF(cx, cy - s * 0.25), QPointF(cx, cy + s * 0.15))
+    elif kind == "panel":
+        p.drawRect(QRectF(cx - s * 0.4, cy - s * 0.3, s * 0.8, s * 0.6))
+        p.setPen(QPen(_c(color), max(1.5, s * 0.1))); 
+        p.drawLine(QPointF(cx - s * 0.05, cy - s * 0.3), QPointF(cx - s * 0.05, cy + s * 0.3))
+    elif kind == "expand":
+        p.setPen(QPen(_c(color), max(1.5, s * 0.16))); p.setBrush(Qt.NoBrush)
+        p.drawLine(QPointF(cx - s * 0.35, cy - s * 0.1), QPointF(cx - s * 0.35, cy - s * 0.35))
+        p.drawLine(QPointF(cx - s * 0.35, cy - s * 0.35), QPointF(cx - s * 0.1, cy - s * 0.35))
+        p.drawLine(QPointF(cx + s * 0.35, cy + s * 0.1), QPointF(cx + s * 0.35, cy + s * 0.35))
+        p.drawLine(QPointF(cx + s * 0.35, cy + s * 0.35), QPointF(cx + s * 0.1, cy + s * 0.35))
     p.restore()
 
 

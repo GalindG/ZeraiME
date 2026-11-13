@@ -238,6 +238,7 @@ class PanelProgramas(_PanelBase):
 class PanelChat(_PanelBase):
     enviar = Signal(str, bool, str)   # texto, es_codigo, adjunto
     detener = Signal()
+    separar = Signal()
 
     def __init__(self, nombre, parent=None):
         super().__init__(nombre, parent)
@@ -245,6 +246,7 @@ class PanelChat(_PanelBase):
         self._adjunto = ""
         lay = QVBoxLayout(self)
         hb = QHBoxLayout()
+        hb.setSpacing(4)
         self.combo_modo = QComboBox()
         self.combo_modo.addItems(["Chat", "Código"])
         self.chk_api = QComboBox()
@@ -252,17 +254,20 @@ class PanelChat(_PanelBase):
         hb.addWidget(self.combo_modo)
         hb.addWidget(self.chk_api)
         hb.addStretch(1)
-        self.btn_voz = M.BotonGel("🔊", t["tab"], alto=26)
+        self.btn_voz = M.Orbe("speaker", t["orb"], 26)
         self.btn_voz.clicked.connect(self._toggle_voz)
-        self.btn_detener = M.BotonGel("⏹", "#B94A48", alto=26, peligro=True)
+        self.btn_detener = M.Orbe("stop", "#c0392b", 26)
         self.btn_detener.clicked.connect(self.detener.emit)
-        self.btn_agente = M.BotonGel("Agente", t["tab"], alto=26)
+        self.btn_agente = M.Orbe("panel", t["orb"], 26)
         self.btn_agente.clicked.connect(self._toggle_agente)
-        self.btn_adjuntar = M.BotonGel("Adjuntar", t["tab"], alto=26)
+        self.btn_adjuntar = M.Orbe("clip", t["orb"], 26)
         self.btn_adjuntar.clicked.connect(self._adjuntar)
+        self.btn_separar = M.Orbe("expand", t["orb"], 26)
+        self.btn_separar.clicked.connect(self.separar.emit)
         self.combo_sesiones = QComboBox()
         self.combo_sesiones.currentTextChanged.connect(self._cargar_sesion)
-        for w in (self.btn_voz, self.btn_detener, self.btn_agente, self.btn_adjuntar, self.combo_sesiones):
+        for w in (self.btn_voz, self.btn_detener, self.btn_agente,
+                  self.btn_adjuntar, self.btn_separar, self.combo_sesiones):
             hb.addWidget(w)
         lay.addLayout(hb)
         self._refrescar_sesiones()
@@ -282,6 +287,7 @@ class PanelChat(_PanelBase):
         self.entrada.setPlaceholderText("Escríbele a Zerai...")
         self.entrada.returnPressed.connect(self._enviar)
         b_send = M.BotonGel("Enviar", t["tab"])
+        b_send.setFixedWidth(80)
         b_send.clicked.connect(self._enviar)
         hb2.addWidget(self.entrada, 1)
         hb2.addWidget(b_send)
@@ -297,7 +303,7 @@ class PanelChat(_PanelBase):
                 detener_habla()
             except Exception:
                 pass
-        self.btn_voz.setText("🔊" if cfg["voz_activada"] else "🔇")
+        self.btn_voz.set_color(M.tok(self._nombre)["orb"] if cfg["voz_activada"] else "#7a7a7a")
 
     def _toggle_agente(self):
         self.panel_agente.setVisible(not self.panel_agente.isVisible())

@@ -132,6 +132,7 @@ class ZeraiApp(QObject):
         self.cajones["general"][1].avatar_cambiado.connect(self.avatar.cargar)
         self.cajones["chat"][1].enviar.connect(self._enviar_chat)
         self.cajones["chat"][1].detener.connect(self._detener)
+        self.cajones["chat"][1].separar.connect(self._toggle_separar_chat)
 
         self._construir_quick()
         self._construir_personalizar()
@@ -199,6 +200,7 @@ class ZeraiApp(QObject):
         hb2 = QHBoxLayout()
         hb2.addStretch(1)
         self.quick_send = M.BotonGel("Enviar", t["tab"])
+        self.quick_send.setFixedWidth(80)
         self.quick_send.clicked.connect(self._quick_enviar)
         hb2.addWidget(self.quick_send)
         q.addLayout(hb2)
@@ -254,9 +256,26 @@ class ZeraiApp(QObject):
         v, _ = self.cajones[nombre]
         if v.isVisible():
             v.hide()
+            if nombre == "chat":
+                self._chat_separado = False
+                scr = QGuiApplication.primaryScreen().geometry()
+                v.resize(340, 460)
+                v.move(scr.width() // 2 - 170, scr.height() - 500)
         else:
             v.show()
             v.raise_()
+
+    def _toggle_separar_chat(self):
+        v, _ = self.cajones["chat"]
+        scr = QGuiApplication.primaryScreen().geometry()
+        self._chat_separado = not getattr(self, "_chat_separado", False)
+        if self._chat_separado:
+            v.resize(900, 640)
+            v.move(scr.width() // 2 - 450, max(40, scr.height() // 2 - 320))
+        else:
+            v.resize(340, 460)
+            v.move(scr.width() // 2 - 170, scr.height() - 500)
+        v.raise_()
 
     def quick_show(self):
         ax = self.avatar.x() + self.avatar.width() + 8

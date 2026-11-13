@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal, QPoint
-from PySide6.QtGui import QPixmap, QImage, QCursor
+from PySide6.QtGui import QPixmap, QImage, QCursor, QRegion
 from PySide6.QtWidgets import QWidget, QLabel, QVBoxLayout
 
 from model.avatar_assets import manifest, cargar_cuadros
@@ -97,6 +97,7 @@ class AvatarQt(QWidget):
             return
         self._fps_interval = 1 / max(1, min(5, int(datos.get("fps", 5))))
         self.resize(self._tam, self._tam)
+        self.setMask(QRegion(0, 0, self._tam, self._tam))
         self._tick()
 
     def _cuadros(self, accion, lado):
