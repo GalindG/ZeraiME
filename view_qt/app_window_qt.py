@@ -185,9 +185,12 @@ class ZeraiApp(QObject):
         hb = QHBoxLayout()
         self.quick_modo = QComboBox()
         self.quick_modo.addItems(["Chat", "Código"])
+        self.quick_modo.setFixedWidth(76)
         self.quick_api = M.BotonGel("Local", t["tab"], alto=24)
+        self.quick_api.setFixedWidth(64)
         self.quick_api.clicked.connect(self._quick_toggle_api)
         self.quick_accion = M.BotonGel("Acción", t["tab"], alto=24)
+        self.quick_accion.setFixedWidth(70)
         self.quick_accion.clicked.connect(self._quick_ver_mas)
         hb.addWidget(self.quick_modo)
         hb.addWidget(self.quick_api)
@@ -235,7 +238,7 @@ class ZeraiApp(QObject):
         self.quick_send.clicked.connect(self._quick_enviar)
         hb2.addWidget(self.quick_send)
         q.addLayout(hb2)
-        self.quick.resize(300, 330)
+        self.quick.resize(320, 340)
         self.quick.movida.connect(self._on_quick_movida)
 
     def _quick_enviar(self):
