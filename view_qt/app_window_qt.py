@@ -66,6 +66,13 @@ class ZeraiApp(QObject):
         self.avatar.move(60, scr.height() - 320)
         self.avatar.doble_clic.connect(self.quick_show)
         self.avatar.clic_derecho.connect(self.quick_show)
+        try:
+            from services.voice.voice_output import establecer_callbacks_animacion
+            establecer_callbacks_animacion(
+                on_inicio=lambda: self.avatar.hablar_iniciar(),
+                on_fin=lambda: self.avatar.hablar_detener())
+        except Exception:
+            pass
 
         self.maestro = VentanaAero(self.nombre_tema)
         m = self.maestro.raiz
@@ -134,12 +141,32 @@ class ZeraiApp(QObject):
         t = M.tok(self.nombre_tema)
         self.quick = VentanaAero(self.nombre_tema)
         q = self.quick.raiz
+        q.setSpacing(4)
         q.addWidget(M.titulo_glow("Escríbele a Zerai", 13))
-        # Botones ESTABLES: se crean una vez y se muestran/ocultan (fix 0.3).
+        self.quick_entrada = QLineEdit()
+        self.quick_entrada.setPlaceholderText("Escribe tu mensaje...")
+        self.quick_entrada.returnPressed.connect(self._quick_enviar)
+        q.addWidget(self.quick_entrada)
+        hb = QHBoxLayout()
+        self.quick_modo = QComboBox()
+        self.quick_modo.addItems(["Chat", "Código"])
+        self.quick_api = M.BotonGel("Local", t["tab"], alto=24)
+        self.quick_api.clicked.connect(self._quick_toggle_api)
+        self.quick_accion = M.BotonGel("Acción", t["tab"], alto=24)
+        self.quick_accion.clicked.connect(self._quick_ver_mas)
+        hb.addWidget(self.quick_modo)
+        hb.addWidget(self.quick_api)
+        hb.addWidget(self.quick_accion)
+        hb.addStretch(1)
+        q.addLayout(hb)
         self.quick_main = QWidget()
         lm = QVBoxLayout(self.quick_main)
+        lm.setContentsMargins(0, 0, 0, 0)
+        lm.setSpacing(3)
         self.quick_mas = QWidget()
         lmas = QVBoxLayout(self.quick_mas)
+        lmas.setContentsMargins(0, 0, 0, 0)
+        lmas.setSpacing(3)
         self._quick_btns = {}
         main_ops = [("volumen", "Volumen", partial(self._accion, "volumen")),
                     ("pantalla", "Mirar pantalla", partial(self._accion, "pantalla")),
@@ -152,13 +179,13 @@ class ZeraiApp(QObject):
                    ("ajustes2", "Ajustes", self.personalizar_show),
                    ("volver", "Volver", self._quick_ver_main)]
         for clave, texto, fn in main_ops:
-            b = M.BotonGel(texto, t["tab"])
+            b = M.BotonGel(texto, t["tab"], alto=26)
             b.setObjectName("quick_" + clave)
             b.clicked.connect(fn)
             lm.addWidget(b)
             self._quick_btns[clave] = b
         for clave, texto, fn in mas_ops:
-            b = M.BotonGel(texto, t["tab"])
+            b = M.BotonGel(texto, t["tab"], alto=26)
             b.setObjectName("quick_" + clave)
             b.clicked.connect(fn)
             lmas.addWidget(b)
@@ -166,9 +193,29 @@ class ZeraiApp(QObject):
         q.addWidget(self.quick_main)
         q.addWidget(self.quick_mas)
         self.quick_mas.hide()
-        self.quick.resize(300, 300)
-        scr = QGuiApplication.primaryScreen().geometry()
-        self.quick.move(80, scr.height() - 420)
+        hb2 = QHBoxLayout()
+        hb2.addStretch(1)
+        self.quick_send = M.BotonGel("Enviar", t["tab"])
+        self.quick_send.clicked.connect(self._quick_enviar)
+        hb2.addWidget(self.quick_send)
+        q.addLayout(hb2)
+        self.quick.resize(300, 330)
+
+    def _quick_enviar(self):
+        texto = self.quick_entrada.text().strip()
+        if not texto:
+            return
+        self.quick_entrada.clear()
+        es_codigo = self.quick_modo.currentText() == "Código"
+        self.cajones["chat"][1].append_user(texto)
+        self._enviar_chat(texto, es_codigo)
+
+    def _quick_toggle_api(self):
+        rol = "codigo" if self.quick_modo.currentText() == "Código" else "chat"
+        clave = "modo_api_" + rol
+        self.config[clave] = not self.config.get(clave, False)
+        guardar_configuracion(self.config)
+        self.quick_api.set_text("API" if self.config[clave] else "Local")
 
     def _quick_ver_mas(self):
         self.quick_main.hide()
@@ -209,9 +256,13 @@ class ZeraiApp(QObject):
             v.raise_()
 
     def quick_show(self):
+        ax = self.avatar.x() + self.avatar.width() + 8
+        ay = max(40, self.avatar.y() - 60)
+        self.quick.move(ax, ay)
         self.quick.show()
         self.quick.raise_()
         self.quick.activateWindow()
+        self.quick_entrada.setFocus()
 
     def personalizar_show(self):
         self.personalizar.show()
@@ -261,7 +312,7 @@ class ZeraiApp(QObject):
         self.tab_chat.update()
         for o in (self.o_mic, self.o_play, self.o_gear, self.o_left, self.o_star, self.o_right):
             o.set_color(t["orb"])
-        for b in self._quick_btns.values():
+        for b in list(self._quick_btns.values()) + [self.quick_api, self.quick_accion, self.quick_send]:
             b._a, b._b = M._c(t["tab"]).lighter(160).name(), t["tab"]
             b.update()
         for _, cont in self.cajones.values():
