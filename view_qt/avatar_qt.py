@@ -52,6 +52,7 @@ class AvatarQt(QWidget):
     clic = Signal()
     doble_clic = Signal()
     clic_derecho = Signal()
+    geometria = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -71,10 +72,65 @@ class AvatarQt(QWidget):
         self._inicio = time.monotonic()
         self._indice = -1
         self._drag = None
+        self._destino = None
+        self._walk = QTimer(self)
+        self._walk.setInterval(40)
+        self._walk.timeout.connect(self._paso_caminar)
         self.cargar()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
         self._timer.start(160)
+        self._restaurar_pos()
+
+    def _limites(self):
+        from PySide6.QtGui import QGuiApplication
+        scr = QGuiApplication.screenAt(self.pos()) or QGuiApplication.primaryScreen()
+        return scr.availableGeometry()
+
+    def _ubicar(self, x, y):
+        a = self._limites()
+        x = max(a.x(), min(int(x), a.x() + a.width() - self.width()))
+        y = max(a.y(), min(int(y), a.y() + a.height() - self.height()))
+        return x, y
+
+    def _restaurar_pos(self):
+        try:
+            pos = cargar_configuracion().get("avatar_pos")
+            if pos:
+                self.move(*self._ubicar(*pos))
+        except Exception:
+            pass
+
+    def guardar_pos(self):
+        try:
+            cfg = cargar_configuracion()
+            cfg["avatar_pos"] = [self.x(), self.y()]
+            guardar_configuracion(cfg)
+        except Exception:
+            pass
+
+    def caminar_hasta(self, x, y):
+        self._destino = self._ubicar(x, y)
+        self._walk.start()
+
+    def _paso_caminar(self):
+        if not self._destino:
+            self._walk.stop()
+            return
+        cx, cy = self.x(), self.y()
+        tx, ty = self._destino
+        dx, dy = tx - cx, ty - cy
+        if abs(dx) + abs(dy) < 6:
+            self._walk.stop()
+            return
+        step = 14
+        nx = cx + (step if dx > 0 else -step) if abs(dx) > step else tx
+        ny = cy + (step if dy > 0 else -step) if abs(dy) > step else ty
+        self.move(nx, ny)
+
+    def moveEvent(self, e):
+        super().moveEvent(e)
+        self.geometria.emit()
 
     def _carpeta_datos(self):
         cfg = cargar_configuracion()
@@ -169,12 +225,14 @@ class AvatarQt(QWidget):
 
     def mouseMoveEvent(self, e):
         if self._drag is not None and e.buttons() & Qt.LeftButton:
-            self.move(e.globalPosition().toPoint() - self._drag)
+            nx, ny = e.globalPosition().toPoint() - self._drag
+            self.move(*self._ubicar(nx, ny))
         super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, e):
         if self._drag is not None:
             self._drag = None
+            self.guardar_pos()
             self.clic.emit()
         super().mouseReleaseEvent(e)
 

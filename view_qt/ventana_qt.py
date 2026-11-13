@@ -5,7 +5,7 @@ pinta motor_aero.glass_panel. Esquinas reales vía SetWindowRgn + DWMWCP_ROUND.
 Al hacer clic activa el foco para que las entradas reciban teclado (fix 0.4).
 """
 
-from PySide6.QtCore import Qt, QRectF
+from PySide6.QtCore import Qt, QRectF, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QWidget, QVBoxLayout
 
@@ -13,6 +13,8 @@ from view_qt import acrilico_qt, motor_aero
 
 
 class VentanaAero(QWidget):
+    movida = Signal()
+
     def __init__(self, nombre_tema="Frutiger Aero", parent=None, stays_on_top=True):
         super().__init__(parent)
         self._nombre_tema = nombre_tema
@@ -75,3 +77,7 @@ class VentanaAero(QWidget):
     def mouseReleaseEvent(self, e):
         self._drag_pos = None
         super().mouseReleaseEvent(e)
+
+    def moveEvent(self, e):
+        super().moveEvent(e)
+        self.movida.emit()

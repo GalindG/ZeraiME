@@ -8,7 +8,7 @@ Puente con el backend existente mediante señales.
 import threading
 from functools import partial
 
-from PySide6.QtCore import Qt, QObject, Signal
+from PySide6.QtCore import Qt, QObject, Signal, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
                                QMessageBox, QApplication, QComboBox, QSlider,
@@ -68,8 +68,14 @@ class ZeraiApp(QObject):
 
         self.avatar = AvatarQt()
         self.avatar.move(60, scr.height() - 320)
-        self.avatar.doble_clic.connect(self.quick_show)
-        self.avatar.clic_derecho.connect(self.quick_show)
+        self._quick_anclado = False
+        self.avatar.geometria.connect(self._recolocar_quick)
+        self.avatar.doble_clic.connect(lambda: self.quick_show(anclado=True))
+        self.avatar.clic_derecho.connect(lambda: self.quick_show(anclado=True))
+        self._quick_move_timer = QTimer(self)
+        self._quick_move_timer.setSingleShot(True)
+        self._quick_move_timer.setInterval(160)
+        self._quick_move_timer.timeout.connect(self._zerai_junto_quick)
         try:
             from services.voice.voice_output import establecer_callbacks_animacion
             establecer_callbacks_animacion(
@@ -230,6 +236,7 @@ class ZeraiApp(QObject):
         hb2.addWidget(self.quick_send)
         q.addLayout(hb2)
         self.quick.resize(300, 330)
+        self.quick.movida.connect(self._on_quick_movida)
 
     def _quick_enviar(self):
         texto = self.quick_entrada.text().strip()
@@ -310,14 +317,45 @@ class ZeraiApp(QObject):
             v.move(scr.width() // 2 - 170, scr.height() - 500)
         v.raise_()
 
-    def quick_show(self):
-        ax = self.avatar.x() + self.avatar.width() + 8
-        ay = max(40, self.avatar.y() - 60)
-        self.quick.move(ax, ay)
+    def quick_show(self, anclado=False):
+        self._quick_anclado = anclado
+        if anclado:
+            self.quick.move(*self._junto_avatar())
         self.quick.show()
         self.quick.raise_()
         self.quick.activateWindow()
         self.quick_entrada.setFocus()
+        if not anclado:
+            self._zerai_junto_quick()
+
+    def _junto_avatar(self):
+        scr = QGuiApplication.primaryScreen().availableGeometry()
+        ax = self.avatar.x() + self.avatar.width() + 8
+        if ax + self.quick.width() > scr.right():
+            ax = max(scr.x(), self.avatar.x() - self.quick.width() - 8)
+        ay = max(scr.y(), min(self.avatar.y() - 40, scr.bottom() - self.quick.height()))
+        return ax, ay
+
+    def _recolocar_quick(self):
+        if self.quick.isVisible() and self._quick_anclado:
+            self.quick.move(*self._junto_avatar())
+
+    def _lado_libre(self, w):
+        scr = QGuiApplication.primaryScreen().availableGeometry()
+        aw, ah = self.avatar.width(), self.avatar.height()
+        x = w.x() + w.width() + 10
+        if x + aw > scr.right():
+            x = max(scr.x(), w.x() - aw - 10)
+        y = min(w.y() + w.height() - ah, scr.bottom() - ah)
+        return x, y
+
+    def _zerai_junto_quick(self):
+        if self.quick.isVisible():
+            self.avatar.caminar_hasta(*self._lado_libre(self.quick))
+
+    def _on_quick_movida(self):
+        if not self._quick_anclado:
+            self._quick_move_timer.start()
 
     def personalizar_show(self):
         self.personalizar.show()
