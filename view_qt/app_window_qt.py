@@ -99,6 +99,8 @@ class ZeraiApp(QObject):
         self.avatar.move(60, scr.height() - 320)
         self._quick_anclado = False
         self.avatar.geometria.connect(self._recolocar_quick)
+        self.avatar.hover.connect(self._hover_avatar)
+        self._construir_burbuja()
         self.avatar.doble_clic.connect(lambda: self.quick_show(anclado=True))
         self.avatar.clic_derecho.connect(lambda: self.quick_show(anclado=True))
         self._quick_move_timer = QTimer(self)
@@ -221,6 +223,95 @@ class ZeraiApp(QObject):
                                 on_fin=lambda: self._notificar_tts(False))
         except Exception:
             pass
+
+    def _construir_burbuja(self):
+        t = M.tok(self.nombre_tema)
+        self.burbuja = VentanaAero(self.nombre_tema)
+        b = self.burbuja.raiz
+        b.setContentsMargins(8, 8, 8, 8)
+        b.setSpacing(4)
+        self.burbuja_entrada = QTextEdit()
+        self.burbuja_entrada.setPlaceholderText("Escríbele a Zerai…")
+        self.burbuja_entrada.setFixedHeight(44)
+        self.burbuja_entrada.installEventFilter(self)
+        b.addWidget(self.burbuja_entrada)
+        hb = QHBoxLayout()
+        b_env = M.BotonGel("Enviar", t["tab"], alto=24)
+        b_amp = M.BotonGel("Ampliar", t["tab"], alto=24)
+        b_env.clicked.connect(self._burbuja_enviar)
+        b_amp.clicked.connect(self._burbuja_ampliar)
+        hb.addWidget(b_env)
+        hb.addWidget(b_amp)
+        hb.addStretch(1)
+        b.addLayout(hb)
+        self.burbuja.resize(300, 110)
+        self.burbuja.hide()
+        self._burbuja_in = QTimer(self)
+        self._burbuja_in.setSingleShot(True)
+        self._burbuja_in.setInterval(150)
+        self._burbuja_in.timeout.connect(self._mostrar_burbuja)
+        self._burbuja_out = QTimer(self)
+        self._burbuja_out.setSingleShot(True)
+        self._burbuja_out.setInterval(500)
+        self._burbuja_out.timeout.connect(self._ocultar_burbuja)
+
+    def _hover_avatar(self, sobre):
+        if sobre:
+            self._burbuja_out.stop()
+            self._burbuja_in.start()
+        else:
+            self._burbuja_in.stop()
+            self._burbuja_out.start()
+
+    def _mostrar_sin_activar(self, w):
+        import ctypes
+        hwnd = int(w.winId())
+        u = ctypes.windll.user32
+        estilo = u.GetWindowLongW(hwnd, -20)
+        u.SetWindowLongW(hwnd, -20, estilo | 0x08000000)
+        try:
+            w.show()
+            w.raise_()
+        finally:
+            u.SetWindowLongW(hwnd, -20, estilo)
+
+    def _junto_burbuja(self):
+        scr = QGuiApplication.primaryScreen().availableGeometry()
+        ax = self.avatar.x() + self.avatar.width() + 8
+        if ax + self.burbuja.width() > scr.right():
+            ax = max(scr.x(), self.avatar.x() - self.burbuja.width() - 8)
+        ay = max(scr.y(), min(self.avatar.y() - 20, scr.bottom() - self.burbuja.height()))
+        return ax, ay
+
+    def _mostrar_burbuja(self):
+        if self.quick.isVisible():
+            return
+        self.burbuja.move(*self._junto_burbuja())
+        self._mostrar_sin_activar(self.burbuja)
+
+    def _ocultar_burbuja(self):
+        if self.burbuja.underMouse():
+            return
+        self.burbuja.hide()
+
+    def _burbuja_enviar(self):
+        texto = self.burbuja_entrada.toPlainText().strip()
+        if not texto:
+            return
+        self.burbuja_entrada.clear()
+        es_codigo = self.quick_modo.currentText() == "Código"
+        modo = ("constructor" if self.quick_submodo.currentText() == "Constructor"
+                else "codigo") if es_codigo else "chat"
+        self.cajones["chat"][1].append_user(texto)
+        self._enviar_chat(texto, es_codigo, [], modo)
+        self.burbuja.hide()
+
+    def _burbuja_ampliar(self):
+        borrador = self.burbuja_entrada.toPlainText()
+        if borrador and not self.quick_entrada.toPlainText():
+            self.quick_entrada.setPlainText(borrador)
+        self.burbuja.hide()
+        self.quick_show(anclado=True)
 
     def _construir_quick(self):
         t = M.tok(self.nombre_tema)
@@ -352,6 +443,7 @@ class ZeraiApp(QObject):
         self.quick.movida.connect(self._on_quick_movida)
         self.quick.setAcceptDrops(True)
         self.quick.installEventFilter(self)
+        self.burbuja.installEventFilter(self)
         self._quick_adjuntos = []
         self._quick_traza = []
         self._quick_respuesta_txt = ""
@@ -417,9 +509,17 @@ class ZeraiApp(QObject):
     def _quick_reanudar(self):
         from services.tools import cache_proyecto
         sid = cache_proyecto.sesion_activa_id()
-        if sid:
-            self.cajones["chat"][1]._cargar_sesion(sid)
-            self.toggle("chat")
+        if not sid:
+            return
+        cache_proyecto.marcar_continuacion()
+        self.quick_modo.setCurrentText("Código")
+        self.quick_submodo.setCurrentText("Constructor")
+        texto = ("Continúa el trabajo pendiente de esta sesión. "
+                 "Comprueba el estado en disco antes de cambiar archivos.")
+        self.cajones["chat"][1]._cargar_sesion(sid)
+        self.cajones["chat"][1].append_user(texto)
+        self.quick_estado.setText("Reanudando…")
+        self._enviar_chat(texto, True, [], "constructor")
 
     def _quick_copiar(self):
         QApplication.clipboard().setText(self._quick_respuesta_txt)
@@ -435,10 +535,20 @@ class ZeraiApp(QObject):
         self.toggle("chat")
 
     def eventFilter(self, obj, e):
+        if not hasattr(self, "quick_entrada"):
+            return super().eventFilter(obj, e)
         if obj is self.quick_entrada and e.type() == QEvent.KeyPress:
             if e.key() in (Qt.Key_Return, Qt.Key_Enter) and not (e.modifiers() & Qt.ShiftModifier):
                 self._quick_enviar()
                 return True
+        if obj is self.burbuja_entrada and e.type() == QEvent.KeyPress:
+            if e.key() in (Qt.Key_Return, Qt.Key_Enter) and not (e.modifiers() & Qt.ShiftModifier):
+                self._burbuja_enviar()
+                return True
+        if obj is self.burbuja and e.type() == QEvent.Enter:
+            self._burbuja_out.stop()
+        if obj is self.burbuja and e.type() == QEvent.Leave:
+            self._burbuja_out.start()
         if obj is self.quick and e.type() == QEvent.DragEnter:
             if e.mimeData().hasUrls():
                 e.acceptProposedAction()
@@ -631,6 +741,7 @@ class ZeraiApp(QObject):
         v.raise_()
 
     def quick_show(self, anclado=False):
+        self.burbuja.hide()
         self._quick_anclado = anclado
         if anclado:
             self.quick.move(*self._junto_avatar())
@@ -652,6 +763,8 @@ class ZeraiApp(QObject):
     def _recolocar_quick(self):
         if self.quick.isVisible() and self._quick_anclado:
             self.quick.move(*self._junto_avatar())
+        if self.burbuja.isVisible():
+            self.burbuja.move(*self._junto_burbuja())
 
     def _lado_libre(self, w):
         scr = QGuiApplication.primaryScreen().availableGeometry()
@@ -902,7 +1015,7 @@ class ZeraiApp(QObject):
     def _trans(self, val):
         self.config["transparencia"] = val / 100.0
         guardar_configuracion(self.config)
-        for w in [self.maestro, self.quick, self.personalizar] + [v for v, _ in self.cajones.values()]:
+        for w in [self.maestro, self.quick, self.personalizar, self.burbuja] + [v for v, _ in self.cajones.values()]:
             acrilico_qt.preparar_nativa(w, w.claro)
 
     def aplicar_tema(self, nombre):
@@ -917,7 +1030,7 @@ class ZeraiApp(QObject):
         M.set_tema(nombre)
         QApplication.instance().setStyleSheet(M.qss(nombre))
         t = M.tok(nombre)
-        for w in [self.maestro, self.quick, self.personalizar] + [v for v, _ in self.cajones.values()]:
+        for w in [self.maestro, self.quick, self.personalizar, self.burbuja] + [v for v, _ in self.cajones.values()]:
             w.set_tema(nombre)
         c = M._c(t["master_a"])
         self.maestro._vidrio = (c.red(), c.green(), c.blue())

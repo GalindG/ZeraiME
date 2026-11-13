@@ -53,6 +53,7 @@ class AvatarQt(QWidget):
     doble_clic = Signal()
     clic_derecho = Signal()
     geometria = Signal()
+    hover = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -239,6 +240,14 @@ class AvatarQt(QWidget):
     def mouseDoubleClickEvent(self, e):
         self.doble_clic.emit()
         super().mouseDoubleClickEvent(e)
+
+    def enterEvent(self, e):
+        self.hover.emit(True)
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self.hover.emit(False)
+        super().leaveEvent(e)
 
     def hideEvent(self, e):
         self._timer.stop()
