@@ -10,3 +10,10 @@ __pycache__/
 # Variables de entorno y datos locales
 .env
 appdata/
+
+# Claves y secretos
+*.pem
+*.key
+*secret*
+claves/
+config_modelos.json
