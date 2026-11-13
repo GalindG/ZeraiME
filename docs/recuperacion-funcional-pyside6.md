@@ -342,3 +342,28 @@ Usar como referencia `tests/test_chat_ui.py`, `tests/test_session_runtime.py`, `
 ### Instrucción lista para OpenCode
 
 > Implementa este documento en `CambioUI` con PySide6. Conserva el diseño Frutiger Aero actual y toma `65756e5` como fuente del comportamiento. Empieza por el controlador compartido, los controles sin conexión y los dos movimientos de seguimiento. Después porta cada sección de Chat, General, Programas y las utilidades con sus servicios reales. Recorre Q01–Q17 y registra qué comprobaste y qué requiere un dispositivo o proveedor real. La entrega se evalúa desde el acceso directo que inicia Qt.
+
+## 12. Recorrido Q01–Q17 (CambioUI, PySide6)
+
+Comprobado con `scripts/check_qt.py`, capturas en `docs/capturas_qt/` y el script offscreen de verificación (`Q01–Q16` simulados salvo nota). RAM en reposo ~54 MB privada; con General+Programas+Chat+cuadro+personalizar abiertos ~95 MB privada (aviso >70 MB solo con todo abierto).
+
+| Q | Estado | Comprobación | Requiere dispositivo/proveedor real |
+| --- | --- | --- | --- |
+| Q01 | PASS | `launcher.pyw`/`main_qt.main()` inician Qt; tooltips y nombres accesibles; maestro compacto. | No |
+| Q02 | PASS (simulado) | Entrada multilinea con autoaltura y borrador conservado al ocultar/mostrar. | Hover/foco y scroll fino en vivo |
+| Q03 | PASS (simulado) | `quick_show`, arrastre y `_lado_libre` devuelven posiciones distintas dentro de pantalla. | Caminata visible y dos monitores |
+| Q04 | Parcial | Límites y persistencia de avatar implementados. | Arrastre a 4 bordes, multimonitor y DPI 125 % |
+| Q05 | PASS (simulado) | Vistas del maestro ocultan pestañas/avatar; toggle de avatar. | Menú contextual y opacidad hover en vivo |
+| Q06 | PASS (simulado) | Local/API sincronizado por rol desde cuadro y chat; turno en curso aislado por `run_id`. | Llamada real al proveedor |
+| Q07 | Parcial | `DialogoApiQt` construye y guarda perfiles. | Probar conexión con credenciales reales |
+| Q08 | PASS (simulado) | Chat/Código/Constructor desde cuadro; fila de proyecto en Constructor. | Roleplay/Constructor con proveedor |
+| Q09 | PASS (simulado) | `_md` conserva cercas completas y parciales; copia por bloques en menú ⋯. | Copiar al portapapeles durante streaming en vivo |
+| Q10 | PASS (simulado) | Adjuntos múltiples, chips y retiro; drag&drop aceptado. | Visión con proveedor y archivos reales |
+| Q11 | PASS (simulado) | Sesiones listadas/retomadas; `_detener` cancela `RunContext` y filtra señales tardías. | Reanudar tras cierre real con trabajo largo |
+| Q12 | PASS (simulado) | Permiso con Autorizar/Autorizar todo/Denegar y revocación. | Diálogo en vivo con acción riesgosa |
+| Q13 | PASS (simulado) | General guarda identidad, voz, mic, carpeta, vocabulario y memoria. | Pruebas de voz/micrófono/activación con audio |
+| Q14 | PASS (simulado) | Ruta inexistente rechazada, alias sugerido, lista con ruta y estado vacío. | Abrir alias autorizado en vivo |
+| Q15 | Parcial | Captura, orden reversible y búsqueda conectados a servicios. | Volumen/CMD/orden sobre archivos reales |
+| Q16 | PASS (simulado) | Cambio de tema con ventanas abiertas; Personalizado aplica/deshace/restaura. | Petición escrita a API de código |
+| Q17 | Pendiente | Servicios de verificación disponibles. | Constructor API con fallo de arranque y captura real |
+
