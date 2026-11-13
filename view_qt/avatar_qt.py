@@ -254,7 +254,24 @@ class AvatarQt(QWidget):
         self.globo.hide()
         super().hideEvent(e)
 
+    def _aplicar_region(self):
+        try:
+            import ctypes
+            from PySide6.QtGui import QGuiApplication
+            dpr = QGuiApplication.primaryScreen().devicePixelRatioF() or 1.0
+            geo = self.geometry()
+            rgn = ctypes.windll.gdi32.CreateRectRgn(
+                0, 0, int(geo.width() * dpr) + 1, int(geo.height() * dpr) + 1)
+            ctypes.windll.user32.SetWindowRgn(int(self.winId()), rgn, True)
+        except Exception:
+            pass
+
     def showEvent(self, e):
         if not self._timer.isActive():
             self._timer.start(160)
         super().showEvent(e)
+        self._aplicar_region()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._aplicar_region()
