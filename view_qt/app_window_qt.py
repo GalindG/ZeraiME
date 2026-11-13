@@ -8,11 +8,12 @@ import threading
 from PySide6.QtCore import Qt, QObject, Signal, QTimer, QPropertyAnimation, QPoint
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QMessageBox, QApplication, QComboBox, QSlider)
+                               QMessageBox, QApplication, QComboBox, QSlider,
+                               QProgressBar)
 
 from model.config_manager import cargar_configuracion, guardar_configuracion
 from view_qt import temas_qt
-from view_qt.aero_qt import BotonGloss, Orbe
+from view_qt.aero_qt import BotonGloss, Orbe, titulo_glow, TarjetaCristal, set_tema_actual
 from view_qt.ventana_qt import VentanaAero
 from view_qt.avatar_qt import AvatarQt
 from view_qt.tabs_qt import PanelGeneral, PanelProgramas, PanelChat
@@ -74,6 +75,10 @@ class ZeraiApp(QObject):
         hb.addStretch(1)
         hb.addWidget(self.o_close)
         m.addLayout(hb)
+        self.nivel_mic = QProgressBar()
+        self.nivel_mic.setFixedHeight(8)
+        self.nivel_mic.setValue(0)
+        m.addWidget(self.nivel_mic)
         hb2 = QHBoxLayout()
         self.o_left = Orbe("left", self.tema["acento"], d=30)
         self.o_star = Orbe("star", self.tema["acento"], d=56)
@@ -110,7 +115,7 @@ class ZeraiApp(QObject):
 
         self.quick = VentanaAero(self.tema)
         q = self.quick.raiz
-        q.addWidget(QLabel("Escríbele a Zerai"))
+        q.addWidget(titulo_glow("Escríbele a Zerai", 13))
         self.quick_menu = QVBoxLayout()
         q.addLayout(self.quick_menu)
         self._quick_ops([("Volumen", lambda: self._accion("volumen")),
@@ -213,6 +218,7 @@ class ZeraiApp(QObject):
             self.config["tema_interfaz"] = nombre
             guardar_configuracion(self.config)
         self.tema = temas_qt.obtener_tema(self.config)
+        set_tema_actual(self.tema)
         QApplication.instance().setStyleSheet(temas_qt.qss(self.tema))
         for w in [self.maestro, self.quick, self.personalizar] + [v for v, _ in self.cajones.values()]:
             w.set_tema(self.tema)

@@ -6,13 +6,11 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineE
                                QScrollArea, QFileDialog, QPushButton)
 
 from model.config_manager import cargar_configuracion, guardar_configuracion
-from view_qt.aero_qt import BotonGloss
+from view_qt.aero_qt import BotonGloss, titulo_glow, TarjetaCristal
 
 
 def _titulo(texto):
-    l = QLabel(texto)
-    l.setProperty("rol", "titulo")
-    return l
+    return titulo_glow(texto)
 
 
 class PanelGeneral(QWidget):
@@ -30,19 +28,22 @@ class PanelGeneral(QWidget):
         cfg = cargar_configuracion()
 
         v.addWidget(_titulo("Perfil activo"))
+        card = TarjetaCristal()
+        cl = QVBoxLayout(card)
         self.combo_perfil = QComboBox()
         self._recargar_perfiles()
-        v.addWidget(self.combo_perfil)
+        cl.addWidget(self.combo_perfil)
         hb = QHBoxLayout()
         b_nuevo = BotonGloss("Nuevo", tema["acento"])
         b_dup = BotonGloss("Duplicar", tema["acento"])
-        b_eli = BotonGloss("Eliminar", "#B94A48")
+        b_eli = BotonGloss("Eliminar", "#B94A48", peligro=True)
         b_nuevo.clicked.connect(self._nuevo)
         b_dup.clicked.connect(self._duplicar)
         b_eli.clicked.connect(self._eliminar)
         for b in (b_nuevo, b_dup, b_eli):
             hb.addWidget(b)
-        v.addLayout(hb)
+        cl.addLayout(hb)
+        v.addWidget(card)
 
         v.addWidget(_titulo("Avatar"))
         self.combo_avatar = QComboBox()
