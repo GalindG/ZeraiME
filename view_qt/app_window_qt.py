@@ -9,14 +9,15 @@ import threading
 from functools import partial
 
 from PySide6.QtCore import Qt, QObject, Signal, QTimer
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QCursor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
                                QMessageBox, QApplication, QComboBox, QSlider,
-                               QProgressBar)
+                               QProgressBar, QMenu, QFileDialog, QInputDialog)
 
 from model.config_manager import cargar_configuracion, guardar_configuracion
 from view_qt import motor_aero as M
 from view_qt import acrilico_qt
+from view_qt import paleta_qt
 from view_qt.ventana_qt import VentanaAero
 from view_qt.avatar_qt import AvatarQt
 from view_qt.tabs_qt import PanelGeneral, PanelProgramas, PanelChat
@@ -27,6 +28,11 @@ class Puente(QObject):
     respuesta = Signal(str)
     traza = Signal(object)
     razonamiento = Signal(str)
+    dictado = Signal(str)
+    wake_comando = Signal(str)
+    wake_confirmar = Signal(object)
+    wake_estado = Signal(str, str)
+    activacion_resultado = Signal(str)
     permiso_pedido = Signal(str, object)
 
 
@@ -34,6 +40,7 @@ class ZeraiApp(QObject):
     def __init__(self):
         super().__init__()
         self.config = cargar_configuracion()
+        paleta_qt.registrar_personalizado()
         self.nombre_tema = self.config.get("tema_interfaz", "Frutiger Aero")
         if self.nombre_tema not in M.TEMAS:
             self.nombre_tema = "Frutiger Aero"
@@ -43,8 +50,17 @@ class ZeraiApp(QObject):
         self.puente.respuesta.connect(self._on_respuesta)
         self.puente.traza.connect(self._on_traza)
         self.puente.razonamiento.connect(self._on_razonamiento)
+        self.puente.dictado.connect(self._confirmar_dictado)
+        self.puente.wake_comando.connect(self._wake_comando)
+        self.puente.wake_confirmar.connect(self._wake_confirmar)
+        self.puente.wake_estado.connect(self._wake_estado)
+        self.puente.activacion_resultado.connect(self._mostrar_activacion)
         self.puente.permiso_pedido.connect(self._ask_permiso)
         self._buf = ""
+        self.listener = None
+        self._escucha_activa = False
+        self._estado_wake = "inactivo"
+        self._ultimo_wake_cmd = ("", 0.0)
         self._construir()
         self.aplicar_tema(self.nombre_tema)
 
@@ -65,6 +81,17 @@ class ZeraiApp(QObject):
         self.tab_general.clic.connect(partial(self.toggle, "general"))
         self.tab_programas.clic.connect(partial(self.toggle, "programas"))
         self.tab_chat.clic.connect(partial(self.toggle, "chat"))
+        for nombre, tab in (("general", self.tab_general),
+                            ("programas", self.tab_programas),
+                            ("chat", self.tab_chat)):
+            tab.setContextMenuPolicy(Qt.CustomContextMenu)
+            tab.customContextMenuRequested.connect(
+                lambda pos, n=nombre: self._menu_cajon(n))
+        self._atajo_timer = QTimer(self)
+        self._atajo_timer.setInterval(200)
+        self._atajo_timer.timeout.connect(self._poll_atajo)
+        self._atajo_prev = False
+        self._atajo_timer.start()
 
         self.avatar = AvatarQt()
         self.avatar.move(60, scr.height() - 320)
@@ -156,6 +183,8 @@ class ZeraiApp(QObject):
         self.cajones["programas"][0].move(scr.width() - 348, 90)
         self.cajones["chat"][0].move(scr.width() // 2 - 170, scr.height() - 500)
         self.cajones["general"][1].avatar_cambiado.connect(self.avatar.cargar)
+        self.cajones["general"][1].escucha_cambiada.connect(self._set_escucha)
+        self.cajones["general"][1].probar_activacion.connect(self._probar_activacion)
         self.cajones["chat"][1].enviar.connect(self._enviar_chat)
         self.cajones["chat"][1].detener.connect(self._detener)
         self.cajones["chat"][1].separar.connect(self._toggle_separar_chat)
@@ -179,6 +208,17 @@ class ZeraiApp(QObject):
         self.overlay.show()
         self.maestro.show()
         self.avatar.show()
+        self.listener = None
+        self._escucha_activa = bool(self.config.get("escucha_continua_activa", False))
+        self._pintar_mic()
+        if self._escucha_activa:
+            QTimer.singleShot(600, lambda: self._set_escucha(True))
+        try:
+            from services.voice.voice_output import suscribirse_a_habla
+            suscribirse_a_habla(on_inicio=lambda: self._notificar_tts(True),
+                                on_fin=lambda: self._notificar_tts(False))
+        except Exception:
+            pass
 
     def _construir_quick(self):
         t = M.tok(self.nombre_tema)
@@ -222,6 +262,9 @@ class ZeraiApp(QObject):
                    ("sistema", "Sistema", partial(self._accion, "sistema")),
                    ("internet", "Internet", partial(self._accion, "internet")),
                    ("herramientas", "Herramientas", partial(self._accion, "herramientas")),
+                   ("captura", "Captura de pantalla", self._captura),
+                   ("orden", "Ordenar carpeta…", self._orden),
+                   ("hablar", "Hablar ahora (mic)", self._hablar_ahora),
                    ("ajustes2", "Ajustes", self.personalizar_show),
                    ("volver", "Volver", self._quick_ver_main)]
         for clave, texto, fn in main_ops:
@@ -278,7 +321,10 @@ class ZeraiApp(QObject):
         p = self.personalizar.raiz
         p.addWidget(M.titulo_glow("Tema", 13))
         self.combo_tema = QComboBox()
-        self.combo_tema.addItems(list(M.TEMAS))
+        temas = list(M.TEMAS)
+        if "Personalizado" not in temas:
+            temas.append("Personalizado")
+        self.combo_tema.addItems(temas)
         self.combo_tema.setCurrentText(self.nombre_tema)
         self.combo_tema.currentTextChanged.connect(self.aplicar_tema)
         p.addWidget(self.combo_tema)
@@ -294,13 +340,18 @@ class ZeraiApp(QObject):
         b_api = M.BotonGel("Configuración API", M.tok(self.nombre_tema)["tab"])
         b_api.clicked.connect(self._abrir_config_api)
         p.addWidget(b_api)
-        self.personalizar.resize(320, 240)
+        b_pal = M.BotonGel("Tema personalizado…", M.tok(self.nombre_tema)["tab"])
+        b_pal.clicked.connect(self._abrir_paleta)
+        p.addWidget(b_pal)
+        self.personalizar.resize(320, 280)
         scr = QGuiApplication.primaryScreen().geometry()
         self.personalizar.move(scr.width() // 2 - 160, 120)
 
     def toggle(self, nombre):
         v, _ = self.cajones[nombre]
         if v.isVisible():
+            if self.config.get(f"cajon_fijado_{nombre}", False):
+                return
             v.hide()
             if nombre == "chat":
                 self._chat_separado = False
@@ -311,9 +362,79 @@ class ZeraiApp(QObject):
             v.show()
             v.raise_()
 
+    def _cerrar_cajon(self, nombre):
+        self.config[f"cajon_fijado_{nombre}"] = False
+        guardar_configuracion(self.config)
+        v, _ = self.cajones[nombre]
+        v.hide()
+
+    def _menu_cajon(self, nombre):
+        v, _ = self.cajones[nombre]
+        m = QMenu()
+        visible = v.isVisible()
+        if visible:
+            m.addAction("Cerrar", lambda: self._cerrar_cajon(nombre))
+        else:
+            m.addAction("Abrir", lambda: self.toggle(nombre))
+        tamanos = [("Pequeña", (300, 380)), ("Mediana", (340, 460))]
+        tamanos.append(("Grande", (900, 640) if nombre == "chat" else (520, 640)))
+        sub = m.addMenu("Tamaño")
+        for etiqueta, tam in tamanos:
+            sub.addAction(etiqueta, lambda t=tam, n=nombre: self._tamano_cajon(n, t))
+        mov = m.addMenu("Mover")
+        mov.addAction("Izquierda", lambda n=nombre: self._mover_cajon(n, "izq"))
+        mov.addAction("Derecha", lambda n=nombre: self._mover_cajon(n, "der"))
+        mov.addAction("Abajo", lambda n=nombre: self._mover_cajon(n, "abajo"))
+        fijado = self.config.get(f"cajon_fijado_{nombre}", False)
+        m.addAction("Desfijar" if fijado else "Fijar",
+                    lambda n=nombre: self._alternar_fijar(n))
+        m.exec(QCursor.pos())
+
+    def _tamano_cajon(self, nombre, tam):
+        v, _ = self.cajones[nombre]
+        v.resize(*tam)
+        self._mover_cajon(nombre, "abajo" if nombre == "chat" else
+                          "der" if nombre == "programas" else "izq")
+
+    def _mover_cajon(self, nombre, lado):
+        v, _ = self.cajones[nombre]
+        scr = QGuiApplication.primaryScreen().availableGeometry()
+        w, h = v.width(), v.height()
+        if lado == "izq":
+            v.move(8, max(8, (scr.height() - h) // 2))
+        elif lado == "der":
+            v.move(scr.width() - w - 8, max(8, (scr.height() - h) // 2))
+        else:
+            v.move(max(8, (scr.width() - w) // 2), scr.height() - h - 40)
+        v.raise_()
+
+    def _alternar_fijar(self, nombre):
+        clave = f"cajon_fijado_{nombre}"
+        self.config[clave] = not self.config.get(clave, False)
+        guardar_configuracion(self.config)
+        if self.config[clave]:
+            v, _ = self.cajones[nombre]
+            v.show()
+            v.raise_()
+
+    def _poll_atajo(self):
+        import ctypes
+        u = ctypes.windll.user32
+        pulsado = all(u.GetAsyncKeyState(k) & 0x8000 for k in (0x11, 0x12, 0x20))
+        if pulsado and not self._atajo_prev:
+            if self.quick.isVisible():
+                self.quick.hide()
+            else:
+                self.quick_show()
+        self._atajo_prev = pulsado
+
     def _abrir_config_api(self):
         from view_qt.api_settings_qt import DialogoApiQt
         dlg = DialogoApiQt(self.nombre_tema)
+        dlg.exec()
+
+    def _abrir_paleta(self):
+        dlg = paleta_qt.DialogoPaleta(self.config, self.aplicar_tema)
         dlg.exec()
 
     def _nuevo_chat(self):
@@ -428,6 +549,66 @@ class ZeraiApp(QObject):
         elif kind == "herramientas":
             control_equipo._h_control_sistema({"accion": "taskmgr"})
 
+    def _captura(self):
+        def w():
+            from services.tools import control_equipo
+            self.puente.respuesta.emit(
+                control_equipo._h_control_sistema({"accion": "captura"}))
+        threading.Thread(target=w, daemon=True).start()
+
+    def _orden(self):
+        accion, ok = QInputDialog.getItem(
+            None, "Ordenar carpeta", "Acción:",
+            ["Ordenar carpeta…", "Deshacer última orden"], 0, False)
+        if not ok:
+            return
+        if accion.startswith("Deshacer"):
+            def w():
+                from services.tools import control_equipo
+                self.puente.respuesta.emit(
+                    control_equipo._h_organizar_archivos({"accion": "deshacer"}))
+            threading.Thread(target=w, daemon=True).start()
+            return
+        carpeta = QFileDialog.getExistingDirectory(
+            None, "Carpeta a ordenar", self.config.get("ruta_archivos", ""))
+        if not carpeta:
+            return
+        reglas, ok = QInputDialog.getMultiLineText(
+            None, "Reglas de organización",
+            "Reglas JSON (vacío = clasificar por tipo):", "")
+        if not ok:
+            return
+        def w():
+            from services.tools import control_equipo
+            self.puente.respuesta.emit(control_equipo._h_organizar_archivos(
+                {"carpeta": carpeta, "reglas": reglas or None}))
+        threading.Thread(target=w, daemon=True).start()
+
+    def _hablar_ahora(self):
+        def w():
+            import time
+            from services.voice import voice_input as vi
+            vi.iniciar_grabacion()
+            time.sleep(4)
+            audio = vi.detener_grabacion()
+            res = vi.procesar_audio(audio)
+            self.puente.dictado.emit((res or {}).get("texto", ""))
+        threading.Thread(target=w, daemon=True).start()
+
+    def _confirmar_dictado(self, texto):
+        if not texto:
+            QMessageBox.information(None, "Dictado", "No reconocí ningún mensaje.")
+            return
+        texto, ok = QInputDialog.getMultiLineText(
+            None, "Confirmar dictado", "Revisa y edita antes de enviar:", texto)
+        if not ok or not texto.strip():
+            return
+        if not self.cajones["chat"][0].isVisible():
+            self.toggle("chat")
+        self.cajones["chat"][1].append_user(texto)
+        es_codigo = self.quick_modo.currentText() == "Código"
+        self._enviar_chat(texto, es_codigo, [])
+
     def _ir_inicio(self):
         scr = QGuiApplication.primaryScreen().geometry()
         self.avatar.move(60, scr.height() - 320)
@@ -439,18 +620,133 @@ class ZeraiApp(QObject):
             self.avatar.show()
 
     def _toggle_escucha(self):
+        self._set_escucha(not getattr(self, "_escucha_activa", False))
+
+    def _set_escucha(self, activa):
+        activa = bool(activa)
+        self._escucha_activa = activa
+        self.config["escucha_continua_activa"] = activa
+        guardar_configuracion(self.config)
         try:
-            from services.voice import wake_word
-            activa = getattr(self, "_escucha_activa", False)
-            if activa:
-                getattr(wake_word, "detener_escucha", lambda: None)()
-            else:
-                getattr(wake_word, "iniciar_escucha", lambda: None)()
-            self._escucha_activa = not activa
-            self.o_mic.set_color(
-                M.tok(self.nombre_tema)["orb"] if self._escucha_activa else "#7a7a7a")
+            self.cajones["general"][1].ck_escucha.blockSignals(True)
+            self.cajones["general"][1].ck_escucha.setChecked(activa)
+            self.cajones["general"][1].ck_escucha.blockSignals(False)
         except Exception:
             pass
+        if activa:
+            self._iniciar_listener()
+        if self.listener is not None:
+            try:
+                self.listener.set_activo(activa)
+            except Exception:
+                pass
+        self._pintar_mic()
+
+    def _iniciar_listener(self):
+        if self.listener is not None:
+            return
+        try:
+            from services.voice.wake_word import WakeWordListener
+            self.listener = WakeWordListener(
+                on_comando=lambda texto: self.puente.wake_comando.emit(texto),
+                on_confirmar=lambda res: self.puente.wake_confirmar.emit(res),
+                on_estado=lambda estado, detalle="": self.puente.wake_estado.emit(estado, detalle))
+            self.listener.iniciar()
+        except Exception:
+            self.listener = None
+
+    def _notificar_tts(self, hablando):
+        if self.listener is not None:
+            try:
+                self.listener.notificar_tts(hablando)
+            except Exception:
+                pass
+
+    def _pintar_mic(self):
+        estado = getattr(self, "_estado_wake", "inactivo")
+        if not self._escucha_activa:
+            color = "#7a7a7a"
+        elif estado in ("error_modelo",):
+            color = "#B94A48"
+        elif estado in ("cargando_modelo",):
+            color = "#e0a458"
+        elif estado in ("capturando", "interrumpido"):
+            color = "#2f9e44"
+        else:
+            color = M.tok(self.nombre_tema)["orb"]
+        self.o_mic.set_color(color)
+        nombre = self.config.get("palabra_activacion") or self.config.get("nombre_ia", "Zerai")
+        self.o_mic.setToolTip(
+            f"Escucha continua ({estado}): di “{nombre}” + tu mensaje")
+
+    def _wake_comando(self, texto):
+        import time
+        from services.voice.wake_word import es_comando_repetible
+        ahora = time.monotonic()
+        repetible = es_comando_repetible(texto, self.config.get("programas", {}))
+        ultimo_texto, ultimo_tiempo = getattr(self, "_ultimo_wake_cmd", ("", 0.0))
+        if not repetible and texto == ultimo_texto and (ahora - ultimo_tiempo) < 25.0:
+            return
+        self._ultimo_wake_cmd = (texto, ahora)
+        if not self.cajones["chat"][0].isVisible():
+            self.toggle("chat")
+        self.cajones["chat"][1].append_user(texto)
+        self._enviar_chat(texto, False, [])
+
+    def _wake_confirmar(self, resultado):
+        texto = (resultado or {}).get("texto", "")
+        self._confirmar_dictado(texto)
+
+    def _wake_estado(self, estado, detalle):
+        self._estado_wake = estado
+        self._pintar_mic()
+        if estado in ("capturando", "interrumpido", "cargando_modelo", "error_modelo"):
+            self.quick_entrada.setPlaceholderText({
+                "capturando": "Te escucho… dicta tu mensaje",
+                "interrumpido": "Me detuve: te escucho",
+                "cargando_modelo": "Preparando escucha continua…",
+                "error_modelo": "Escucha continua no disponible",
+            }.get(estado, ""))
+
+    def _probar_activacion(self):
+        try:
+            self.cajones["general"][1]._guardar_identidad()
+            self.config = cargar_configuracion()
+        except Exception:
+            pass
+        if self.listener is not None:
+            try:
+                self.listener.set_activo(False)
+            except Exception:
+                pass
+        resultado = {"texto": "", "detectado": False}
+        from services.voice.wake_word import WakeWordListener
+        temp = WakeWordListener(
+            on_comando=lambda texto: resultado.update(texto=texto, detectado=True),
+            on_estado=lambda *_: None)
+        temp.iniciar(forzar_activo=True)
+
+        def w():
+            import time
+            time.sleep(10)
+            temp.detener()
+            texto = resultado["texto"]
+            if texto:
+                msg = f"Detectada. Comando: «{texto}»"
+            elif resultado["detectado"]:
+                msg = "Detectada sin comando."
+            else:
+                msg = "No detecté la palabra de activación."
+            self.puente.activacion_resultado.emit(msg)
+            if self._escucha_activa and self.listener is not None:
+                try:
+                    self.listener.set_activo(True)
+                except Exception:
+                    pass
+        threading.Thread(target=w, daemon=True).start()
+
+    def _mostrar_activacion(self, texto):
+        QMessageBox.information(None, "Prueba de activación", texto)
 
     def _cambiar_vista(self, delta):
         self._paso_vista = (getattr(self, "_paso_vista", 0) + int(delta)) % 4
@@ -468,6 +764,9 @@ class ZeraiApp(QObject):
             acrilico_qt.preparar_nativa(w, w.claro)
 
     def aplicar_tema(self, nombre):
+        if nombre == "Personalizado" and not paleta_qt.registrar_personalizado():
+            self._abrir_paleta()
+            return
         if nombre not in M.TEMAS:
             return
         self.nombre_tema = nombre

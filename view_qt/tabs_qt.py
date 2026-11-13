@@ -7,7 +7,7 @@ from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
                                QComboBox, QSlider, QTextEdit, QTextBrowser,
                                QScrollArea, QFileDialog, QMenu, QApplication,
-                               QListWidget, QCheckBox)
+                               QListWidget, QCheckBox, QMessageBox)
 
 from model.config_manager import cargar_configuracion, guardar_configuracion
 from view_qt import motor_aero as M
@@ -34,6 +34,10 @@ class _PanelBase(QWidget):
 
 class PanelGeneral(_PanelBase):
     avatar_cambiado = Signal()
+    mic_resultado = Signal(str)
+    voz_estado = Signal(str)
+    escucha_cambiada = Signal(bool)
+    probar_activacion = Signal()
 
     def __init__(self, nombre, parent=None):
         super().__init__(nombre, parent)
@@ -45,6 +49,8 @@ class PanelGeneral(_PanelBase):
         v = QVBoxLayout(inner)
         v.setSpacing(6)
         cfg = cargar_configuracion()
+        self.mic_resultado.connect(self._mostrar_mic)
+        self.voz_estado.connect(lambda txt: self.lbl_voz_estado.setText(txt))
 
         v.addWidget(_titulo("Perfil activo"))
         card = M.TarjetaCristal()
@@ -72,6 +78,14 @@ class PanelGeneral(_PanelBase):
         self._recargar_avatares()
         self.combo_avatar.currentTextChanged.connect(self._avatar)
         cav.addWidget(self.combo_avatar)
+        hb_imp = QHBoxLayout()
+        b_gif = M.BotonGel("Importar GIF", t["tab"], alto=24)
+        b_dir = M.BotonGel("Importar carpeta", t["tab"], alto=24)
+        b_gif.clicked.connect(lambda: self._importar_avatar(False))
+        b_dir.clicked.connect(lambda: self._importar_avatar(True))
+        hb_imp.addWidget(b_gif)
+        hb_imp.addWidget(b_dir)
+        cav.addLayout(hb_imp)
         cav.addWidget(QLabel("Tamaño del avatar"))
         self.slider_avatar = QSlider(Qt.Horizontal)
         self.slider_avatar.setRange(50, 200)
@@ -114,8 +128,20 @@ class PanelGeneral(_PanelBase):
         av = QVBoxLayout(adv)
         av.addWidget(_titulo("Voz de la IA"))
         self.combo_voz = QComboBox()
-        self._recargar_voces()
+        self._voces_listas = False
+        self.combo_voz.addItem(cfg.get("voz_tts", "default"))
         av.addWidget(self.combo_voz)
+        hb_voz = QHBoxLayout()
+        b_av = M.BotonGel("Actualizar", t["tab"], alto=24)
+        b_rv = M.BotonGel("Reparar", t["tab"], alto=24)
+        b_av.clicked.connect(self._actualizar_voces)
+        b_rv.clicked.connect(self._reparar_voces)
+        hb_voz.addWidget(b_av)
+        hb_voz.addWidget(b_rv)
+        av.addLayout(hb_voz)
+        self.lbl_voz_estado = QLabel("")
+        self.lbl_voz_estado.setWordWrap(True)
+        av.addWidget(self.lbl_voz_estado)
         for lbl, clave, mn, mx in (("Velocidad", "voz_velocidad", 50, 200),
                                    ("Tono", "voz_tono", -6, 6),
                                    ("Dinamismo", "voz_dinamismo", 0, 150)):
@@ -135,6 +161,7 @@ class PanelGeneral(_PanelBase):
         av.addWidget(_titulo("Escucha continua"))
         self.ck_escucha = QCheckBox("Activar escucha (di \"Zerai\" + mensaje)")
         self.ck_escucha.setChecked(bool(cfg.get("escucha_continua_activa", False)))
+        self.ck_escucha.toggled.connect(self.escucha_cambiada)
         av.addWidget(self.ck_escucha)
         self.combo_sens = QComboBox()
         self.combo_sens.addItems(["Baja", "Media", "Alta"])
@@ -145,12 +172,25 @@ class PanelGeneral(_PanelBase):
         av.addWidget(self.ed_palabra)
 
         av.addWidget(_titulo("Micrófono de entrada"))
+        hb_mic = QHBoxLayout()
         self.combo_mic = QComboBox()
-        self._recargar_mics()
-        av.addWidget(self.combo_mic)
+        self._mics_listos = False
+        self._mapa_mics = {"Predeterminado del sistema": None}
+        self.combo_mic.addItem(cfg.get("microfono_nombre") or "Predeterminado del sistema")
+        b_am = M.BotonGel("Actualizar", t["tab"], alto=24)
+        b_am.clicked.connect(self._recargar_mics)
+        hb_mic.addWidget(self.combo_mic, 1)
+        hb_mic.addWidget(b_am)
+        av.addLayout(hb_mic)
         b_pm = M.BotonGel("Probar micrófono (4s)", t["tab"], alto=24)
         b_pm.clicked.connect(self._probar_mic)
+        b_pvz = M.BotonGel("Configurar mi voz (6s)", t["tab"], alto=24)
+        b_pvz.clicked.connect(self._perfil_voz)
+        b_pa = M.BotonGel("Probar activación (10s)", t["tab"], alto=24)
+        b_pa.clicked.connect(self.probar_activacion)
         av.addWidget(b_pm)
+        av.addWidget(b_pvz)
+        av.addWidget(b_pa)
 
         av.addWidget(_titulo("Carpeta de trabajo"))
         hb_c = QHBoxLayout()
@@ -205,6 +245,11 @@ class PanelGeneral(_PanelBase):
         v.addStretch(1)
         scroll.setWidget(inner)
         lay.addWidget(scroll)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not self._voces_listas:
+            self._recargar_voces()
 
     def _recargar_perfiles(self):
         from model.config_manager import listar_perfiles
@@ -267,7 +312,13 @@ class PanelGeneral(_PanelBase):
         cfg["escucha_continua_activa"] = self.ck_escucha.isChecked()
         cfg["sensibilidad_wake"] = self.combo_sens.currentText()
         cfg["palabra_activacion"] = self.ed_palabra.text()
-        cfg["microfono_dispositivo"] = self.combo_mic.currentText()
+        nombre_mic = self.combo_mic.currentText()
+        if nombre_mic == "Predeterminado del sistema":
+            cfg["microfono_nombre"] = ""
+            cfg["microfono_dispositivo"] = None
+        else:
+            cfg["microfono_nombre"] = nombre_mic
+            cfg["microfono_dispositivo"] = getattr(self, "_mapa_mics", {}).get(nombre_mic)
         cfg["ruta_archivos"] = self.ed_carpeta.text()
         cfg["mensaje_exito"] = self.ed_msg_exito.text()
         cfg["mensaje_bateria"] = self.ed_msg_bateria.text()
@@ -277,52 +328,122 @@ class PanelGeneral(_PanelBase):
     def _recargar_voces(self):
         self.combo_voz.clear()
         try:
-            from services.voice.voice_output import listar_voces
-            voces = listar_voces()
+            from services.voice.voice_output import listar_voces_disponibles
+            voces = listar_voces_disponibles()
         except Exception:
             voces = []
         self.combo_voz.addItems(voces or ["default"])
         self.combo_voz.setCurrentText(cargar_configuracion().get("voz_tts", "default"))
+        self._voces_listas = True
+
+    def _actualizar_voces(self):
+        self._recargar_voces()
+        self.voz_estado.emit(f"{self.combo_voz.count()} voz/voz detectadas")
+
+    def _reparar_voces(self):
+        def w():
+            try:
+                from services.voice.voice_output import asegurar_piper_y_voz_default, reparar_voces_incompletas
+                ok = asegurar_piper_y_voz_default(lambda msg: self.voz_estado.emit(msg))
+                res = reparar_voces_incompletas(lambda msg: self.voz_estado.emit(msg))
+                self.voz_estado.emit(
+                    "Motor y voz listos" if ok else "No se pudo preparar la voz")
+                if res:
+                    self.voz_estado.emit("Reparadas: " + ", ".join(res))
+                self.voz_estado.emit("Listo")
+            except Exception as exc:
+                self.voz_estado.emit(f"Error al reparar: {exc}")
+        import threading
+        threading.Thread(target=w, daemon=True).start()
 
     def _recargar_mics(self):
+        cfg = cargar_configuracion()
+        self.combo_mic.blockSignals(True)
         self.combo_mic.clear()
-        ops = ["Salida predeterminada"]
+        self._mapa_mics = {"Predeterminado del sistema": None}
         try:
-            import sounddevice as sd
-            for i, d in enumerate(sd.query_devices()):
-                if d.get("max_input_channels", 0) > 0:
-                    ops.append(d["name"])
+            from services.voice.voice_input import listar_microfonos
+            mics = listar_microfonos()
         except Exception:
-            pass
-        self.combo_mic.addItems(ops)
-        self.combo_mic.setCurrentText(
-            cargar_configuracion().get("microfono_dispositivo", ops[0]))
+            mics = []
+        for m in mics or []:
+            nombre = str(m.get("nombre", "")).strip()
+            if nombre and nombre not in self._mapa_mics:
+                self._mapa_mics[nombre] = m.get("indice")
+        self.combo_mic.addItems(list(self._mapa_mics))
+        guardado = str(cfg.get("microfono_nombre") or "").strip()
+        if guardado in self._mapa_mics:
+            self.combo_mic.setCurrentText(guardado)
+        else:
+            self.combo_mic.setCurrentIndex(0)
+        self.combo_mic.blockSignals(False)
+        self._mics_listos = True
 
     def _probar_voz(self):
         self._guardar_identidad()
+        cfg = cargar_configuracion()
         def w():
             try:
                 from services.voice.voice_output import hablar
-                hablar("Hola, soy Zerai. Esta es una prueba de voz.")
-            except Exception:
-                pass
+                hablar("Hola, soy Zerai. Esta es una prueba de voz.",
+                       cfg.get("voz_tts"), float(cfg.get("voz_velocidad", 1.0)),
+                       float(cfg.get("voz_tono", 0)), float(cfg.get("voz_dinamismo", 1.0)))
+            except Exception as exc:
+                self.voz_estado.emit(f"Error de voz: {exc}")
+        import threading
+        threading.Thread(target=w, daemon=True).start()
+
+    def _perfil_voz(self):
+        def w():
+            try:
+                from services.voice.voice_input import enrolar_voz_usuario
+                ok = enrolar_voz_usuario(6.0)
+                self.mic_resultado.emit(
+                    "Perfil de voz guardado" if ok else "No se pudo guardar el perfil")
+            except Exception as exc:
+                self.mic_resultado.emit(f"Error de perfil de voz: {exc}")
         import threading
         threading.Thread(target=w, daemon=True).start()
 
     def _probar_mic(self):
         def w():
+            import time
             try:
-                from services.voice.voice_input import iniciar_grabacion, detener_grabacion, procesar_audio
-                iniciar_grabacion()
-                import time
+                from services.voice import voice_input as vi
+                vi.iniciar_grabacion()
                 time.sleep(4)
-                ruta = detener_grabacion()
-                texto = procesar_audio(ruta) if ruta else ""
-                self.lbl_estado_mic = texto or "(sin transcripción)"
+                audio = vi.detener_grabacion()
+                res = vi.procesar_audio(audio)
+                texto = (res or {}).get("texto", "")
+                self.mic_resultado.emit(texto or "(sin transcripción)")
             except Exception as exc:
-                self.lbl_estado_mic = f"error: {exc}"
+                self.mic_resultado.emit(f"Error de micrófono: {exc}")
         import threading
         threading.Thread(target=w, daemon=True).start()
+
+    def _mostrar_mic(self, texto):
+        QMessageBox.information(self, "Micrófono", texto)
+
+    def _importar_avatar(self, carpeta):
+        from model.avatar_assets import importar_avatar
+        base = Path(__file__).resolve().parents[1] / "resources" / "avatars"
+        if carpeta:
+            origen = QFileDialog.getExistingDirectory(self, "Carpeta del avatar")
+        else:
+            origen, _ = QFileDialog.getOpenFileName(self, "GIF del avatar", "",
+                                                    "GIF animado (*.gif)")
+        if not origen:
+            return
+        try:
+            nombre = importar_avatar(Path(origen), base)
+        except Exception as exc:
+            QMessageBox.critical(self, "Importar avatar", str(exc))
+            return
+        cfg = cargar_configuracion()
+        cfg["avatar_activo"] = nombre
+        guardar_configuracion(cfg)
+        self._recargar_avatares()
+        self.avatar_cambiado.emit()
 
     def _examinar_carpeta(self):
         d = QFileDialog.getExistingDirectory(self, "Carpeta de trabajo")
@@ -535,7 +656,8 @@ class PanelChat(_PanelBase):
             w.setToolTip(tip)
             w.setAccessibleName(tip)
         self.combo_sesiones = QComboBox()
-        self.combo_sesiones.currentTextChanged.connect(self._cargar_sesion)
+        self.combo_sesiones.activated.connect(self._seleccion_sesion)
+        self._historial_listo = False
         for w in (self.btn_voz, self.btn_detener, self.btn_agente,
                   self.btn_adjuntar, self.btn_separar, self.btn_config,
                   self.combo_sesiones):
@@ -548,15 +670,12 @@ class PanelChat(_PanelBase):
         lay.addLayout(hb)
         self._refrescar_sesiones()
 
-        split = QHBoxLayout()
+        self._split = QHBoxLayout()
         self.historial = QTextBrowser()
         self.historial.setOpenExternalLinks(False)
-        split.addWidget(self.historial, 3)
-        self.panel_agente = QTextBrowser()
-        self.panel_agente.setFixedWidth(220)
-        self.panel_agente.hide()
-        split.addWidget(self.panel_agente, 1)
-        lay.addLayout(split, 1)
+        self._split.addWidget(self.historial, 3)
+        self.panel_agente = None
+        lay.addLayout(self._split, 1)
         self.lbl_stream = QLabel("")
         self.lbl_stream.setWordWrap(True)
         self.lbl_stream.setStyleSheet(
@@ -595,8 +714,17 @@ class PanelChat(_PanelBase):
                 pass
         self.btn_voz.set_color(M.tok(self._nombre)["orb"] if cfg["voz_activada"] else "#7a7a7a")
 
+    def _asegurar_panel_agente(self):
+        if self.panel_agente is None:
+            self.panel_agente = QTextBrowser()
+            self.panel_agente.setFixedWidth(220)
+            self.panel_agente.hide()
+            self._split.addWidget(self.panel_agente, 1)
+        return self.panel_agente
+
     def _toggle_agente(self):
-        self.panel_agente.setVisible(not self.panel_agente.isVisible())
+        p = self._asegurar_panel_agente()
+        p.setVisible(not p.isVisible())
 
     def _adjuntar(self):
         rutas, _ = QFileDialog.getOpenFileNames(
@@ -621,14 +749,65 @@ class PanelChat(_PanelBase):
 
     def _refrescar_sesiones(self):
         from services.tools import cache_proyecto
+        self.combo_sesiones.blockSignals(True)
         self.combo_sesiones.clear()
         try:
             sesiones = cache_proyecto.listar_sesiones()
+            activa = cache_proyecto.sesion_activa_id()
         except Exception:
-            sesiones = []
-        for s in sesiones:
-            sid = s.get("id") if isinstance(s, dict) else s
-            self.combo_sesiones.addItem(str(sid))
+            sesiones, activa = [], ""
+        indice = 0
+        for i, s in enumerate(sesiones):
+            if isinstance(s, dict):
+                sid = str(s.get("id", ""))
+                titulo = str(s.get("titulo") or sid)
+            else:
+                sid = str(s)
+                titulo = sid
+            self.combo_sesiones.addItem(f"{titulo} · {sid}", sid)
+            if sid == activa:
+                indice = i
+        if self.combo_sesiones.count():
+            self.combo_sesiones.setCurrentIndex(indice)
+        self.combo_sesiones.blockSignals(False)
+        if self._historial_listo and self.combo_sesiones.count():
+            self._mostrar_historial(self.combo_sesiones.currentData())
+
+    def _seleccion_sesion(self, indice):
+        sid = self.combo_sesiones.itemData(indice)
+        if sid:
+            self._cargar_sesion(sid)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not self._historial_listo:
+            self._historial_listo = True
+            if self.combo_sesiones.count():
+                self._mostrar_historial(self.combo_sesiones.currentData())
+
+    def _mostrar_historial(self, sid):
+        if not sid or not hasattr(self, "historial"):
+            return
+        from services.tools import cache_proyecto
+        self.historial.clear()
+        if self.panel_agente is not None:
+            self.panel_agente.clear()
+        try:
+            mensajes = cache_proyecto.cargar_mensajes_sesion(sid)[-200:]
+        except Exception:
+            mensajes = []
+        for m in mensajes:
+            if m.get("rol") == "usuario":
+                self.append_user(m.get("texto", ""))
+            elif m.get("rol") == "ia":
+                self.append_ia(m.get("texto", ""))
+        try:
+            pensamiento = cache_proyecto.cargar_pensamiento_sesion(sid)
+        except Exception:
+            pensamiento = ""
+        if pensamiento:
+            self._asegurar_panel_agente().append(
+                "PENSAMIENTO: " + str(pensamiento)[:1000])
 
     def _cargar_sesion(self, sid):
         if not sid or not hasattr(self, "historial"):
@@ -639,7 +818,7 @@ class PanelChat(_PanelBase):
         except Exception:
             d = {}
         self.historial.clear()
-        for m in (d.get("mensajes") or []):
+        for m in (d.get("mensajes") or [])[-200:]:
             if m.get("rol") == "usuario":
                 self.append_user(m.get("texto", ""))
             elif m.get("rol") == "ia":
@@ -652,11 +831,12 @@ class PanelChat(_PanelBase):
         if d.get("parcial"):
             extra.append("PARCIAL: " + str(d["parcial"])[:300])
         if extra:
-            self.panel_agente.clear()
-            self.panel_agente.append("\n".join(extra))
+            p = self._asegurar_panel_agente()
+            p.clear()
+            p.append("\n".join(extra))
 
     def set_traza(self, evento):
-        self.panel_agente.append(str(evento))
+        self._asegurar_panel_agente().append(str(evento))
 
     def _enviar(self):
         texto = self.entrada.text().strip()
