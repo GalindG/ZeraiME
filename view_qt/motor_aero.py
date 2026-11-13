@@ -252,7 +252,7 @@ class TabLateral(QWidget):
     def __init__(self, texto, lado, t, parent=None, alto=560):
         super().__init__(parent)
         self._texto, self._lado, self._t = texto, lado, t
-        self.setFixedSize(100, alto)
+        self.setFixedSize(84, alto)
         self.setCursor(Qt.PointingHandCursor)
         self.setStyleSheet("background:transparent;")
 
@@ -324,7 +324,7 @@ class TabInferior(QWidget):
     def __init__(self, texto, t, parent=None):
         super().__init__(parent)
         self._texto, self._t = texto, t
-        self.setFixedSize(240, 56)
+        self.setFixedSize(200, 46)
         self.setCursor(Qt.PointingHandCursor)
         self.setStyleSheet("background:transparent;")
 
