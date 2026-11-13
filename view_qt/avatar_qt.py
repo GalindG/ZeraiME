@@ -5,18 +5,19 @@ gesto al hablar y globo de texto. QTimer detenido si está oculto (RAM/CPU).
 """
 
 import time
+from math import hypot
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal, QPoint
-from PySide6.QtGui import QPixmap, QImage, QCursor, QRegion
+from PySide6.QtCore import Qt, QTimer, Signal, QPoint, QRect
+from PySide6.QtGui import QGuiApplication, QPixmap, QImage, QCursor, QRegion
 from PySide6.QtWidgets import QWidget, QLabel, QVBoxLayout
 
 from model.avatar_assets import manifest, cargar_cuadros
 from model.config_manager import cargar_configuracion
+from utils.paths_utils import carpeta_datos
 
 RAIZ_AVATARES = Path(__file__).resolve().parents[1] / "resources" / "avatars"
-UMBRAL_LADO = 0.4
-UMBRAL_GIRO = 0.5
+ZONA_MIRADA = 0.22
 
 
 def _pixmap(img):
@@ -31,18 +32,19 @@ class Globo(QWidget):
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setContentsMargins(2, 2, 2, 2)
         self.lbl = QLabel("")
         self.lbl.setWordWrap(True)
         self.lbl.setStyleSheet(
             "background:rgba(30,60,90,200);color:#fff;border-radius:10px;"
-            "padding:8px;font-size:12px;")
+            "padding:5px;font-size:11px;")
+        self.lbl.setMaximumWidth(232)
         lay.addWidget(self.lbl)
-        self.resize(240, 90)
         self.hide()
 
     def mostrar(self, texto, pos):
         self.lbl.setText(texto)
+        self.adjustSize()
         self.move(pos)
         self.show()
         self.raise_()
@@ -64,16 +66,28 @@ class AvatarQt(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         self.label = QLabel()
         self.label.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.label.setAlignment(Qt.AlignCenter)
+        self.setMouseTracking(True)
+        self._sobre_sprite = False
+        self.limites_sprite = None
         lay.addWidget(self.label)
         self.globo = Globo("Frutiger Aero")
+        self._globo_timer = QTimer(self)
+        self._globo_timer.setSingleShot(True)
+        self._globo_timer.timeout.connect(self.globo.hide)
         self._tam = 200
         self._cache = {}
         self._lado = "derecha"
         self._hablando = False
         self._inicio = time.monotonic()
+        self._gesto = None
+        self._mirada = None
+        self._reducido = False
         self._indice = -1
         self._drag = None
         self._destino = None
+        self._llegada = None
         self._walk = QTimer(self)
         self._walk.setInterval(40)
         self._walk.timeout.connect(self._paso_caminar)
@@ -84,12 +98,10 @@ class AvatarQt(QWidget):
         self._restaurar_pos()
 
     def _limites(self):
-        from PySide6.QtGui import QGuiApplication
-        scr = QGuiApplication.screenAt(self.pos()) or QGuiApplication.primaryScreen()
-        return scr.availableGeometry()
+        return self.screen().availableGeometry()
 
-    def _ubicar(self, x, y):
-        a = self._limites()
+    def _ubicar(self, x, y, *, pantalla=None):
+        a = pantalla.availableGeometry() if pantalla else self._limites()
         x = max(a.x(), min(int(x), a.x() + a.width() - self.width()))
         y = max(a.y(), min(int(y), a.y() + a.height() - self.height()))
         return x, y
@@ -99,7 +111,8 @@ class AvatarQt(QWidget):
             cfg = cargar_configuracion()
             pos = cfg.get("avatar_pos") or cfg.get("avatar_posicion")
             if pos:
-                self.move(*self._ubicar(*pos))
+                pantalla = QGuiApplication.screenAt(QPoint(*pos))
+                self.move(*self._ubicar(*pos, pantalla=pantalla))
         except Exception:
             pass
 
@@ -112,9 +125,38 @@ class AvatarQt(QWidget):
         except Exception:
             pass
 
-    def caminar_hasta(self, x, y):
-        self._destino = self._ubicar(x, y)
-        self._walk.start()
+    def gesto(self, nombre):
+        if not self._reducido and nombre in (self._datos or {}).get("acciones", {}):
+            self._gesto = nombre
+            self._inicio = time.monotonic()
+            self._tick()
+
+    def caminar_hasta(self, x, y, *, al_llegar=None, pantalla=None):
+        destino = self._ubicar(x, y, pantalla=pantalla)
+        if self._walk.isActive() and destino == self._destino:
+            return
+        if al_llegar or not self._walk.isActive():
+            self._llegada = al_llegar
+        if self._reducido or not self.isVisible() or destino == (self.x(), self.y()):
+            self._walk.stop()
+            self._destino = None
+            self.move(*destino)
+            if al_llegar:
+                self.gesto(al_llegar)
+            return
+        dx = destino[0] - self.x()
+        if dx:
+            self._lado = "izquierda" if dx < 0 else "derecha"
+        self._destino = destino
+        acciones = (self._datos or {}).get("acciones", {})
+        if "caminar" in acciones:
+            # Cargar la secuencia antes de empezar a desplazar la ventana.
+            self._cuadros("caminar", self._lado)
+        if not self._walk.isActive():
+            self._gesto = None
+            self._inicio = time.monotonic()
+            self._walk.start()
+        self._tick()
 
     def _paso_caminar(self):
         if not self._destino:
@@ -123,26 +165,50 @@ class AvatarQt(QWidget):
         cx, cy = self.x(), self.y()
         tx, ty = self._destino
         dx, dy = tx - cx, ty - cy
-        if abs(dx) + abs(dy) < 6:
+        distancia = hypot(dx, dy)
+        paso = max(4, round(self._tam * 0.048))
+        if distancia <= paso:
+            self.move(tx, ty)
             self._walk.stop()
+            self._destino = None
+            if self._llegada:
+                self.gesto(self._llegada)
+            self._llegada = None
+            self._tick()
             return
-        step = 14
-        nx = cx + (step if dx > 0 else -step) if abs(dx) > step else tx
-        ny = cy + (step if dy > 0 else -step) if abs(dy) > step else ty
-        self.move(nx, ny)
+        self.move(round(cx + dx * paso / distancia), round(cy + dy * paso / distancia))
 
     def moveEvent(self, e):
         super().moveEvent(e)
+        if self.globo.isVisible():
+            self.globo.move(self._pos_globo())
         self.geometria.emit()
+
+    def rect_sprite(self):
+        pix = self.label.pixmap()
+        if pix and self.limites_sprite:
+            pos = self.label.mapToGlobal(QPoint(
+                (self.label.width() - pix.width()) // 2,
+                (self.label.height() - pix.height()) // 2))
+            return self.limites_sprite.translated(pos)
+        return self.frameGeometry()
+
+    def _actualizar_hover(self, sobre):
+        if sobre != self._sobre_sprite:
+            self._sobre_sprite = sobre
+            self.hover.emit(sobre)
 
     def _carpeta_datos(self):
         cfg = cargar_configuracion()
         nombre = cfg.get("avatar_activo") or "Zerai_Mini"
         for base in (Path(cfg.get("avatar_dir", "")) if cfg.get("avatar_dir") else None,
-                     RAIZ_AVATARES / nombre,
-                     Path.home() / "AppData" / "Roaming" / "ZeraiME" / "avatares" / nombre):
+                     Path(carpeta_datos("avatares")) / nombre,
+                     RAIZ_AVATARES / nombre):
             if base and (Path(base) / "avatar.json").is_file():
-                datos = manifest(base)
+                try:
+                    datos = manifest(base)
+                except (OSError, ValueError):
+                    continue
                 if datos:
                     return Path(base), datos
         return None, None
@@ -151,11 +217,17 @@ class AvatarQt(QWidget):
         carpeta, datos = self._carpeta_datos()
         self._carpeta, self._datos = carpeta, datos
         self._cache.clear()
+        self._indice = -1
+        self.limites_sprite = None
+        self._gesto = None
+        self._mirada = None
         if not datos:
             self.label.setText("Zerai")
             return
+        config = cargar_configuracion()
+        self._reducido = bool(config.get("movimiento_reducido"))
         try:
-            v = float(cargar_configuracion().get("avatar_escala", 1.0))
+            v = float(config.get("avatar_escala", 1.0))
             if v > 2.5:
                 v = v / 100.0
             coef = min(2.0, max(0.5, v))
@@ -164,15 +236,29 @@ class AvatarQt(QWidget):
         self._tam = max(80, int(200 * coef))
         self._fps_interval = 1 / max(1, min(5, int(datos.get("fps", 5))))
         self.resize(self._tam, self._tam)
+        self.move(*self._ubicar(self.x(), self.y()))
         self.setMask(QRegion(0, 0, self._tam, self._tam))
         self._tick()
 
     def _cuadros(self, accion, lado):
+        if self._datos["tipo"] == "gif":
+            accion, lado = "reposo", "derecha"
         key = (accion, lado)
         if key not in self._cache:
-            frames = cargar_cuadros(self._carpeta, self._datos, accion,
-                                    self._tam, lado=lado)
-            self._cache[key] = [_pixmap(f) for f in frames]
+            try:
+                frames = cargar_cuadros(self._carpeta, self._datos, accion, self._tam, lado=lado)
+            except (OSError, ValueError):
+                if accion == "reposo" and lado == "derecha":
+                    raise
+                return self._cuadros("reposo", "derecha")
+            self._cache[key] = []
+            for frame in frames:
+                caja = frame.getchannel("A").getbbox()
+                limites = None
+                if caja:
+                    x0, y0, x1, y1 = caja
+                    limites = QRect(x0, y0, x1 - x0, y1 - y0)
+                self._cache[key].append((_pixmap(frame), limites))
             while len(self._cache) > 6:
                 self._cache.pop(next(iter(self._cache)))
         return self._cache[key]
@@ -181,54 +267,83 @@ class AvatarQt(QWidget):
         self._tam = max(80, int(200 * pct / 100))
         self.cargar()
 
-    def hablar_iniciar(self, texto=""):
+    def _pos_globo(self):
+        zona = self._limites()
+        figura = self.rect_sprite()
+        ancho, alto = self.globo.width(), self.globo.height()
+        x = figura.right() + 6
+        if x + ancho > zona.right() + 1:
+            x = figura.left() - ancho - 6
+        max_x = zona.right() + 1 - ancho
+        max_y = zona.bottom() + 1 - alto
+        return QPoint(max(zona.x(), min(x, max_x)), max(zona.y(), min(figura.y(), max_y)))
+
+    def decir(self, texto):
+        if texto and self.isVisible():
+            self.globo.mostrar(texto, self.pos())
+            self.globo.move(self._pos_globo())
+            self._globo_timer.start(5500)
+
+    def hablar_iniciar(self):
         self._hablando = True
-        self._inicio = time.monotonic()
-        if texto:
-            self.globo.mostrar(texto, self.mapToGlobal(QPoint(self.width() + 6, 0)))
+        if not self._walk.isActive() and not self._gesto:
+            self._inicio = time.monotonic()
+        self._tick()
 
     def hablar_detener(self):
         self._hablando = False
-        self.globo.hide()
+        self._tick()
 
     def _tick(self):
         if not self.isVisible() or not self._datos:
             return
         centro = self.mapToGlobal(QPoint(self.width() // 2, self.height() // 2))
-        cur = QCursor.pos()
-        dx = (cur.x() - centro.x()) / max(1, self.width() * 2)
-        if dx < -UMBRAL_LADO:
-            self._lado = "izquierda"
-        elif dx > UMBRAL_LADO:
-            self._lado = "derecha"
-        if self._hablando:
+        ahora = time.monotonic()
+        dx = QCursor.pos().x() - centro.x()
+        umbral = self.width() * ZONA_MIRADA
+        if self._walk.isActive() and not self._reducido:
+            accion = "caminar"
+        elif self._gesto and not self._reducido:
+            accion = self._gesto
+        elif self._hablando and not self._reducido:
             accion = "hablar"
-            try:
-                cuadros = self._cuadros(accion, self._lado)
-            except Exception:
-                cuadros = self._cuadros("reposo", self._lado)
-            t = time.monotonic() - self._inicio
-            idx = int(t / self._fps_interval) % max(1, len(cuadros))
         else:
             accion = "reposo"
-            cuadros = self._cuadros("reposo", self._lado)
-            t = time.monotonic() - self._inicio
-            if self._datos.get("mirada") and len(cuadros) >= 4:
-                if dx < -UMBRAL_GIRO:
-                    idx = self._datos.get("cuadro_mirada_izquierda", 0)
-                elif dx > UMBRAL_GIRO:
-                    idx = self._datos.get("cuadro_mirada_derecha", 3)
-                else:
-                    idx = 2 if (t % 4.3 > 4.1) else 1
+            if self._datos.get("mirada") and not self._reducido:
+                if dx < -umbral:
+                    self._lado = self._mirada = "izquierda"
+                elif dx > umbral:
+                    self._lado = self._mirada = "derecha"
+                elif abs(dx) < umbral * 0.65:
+                    self._mirada = None
+        cuadros = self._cuadros(accion, self._lado)
+        idx = int((ahora - self._inicio) / self._fps_interval)
+        if self._gesto == accion and idx >= len(cuadros):
+            self._gesto = None
+            self._inicio = ahora
+            self._tick()
+            return
+        if self._reducido:
+            idx = min(1, len(cuadros) - 1)
+        elif accion == "reposo" and self._datos.get("mirada") and len(cuadros) >= 4:
+            if self._mirada:
+                idx = self._datos.get(f"cuadro_mirada_{self._mirada}", 3)
             else:
-                idx = min(1, len(cuadros) - 1)
-        idx = idx % max(1, len(cuadros))
-        if idx != self._indice or not self.label.pixmap():
-            self._indice = idx
-            self.label.setPixmap(cuadros[idx])
+                idx = 2 if ahora % 4.3 > 4.0 else 1
+        elif accion == "reposo" and self._datos["tipo"] == "atlas":
+            idx = min(1, len(cuadros) - 1)
+        idx %= len(cuadros)
+        clave = (accion, self._lado, idx)
+        if clave != self._indice or not self.label.pixmap():
+            self._indice = clave
+            pixmap, self.limites_sprite = cuadros[idx]
+            self.label.setPixmap(pixmap)
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
+            self._walk.stop()
+            self._destino = None
+            self._llegada = None
             self._drag = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
         elif e.button() == Qt.RightButton:
             self.clic_derecho.emit()
@@ -237,7 +352,9 @@ class AvatarQt(QWidget):
     def mouseMoveEvent(self, e):
         if self._drag is not None and e.buttons() & Qt.LeftButton:
             nx, ny = e.globalPosition().toPoint() - self._drag
-            self.move(*self._ubicar(nx, ny))
+            pantalla = QGuiApplication.screenAt(e.globalPosition().toPoint())
+            self.move(*self._ubicar(nx, ny, pantalla=pantalla))
+        self._actualizar_hover(self.rect_sprite().contains(e.globalPosition().toPoint()))
         super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, e):
@@ -248,27 +365,35 @@ class AvatarQt(QWidget):
         super().mouseReleaseEvent(e)
 
     def mouseDoubleClickEvent(self, e):
-        self.doble_clic.emit()
+        if e.button() == Qt.LeftButton:
+            self.doble_clic.emit()
+        elif e.button() == Qt.RightButton:
+            self.clic_derecho.emit()
         super().mouseDoubleClickEvent(e)
 
     def enterEvent(self, e):
-        self.hover.emit(True)
+        self._actualizar_hover(self.rect_sprite().contains(e.globalPosition().toPoint()))
         super().enterEvent(e)
 
     def leaveEvent(self, e):
-        self.hover.emit(False)
+        self._actualizar_hover(False)
         super().leaveEvent(e)
 
     def hideEvent(self, e):
         self._timer.stop()
+        self._walk.stop()
+        self._destino = None
+        self._llegada = None
+        self._gesto = None
+        self._globo_timer.stop()
         self.globo.hide()
+        self._actualizar_hover(False)
         super().hideEvent(e)
 
     def _aplicar_region(self):
         try:
             import ctypes
-            from PySide6.QtGui import QGuiApplication
-            dpr = QGuiApplication.primaryScreen().devicePixelRatioF() or 1.0
+            dpr = self.devicePixelRatioF() or 1.0
             geo = self.geometry()
             rgn = ctypes.windll.gdi32.CreateRectRgn(
                 0, 0, int(geo.width() * dpr) + 1, int(geo.height() * dpr) + 1)
@@ -285,3 +410,4 @@ class AvatarQt(QWidget):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._aplicar_region()
+        self.geometria.emit()

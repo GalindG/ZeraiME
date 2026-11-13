@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QCursor
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
                                QComboBox, QSlider, QTextEdit, QTextBrowser,
                                QScrollArea, QFileDialog, QMenu, QApplication,
                                QListWidget, QCheckBox, QMessageBox)
@@ -53,11 +53,14 @@ class PanelGeneral(_PanelBase):
         super().__init__(nombre, parent)
         t = M.tok(nombre)
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(4)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         inner = QWidget()
         v = QVBoxLayout(inner)
-        v.setSpacing(6)
+        v.setContentsMargins(3, 3, 3, 3)
+        v.setSpacing(4)
         cfg = cargar_configuracion()
         self.mic_resultado.connect(self._mostrar_mic)
         self.voz_estado.connect(lambda txt: self.lbl_voz_estado.setText(txt))
@@ -128,7 +131,7 @@ class PanelGeneral(_PanelBase):
         card_p = M.TarjetaCristal()
         cp = QVBoxLayout(card_p)
         self.ed_personalidad = QTextEdit(cfg.get("personalidad", ""))
-        self.ed_personalidad.setFixedHeight(90)
+        self.ed_personalidad.setFixedHeight(64)
         cp.addWidget(self.ed_personalidad)
         v.addWidget(card_p)
         b_guardar = M.BotonGel("Guardar y aplicar", t["tab"])
@@ -528,6 +531,8 @@ class PanelProgramas(_PanelBase):
         super().__init__(nombre, parent)
         t = M.tok(nombre)
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(4)
         lay.addWidget(_titulo("Agregar nuevo programa"))
         self.ed_alias = QLineEdit()
         self.ed_alias.setPlaceholderText("Nombre corto (ej. godot, edge, discord)")
@@ -636,26 +641,29 @@ class PanelChat(_PanelBase):
         self._ultimo_user = ""
         self._ultima_respuesta = ""
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(1, 1, 1, 1)
+        lay.setSpacing(4)
         hb = QHBoxLayout()
-        hb.setSpacing(4)
+        hb.setSpacing(3)
         self.combo_modo = QComboBox()
         self.combo_modo.addItems(["Chat", "Código"])
+        self.combo_modo.setFixedWidth(65)
         self.chk_api = QComboBox()
         self.chk_api.addItems(["Local", "API"])
+        self.chk_api.setFixedWidth(55)
         hb.addWidget(self.combo_modo)
         hb.addWidget(self.chk_api)
-        hb.addStretch(1)
-        self.btn_voz = M.Orbe("speaker", t["orb"], 26)
+        self.btn_voz = M.Orbe("speaker", t["orb"], 20)
         self.btn_voz.clicked.connect(self._toggle_voz)
-        self.btn_detener = M.Orbe("stop", "#c0392b", 26)
+        self.btn_detener = M.Orbe("stop", "#c0392b", 20)
         self.btn_detener.clicked.connect(self.detener.emit)
-        self.btn_agente = M.Orbe("panel", t["orb"], 26)
+        self.btn_agente = M.Orbe("panel", t["orb"], 20)
         self.btn_agente.clicked.connect(self._toggle_agente)
-        self.btn_adjuntar = M.Orbe("clip", t["orb"], 26)
+        self.btn_adjuntar = M.Orbe("clip", t["orb"], 20)
         self.btn_adjuntar.clicked.connect(self._adjuntar)
-        self.btn_separar = M.Orbe("expand", t["orb"], 26)
+        self.btn_separar = M.Orbe("expand", t["orb"], 20)
         self.btn_separar.clicked.connect(self.separar.emit)
-        self.btn_config = M.Orbe("gear", t["orb"], 26)
+        self.btn_config = M.Orbe("gear", t["orb"], 20)
         self.btn_config.clicked.connect(self.config_api.emit)
         for w, tip in ((self.btn_voz, "Voz de Zerai: activar/silenciar"),
                        (self.btn_detener, "Detener generación"),
@@ -666,18 +674,24 @@ class PanelChat(_PanelBase):
             w.setToolTip(tip)
             w.setAccessibleName(tip)
         self.combo_sesiones = QComboBox()
+        self.combo_sesiones.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_sesiones.setMinimumContentsLength(5)
+        hb.addWidget(self.combo_sesiones, 1)
         self.combo_sesiones.activated.connect(self._seleccion_sesion)
         self._historial_listo = False
-        for w in (self.btn_voz, self.btn_detener, self.btn_agente,
-                  self.btn_adjuntar, self.btn_separar, self.btn_config,
-                  self.combo_sesiones):
-            hb.addWidget(w)
-        self.btn_menu_sup = M.BotonGel("⋯", t["tab"], alto=24)
-        self.btn_menu_sup.setFixedWidth(34)
+        self.btn_menu_sup = M.BotonGel("⋯", t["tab"])
+        self.btn_menu_sup.setFixedWidth(25)
         self.btn_menu_sup.setToolTip("Menú del chat: nuevo, copiar, regenerar, bloques, permisos")
         self.btn_menu_sup.clicked.connect(self._menu_sup)
         hb.addWidget(self.btn_menu_sup)
         lay.addLayout(hb)
+        iconos = QHBoxLayout()
+        iconos.setSpacing(4)
+        for w in (self.btn_voz, self.btn_detener, self.btn_agente,
+                  self.btn_adjuntar, self.btn_separar, self.btn_config):
+            iconos.addWidget(w)
+        iconos.addStretch()
+        lay.addLayout(iconos)
         self._refrescar_sesiones()
 
         self._split = QHBoxLayout()
@@ -697,8 +711,8 @@ class PanelChat(_PanelBase):
         lay.addWidget(self.lbl_chips)
 
         hb2 = QHBoxLayout()
-        self.btn_menu_ent = M.BotonGel("⋯", t["tab"], alto=28)
-        self.btn_menu_ent.setFixedWidth(34)
+        self.btn_menu_ent = M.BotonGel("⋯", t["tab"])
+        self.btn_menu_ent.setFixedWidth(25)
         self.btn_menu_ent.setToolTip("Modo código, constructor, investigar, imagen, archivos, depurador")
         self.btn_menu_ent.clicked.connect(self._menu_ent)
         hb2.addWidget(self.btn_menu_ent)
@@ -706,7 +720,6 @@ class PanelChat(_PanelBase):
         self.entrada.setPlaceholderText("Escríbele a Zerai...")
         self.entrada.returnPressed.connect(self._enviar)
         b_send = M.BotonGel("Enviar", t["tab"])
-        b_send.setFixedWidth(80)
         b_send.clicked.connect(self._enviar)
         hb2.addWidget(self.entrada, 1)
         hb2.addWidget(b_send)
@@ -727,7 +740,8 @@ class PanelChat(_PanelBase):
     def _asegurar_panel_agente(self):
         if self.panel_agente is None:
             self.panel_agente = QTextBrowser()
-            self.panel_agente.setFixedWidth(220)
+            self.panel_agente.setMinimumWidth(80)
+            self.panel_agente.setMaximumWidth(175)
             self.panel_agente.hide()
             self._split.addWidget(self.panel_agente, 1)
         return self.panel_agente

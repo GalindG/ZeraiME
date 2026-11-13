@@ -26,8 +26,8 @@ class VentanaAero(QWidget):
         self.setWindowFlags(flags)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.raiz = QVBoxLayout(self)
-        self.raiz.setContentsMargins(12, 12, 12, 12)
-        self.raiz.setSpacing(6)
+        self.raiz.setContentsMargins(7, 7, 7, 7)
+        self.raiz.setSpacing(4)
 
     @property
     def claro(self):

@@ -190,9 +190,9 @@ Referencia en [`view/entrada_avatar.py`](../view/entrada_avatar.py), `actualizar
 
 1. Pasar sobre la silueta visible muestra una burbuja discreta, redondeada, con contorno transparente y el tema activo. Aparece sin tomar el foco de la app que el usuario esté usando. Un clic posterior permite escribir. Usar límites de la figura, incluyendo transparencias del sprite donde se pueda.
 2. Ubicar a la derecha de Zerai cuando quepa, a la izquierda cuando falte espacio y limitar x/y al área de trabajo. El mismo posicionamiento se actualiza cuando **se arrastra el avatar**, camina, cambia de tamaño o cambia de monitor. El globo también se recoloca. En Qt conectar una señal de geometría del avatar o su `moveEvent`/`resizeEvent` a la colocación del overlay. `quick_show` por sí sola solo calcula una posición al abrir.
-3. Pasar el cursor del avatar al editor sin que desaparezca. Mantener una tolerancia de salida y sostenerlo mientras haya foco, texto, menú desplegado, permiso o ejecución. Evitar que Esc vuelva a abrirlo de inmediato mientras el cursor siga sobre la figura.
+3. Pasar el cursor del avatar al editor sin que desaparezca. Dar una breve tolerancia al cruzar el espacio entre ambos. Al salir del avatar y de la burbuja, plegarla aunque tenga un borrador o el menú desplegado. El borrador reaparece en el siguiente hover. Evitar que Esc o × la vuelvan a abrir de inmediato mientras el cursor siga sobre la figura.
 4. Editor de una línea inicial que crece hasta seis y después desplaza internamente. Al crecer aparece **×** y se mantiene mientras se escribe. **Enter** envía, **Mayús + Enter** inserta línea, **Esc** y **×** pliegan conservando borrador.
-5. Tres controles compactos **Chat/Código**, **Acción**, **API/Local**, con ancho suficiente. Código ordinario desde esta entrada es **Simple**. **Constructor** abre Preguntar y transfiere el borrador. **Revisar archivo** abre Preguntar en Simple y su selector de adjuntos. Clic derecho abre el mismo menú compacto junto al avatar. Doble clic puede abrir Preguntar.
+5. El hover muestra solo el editor y **×**. El primer clic derecho sobre Zerai despliega opciones debajo y el segundo vuelve al campo compacto. Ambos estados se pliegan cuando el cursor sale. **Chat/Código** y **API/Local** se muestran en las opciones. Código desde la burbuja usa **Simple**. **Preguntar** lleva el borrador al cuadro completo. Doble clic también puede abrir Preguntar.
 
 ### Movimiento B · Zerai acompaña al cuadro completo
 
@@ -309,6 +309,12 @@ Mantener una validación de parámetros común para herramientas textuales y nat
 | Q15 | Volumen, pantalla, CMD, búsqueda y orden reversible. | Volumen informa nivel; pantalla pide permiso; CMD informa código; búsqueda muestra resultados; orden restaura desde el diario. |
 | Q16 | Cambiar tema con ventanas abiertas y una petición escrita. | Colores y efectos se actualizan; el borrador y el funcionamiento se conservan. Personalizado puede aplicarse, deshacerse y restaurarse. |
 | Q17 | Constructor API con fallo de arranque y captura. | Guarda error, repara y verifica. La captura corresponde a la ventana del proyecto. Cierra procesos y conserva evidencia. |
+
+### Criterios de tamaño y animación añadidos tras la Fase 4
+
+- Mantener cristal y colores de Aero con dimensiones compactas en píxeles lógicos de Qt. Referencias de la implementación: burbuja inicial de 246 × 34; menú contextual de 246 × 84; Cuadro rápido vacío de 360 × 150; cajones de 308 × 370; pestañas laterales de 28 × 156 e inferior de 90 × 26. El contenido largo crece hasta el límite de su editor o se desplaza. Ampliar Chat queda como acción explícita.
+- Ampliar Q02 y Q05 con el ciclo completo: hover → clic derecho → segundo clic derecho → salir. Comprobar que Cerrar, × y Esc pliegan y conservan el borrador. **Preguntar abre el Cuadro rápido** (ventana independiente); se pliega con Cerrar, × o Esc.
+- Verificar que el desplazamiento activo usa la secuencia caminar orientada hacia el destino y que pasa a abrir al llegar a Preguntar. Comprobar que las poses de izquierda/derecha mantienen su cuadro final, mientras la mirada central puede parpadear. Probar también hablar, saludo, molestia, búsqueda, código, orden, volumen, éxito y error.
 
 Usar como referencia `tests/test_chat_ui.py`, `tests/test_session_runtime.py`, `tests/test_generation_runtime.py`, `tests/test_avatar_y_orden.py`, `tests/test_acciones_windows.py`, `tests/test_escritorio.py`, `tests/test_acceptance_regressions.py` y `run/acceptance_panel.py`. Los recorridos históricos de UI prueban principalmente Tk. Agregar pruebas Qt para las conexiones nuevas y un recorrido Windows con el acceso directo. Las pruebas con mocks sirven para casos deterministas y deben distinguirse de las comprobaciones de ventana, audio o proveedor en vivo.
 

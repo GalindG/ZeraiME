@@ -11,7 +11,7 @@ from functools import lru_cache
 
 from PySide6.QtCore import Qt, QRectF, QPointF, QSize, Signal
 from PySide6.QtGui import (QPainter, QColor, QLinearGradient, QRadialGradient,
-                           QPen, QFont, QPainterPath, QPolygonF)
+                           QPen, QFont, QFontMetrics, QPainterPath, QPolygonF)
 from PySide6.QtWidgets import QWidget, QPushButton
 
 RADIO_VENTANA = 14
@@ -187,7 +187,10 @@ def pill_paint(p, rect, a, b, texto, estado="normal", size=11):
     p.setBrush(Qt.NoBrush)
     p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), r, r)
     p.setPen(QColor(0, 0, 0, 90))
-    p.setFont(QFont("Segoe UI", size, QFont.Bold))
+    fuente = QFont("Segoe UI")
+    fuente.setBold(True)
+    fuente.setPixelSize(size)
+    p.setFont(fuente)
     p.drawText(rect.adjusted(0, 1, 0, 1), Qt.AlignCenter, texto)
     p.setPen(QColor("#ffffff"))
     p.drawText(rect, Qt.AlignCenter, texto)
@@ -216,12 +219,21 @@ class Orbe(QPushButton):
 
 
 class Pill(QPushButton):
-    def __init__(self, texto, a, b, parent=None, alto=30, size=11):
+    def __init__(self, texto, a, b, parent=None, alto=23, size=11):
         super().__init__(texto, parent)
         self._a, self._b, self._size = a, b, size
         self.setFixedHeight(alto)
         self.setCursor(Qt.PointingHandCursor)
         self.setStyleSheet("background:transparent;border:none;")
+
+    def sizeHint(self):
+        fuente = QFont("Segoe UI")
+        fuente.setBold(True)
+        fuente.setPixelSize(self._size)
+        return QSize(QFontMetrics(fuente).horizontalAdvance(self.text()) + 16, self.height())
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
 
     def paintEvent(self, e):
         p = QPainter(self)
@@ -265,19 +277,20 @@ def glass_panel(p, rect, t, radio=RADIO_VENTANA, vidrio=None):
 
 
 class TabLateral(QWidget):
-    """Pestaña de cristal pegada al borde: orbe arriba, texto rotado, chevron, iconos."""
+    """Pestaña de cristal con orbe, texto rotado y chevron."""
 
     clic = Signal()
 
-    def __init__(self, texto, lado, t, parent=None, alto=560):
+    def __init__(self, texto, lado, t, parent=None, alto=156):
         super().__init__(parent)
         self._texto, self._lado, self._t = texto, lado, t
-        self.setFixedSize(84, alto)
+        self.setFixedSize(28, alto)
         self.setCursor(Qt.PointingHandCursor)
         self.setStyleSheet("background:transparent;")
 
     def mousePressEvent(self, e):
-        self.clic.emit()
+        if e.button() == Qt.LeftButton:
+            self.clic.emit()
         super().mousePressEvent(e)
 
     def paintEvent(self, e):
@@ -285,56 +298,32 @@ class TabLateral(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height()
-        inner = 26  # margen del lado pegado al borde (queda fuera de pantalla)
-        if self._lado == "left":
-            body = QRectF(-inner, 0, w + inner - 14, h)
-        else:
-            body = QRectF(14, 0, w + inner - 14, h)
+        izq = self._lado == "left"
+        body = QRectF(-8 if izq else 3, 1, w + 5, h - 2)
         g = QLinearGradient(body.left(), 0, body.right(), 0)
         g.setColorAt(0, _c(t["tab_hi"], 230))
         g.setColorAt(0.5, _c(t["tab"], 200))
         g.setColorAt(1, _c(t["tab_lo"], 230))
         p.setPen(Qt.NoPen)
         p.setBrush(g)
-        p.drawRoundedRect(body, 16, 16)
-        # protuberancia con chevron en el borde interior
-        cy = h / 2
-        px = body.right() if self._lado == "left" else body.left()
-        dirn = 1 if self._lado == "left" else -1
-        notch = QPolygonF([QPointF(px, cy - 26), QPointF(px + 14 * dirn, cy - 12),
-                           QPointF(px + 14 * dirn, cy + 12), QPointF(px, cy + 26)])
-        p.setBrush(_c(t["tab"], 220))
-        p.drawPolygon(notch)
+        p.drawRoundedRect(body, 9, 9)
         p.setPen(QPen(_c(t["borde_ext"], 160), 1))
         p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(body.adjusted(0.5, 0.5, -0.5, -0.5), 16, 16)
-        # orbe superior
-        orb_paint(p, QRectF(w / 2 - 20 + (-6 if self._lado == "left" else 6), 14, 40, 40), t["orb"])
-        # texto rotado centrado
+        p.drawRoundedRect(body.adjusted(0.5, 0.5, -0.5, -0.5), 9, 9)
+        centro = w / 2 + (-1 if izq else 1)
+        orb_paint(p, QRectF(centro - 7, 10, 14, 14), t["orb"])
         p.save()
-        p.translate(w / 2 + (-6 if self._lado == "left" else 6), h / 2)
-        p.rotate(-90 if self._lado == "left" else 90)
+        p.translate(centro, h / 2)
+        p.rotate(-90 if izq else 90)
         p.setPen(_c(t.get("tab_texto", t["texto"])))
-        p.setFont(QFont("Segoe UI", 13, QFont.Bold))
-        p.drawText(QRectF(-h / 2, -14, h, 28), Qt.AlignCenter, self._texto.upper())
+        fuente = QFont("Segoe UI")
+        fuente.setBold(True)
+        fuente.setPixelSize(11)
+        p.setFont(fuente)
+        p.drawText(QRectF(-h / 2, -9, h, 18), Qt.AlignCenter, self._texto)
         p.restore()
-        # iconos inferiores
-        bx = w / 2 + (-6 if self._lado == "left" else 6)
-        icon(p, "win", bx, h - 96, 26)
-        icon(p, "globe", bx, h - 56, 26)
-        icon(p, "gear", bx, h - 24, 24)
-        # chevron
-        p.setPen(QPen(_c(t["texto"]), 2.5))
-        if self._lado == "left":
-            p.drawLine(QPointF(px + 4, cy - 6), QPointF(px + 10, cy))
-            p.drawLine(QPointF(px + 10, cy), QPointF(px + 4, cy + 6))
-        else:
-            p.drawLine(QPointF(px - 4, cy - 6), QPointF(px - 10, cy))
-            p.drawLine(QPointF(px - 10, cy), QPointF(px - 4, cy + 6))
-        # destellos
-        flare(p, body.right() - 4 if self._lado == "left" else body.left() + 4, 18, 12, t["flare"])
-        flare(p, px + 10 * dirn, cy - 20, 9, t["flare"])
-        flare(p, body.right() - 6 if self._lado == "left" else body.left() + 6, h - 8, 10, t["flare"])
+        icon(p, "right" if izq else "left", centro, h - 15, 10)
+        flare(p, w - 5 if izq else 5, 9, 6, t["flare"])
         p.end()
 
 
@@ -344,12 +333,13 @@ class TabInferior(QWidget):
     def __init__(self, texto, t, parent=None):
         super().__init__(parent)
         self._texto, self._t = texto, t
-        self.setFixedSize(200, 46)
+        self.setFixedSize(90, 26)
         self.setCursor(Qt.PointingHandCursor)
         self.setStyleSheet("background:transparent;")
 
     def mousePressEvent(self, e):
-        self.clic.emit()
+        if e.button() == Qt.LeftButton:
+            self.clic.emit()
         super().mousePressEvent(e)
 
     def paintEvent(self, e):
@@ -357,7 +347,7 @@ class TabInferior(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height()
-        body = QRectF(0, 6, w, h + 20)
+        body = QRectF(0, 1, w, h + 10)
         g = QLinearGradient(body.topLeft(), body.bottomLeft())
         g.setColorAt(0, _c(t["tab_hi"], 235))
         g.setColorAt(0.5, _c(t["tab"], 210))
@@ -365,7 +355,7 @@ class TabInferior(QWidget):
         p.setPen(Qt.NoPen)
         p.setBrush(g)
         p.drawRoundedRect(body, 14, 14)
-        cap = QRectF(4, 8, w - 8, 16)
+        cap = QRectF(4, 3, w - 8, 8)
         cg = QLinearGradient(cap.topLeft(), cap.bottomLeft())
         cg.setColorAt(0, QColor(255, 255, 255, 180))
         cg.setColorAt(1, QColor(255, 255, 255, 20))
@@ -374,10 +364,13 @@ class TabInferior(QWidget):
         p.setPen(QPen(_c(t["borde_ext"], 170), 1))
         p.setBrush(Qt.NoBrush)
         p.drawRoundedRect(body.adjusted(0.5, 0.5, -0.5, -0.5), 14, 14)
-        icon(p, "chat", 34, 26, 22)
+        icon(p, "chat", 20, 14, 13)
         p.setPen(_c(t.get("tab_texto", t["texto"])))
-        p.setFont(QFont("Segoe UI", 12, QFont.Bold))
-        p.drawText(QRectF(52, 6, w - 60, 40), Qt.AlignVCenter | Qt.AlignLeft, self._texto)
+        fuente = QFont("Segoe UI")
+        fuente.setBold(True)
+        fuente.setPixelSize(11)
+        p.setFont(fuente)
+        p.drawText(QRectF(33, 1, w - 39, h - 1), Qt.AlignVCenter | Qt.AlignLeft, self._texto)
         p.end()
 
 
@@ -394,7 +387,7 @@ def actual():
 
 
 class BotonGel(Pill):
-    def __init__(self, texto, color, parent=None, alto=28, size=11, peligro=False):
+    def __init__(self, texto, color, parent=None, alto=22, size=11, peligro=False):
         if peligro:
             a, b = "#e08a88", "#B94A48"
         else:
@@ -402,7 +395,7 @@ class BotonGel(Pill):
         super().__init__(texto, a, b, parent, alto, size)
 
 
-def titulo_glow(texto, size=14):
+def titulo_glow(texto, size=12):
     from PySide6.QtWidgets import QLabel, QGraphicsDropShadowEffect
     l = QLabel(texto)
     l.setStyleSheet(f"font-size:{size}px;font-weight:bold;background:transparent;color:{actual()['texto']};")
@@ -436,19 +429,23 @@ def qss(nombre):
     fondo_ed = "rgba(255,255,255,190)" if claro else "rgba(10,20,16,190)"
     texto = t["texto"]
     return f"""
-    QWidget {{ color:{texto}; font-family:'Segoe UI'; font-size:12px; background:transparent; }}
-    QLabel {{ background:transparent; color:{texto}; font-size:12px; }}
+    QWidget {{ color:{texto}; font-family:'Segoe UI'; font-size:11px; background:transparent; }}
+    QLabel {{ background:transparent; color:{texto}; font-size:11px; }}
     QLineEdit, QTextEdit, QPlainTextEdit, QComboBox {{
-        background:{fondo_ed}; color:{texto}; font-size:12px;
-        border:1px solid {t['borde_ext']}; border-radius:6px; padding:4px 8px;
+        background:{fondo_ed}; color:{texto};
+        border:1px solid {t['borde_ext']}; border-radius:5px; padding:2px 5px;
         selection-background-color:{t['tab']};
     }}
     QLineEdit:focus, QTextEdit:focus, QComboBox:focus {{ border:2px solid {t['orb']}; }}
-    QComboBox::drop-down {{ border:none; width:20px; }}
+    QComboBox::drop-down {{ border:none; width:15px; }}
     QComboBox QAbstractItemView {{ background:{'#eaf6ff' if claro else '#10201a'}; color:{texto};
-        selection-background-color:{t['tab']}; font-size:12px; }}
+        selection-background-color:{t['tab']}; }}
     QTextBrowser {{ background:{'rgba(255,255,255,160)' if claro else 'rgba(255,255,255,26)'};
-        border:1px solid {t['borde_ext']}; border-radius:8px; font-size:12px; }}
+        border:1px solid {t['borde_ext']}; border-radius:6px; }}
+    QMenu {{ background:{'#edf7ff' if claro else '#182124'}; padding:3px;
+        border:1px solid {t['borde_ext']}; }}
+    QMenu::item {{ padding:4px 16px 4px 8px; }}
+    QMenu::item:selected {{ background:{t['tab']}; color:white; }}
     QSlider::groove:horizontal {{ height:6px; background:rgba(0,0,0,60); border:1px solid {t['borde_int']}; border-radius:3px; }}
     QSlider::handle:horizontal {{ background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 {t['tab_hi']},stop:1 {t['tab']});
         width:14px; height:14px; margin:-5px 0; border-radius:7px; border:1px solid {t['borde_int']}; }}
@@ -462,6 +459,6 @@ def qss(nombre):
     QScrollBar:horizontal {{ background:transparent; height:6px; }}
     QScrollBar::handle:horizontal {{ background:{t['borde_ext']}; border-radius:3px; min-width:24px; }}
     QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width:0; }}
-    QCheckBox, QRadioButton {{ color:{texto}; background:transparent; font-size:12px; }}
+    QCheckBox, QRadioButton {{ color:{texto}; background:transparent; }}
     QToolTip {{ background:{'#eaf6ff' if claro else '#10201a'}; color:{texto}; border:1px solid {t['borde_ext']}; font-size:11px; }}
     """

@@ -42,10 +42,11 @@ for tema in ("Frutiger Aero", "Aero Dark", "Aero Violet"):
     snap(safe + "_paneles")
     for v, _ in z.cajones.values():
         v.hide()
-    z.quick_show(); z._quick_ver_main()
+    z.quick_show()
     snap(safe + "_quick")
-    z._quick_ver_mas()
+    z._menu_acciones(z.quick_accion)
     snap(safe + "_quick_mas")
+    z._acciones.hide()
     z.quick.hide()
     z.personalizar_show()
     snap(safe + "_personalizar")

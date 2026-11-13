@@ -10,11 +10,11 @@ from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QObject, Signal, QTimer, QEvent
-from PySide6.QtGui import QGuiApplication, QCursor
+from PySide6.QtGui import QGuiApplication, QCursor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
                                QMessageBox, QApplication, QComboBox, QSlider,
                                QProgressBar, QMenu, QFileDialog, QInputDialog,
-                               QTextEdit, QTextBrowser)
+                               QTextEdit, QTextBrowser, QSizePolicy)
 
 from model.config_manager import cargar_configuracion, guardar_configuracion
 from view_qt import motor_aero as M
@@ -23,6 +23,22 @@ from view_qt import paleta_qt
 from view_qt.ventana_qt import VentanaAero
 from view_qt.avatar_qt import AvatarQt
 from view_qt.tabs_qt import PanelGeneral, PanelProgramas, PanelChat
+
+CAJON_COMPACTO = (308, 370)
+CHAT_AMPLIADO = (720, 510)
+
+
+def ajustar_editor(editor, alto_inicial):
+    documento = editor.document()
+    documento.documentLayout().documentSize()
+    bloque = documento.begin()
+    lineas = 0
+    while bloque.isValid() and lineas < 6:
+        lineas += max(1, bloque.layout().lineCount())
+        bloque = bloque.next()
+    alto = alto_inicial + (min(6, max(1, lineas)) - 1) * editor.fontMetrics().lineSpacing()
+    editor.setFixedHeight(alto)
+    editor.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded if lineas >= 6 else Qt.ScrollBarAlwaysOff)
 
 
 class Puente(QObject):
@@ -34,6 +50,7 @@ class Puente(QObject):
     wake_comando = Signal(str)
     wake_confirmar = Signal(object)
     wake_estado = Signal(str, str)
+    voz = Signal(bool)
     activacion_resultado = Signal(str)
     permiso_pedido = Signal(str, object)
 
@@ -56,6 +73,7 @@ class ZeraiApp(QObject):
         self.puente.wake_comando.connect(self._wake_comando)
         self.puente.wake_confirmar.connect(self._wake_confirmar)
         self.puente.wake_estado.connect(self._wake_estado)
+        self.puente.voz.connect(self._notificar_tts)
         self.puente.activacion_resultado.connect(self._mostrar_activacion)
         self.puente.permiso_pedido.connect(self._ask_permiso)
         self._buf = ""
@@ -74,12 +92,14 @@ class ZeraiApp(QObject):
         self.overlay.setAttribute(Qt.WA_TranslucentBackground, True)
         self.overlay.setGeometry(scr)
 
-        self.tab_general = M.TabLateral("General", "left", t, self.overlay, alto=440)
-        self.tab_programas = M.TabLateral("Programas", "right", t, self.overlay, alto=440)
+        self.tab_general = M.TabLateral("General", "left", t, self.overlay)
+        self.tab_programas = M.TabLateral("Programas", "right", t, self.overlay)
         self.tab_chat = M.TabInferior("Chat", t, self.overlay)
-        self.tab_general.move(-10, scr.height() // 2 - 220)
-        self.tab_programas.move(scr.width() - 74, scr.height() // 2 - 220)
-        self.tab_chat.move(scr.width() // 2 - 100, scr.height() - 42)
+        self.tab_general.move(0, (scr.height() - self.tab_general.height()) // 2)
+        self.tab_programas.move(scr.width() - self.tab_programas.width(),
+                                (scr.height() - self.tab_programas.height()) // 2)
+        self.tab_chat.move((scr.width() - self.tab_chat.width()) // 2,
+                           scr.height() - self.tab_chat.height())
         self.tab_general.clic.connect(partial(self.toggle, "general"))
         self.tab_programas.clic.connect(partial(self.toggle, "programas"))
         self.tab_chat.clic.connect(partial(self.toggle, "chat"))
@@ -96,35 +116,29 @@ class ZeraiApp(QObject):
         self._atajo_timer.start()
 
         self.avatar = AvatarQt()
-        self.avatar.move(60, scr.height() - 320)
+        if not (self.config.get("avatar_pos") or self.config.get("avatar_posicion")):
+            self._ir_inicio()
         self._quick_anclado = False
+        self._avatar_antes_quick = None
         self.avatar.geometria.connect(self._recolocar_quick)
         self.avatar.hover.connect(self._hover_avatar)
         self._construir_burbuja()
         self.avatar.doble_clic.connect(lambda: self.quick_show(anclado=True))
-        self.avatar.clic_derecho.connect(lambda: self.quick_show(anclado=True))
+        self.avatar.clic_derecho.connect(self._alternar_menu_burbuja)
         self._quick_move_timer = QTimer(self)
         self._quick_move_timer.setSingleShot(True)
         self._quick_move_timer.setInterval(160)
         self._quick_move_timer.timeout.connect(self._zerai_junto_quick)
-        try:
-            from services.voice.voice_output import establecer_callbacks_animacion
-            establecer_callbacks_animacion(
-                on_inicio=lambda: self.avatar.hablar_iniciar(),
-                on_fin=lambda: self.avatar.hablar_detener())
-        except Exception:
-            pass
-
         self.maestro = VentanaAero(self.nombre_tema)
         m = self.maestro.raiz
-        m.setContentsMargins(8, 8, 8, 8)
-        m.setSpacing(4)
+        m.setContentsMargins(6, 6, 6, 6)
+        m.setSpacing(3)
         hb = QHBoxLayout()
         hb.setSpacing(4)
-        self.o_mic = M.Orbe("mic", t["orb"], 32)
-        self.o_play = M.Orbe("play", t["orb"], 26)
-        self.o_gear = M.Orbe("gear", t["orb"], 26)
-        self.o_close = M.Orbe("close", "#c0392b", 26)
+        self.o_mic = M.Orbe("mic", t["orb"], 24)
+        self.o_play = M.Orbe("play", t["orb"], 21)
+        self.o_gear = M.Orbe("gear", t["orb"], 21)
+        self.o_close = M.Orbe("close", "#c0392b", 21)
         hb.addWidget(self.o_mic)
         hb.addWidget(self.o_play)
         hb.addWidget(self.o_gear)
@@ -137,25 +151,25 @@ class ZeraiApp(QObject):
         self.nivel_mic.hide()
         hb2 = QHBoxLayout()
         hb2.setSpacing(4)
-        self.o_left = M.Orbe("left", t["orb"], 32)
-        self.o_star = M.Orbe("star", t["orb"], 56)
-        self.o_right = M.Orbe("right", t["orb"], 32)
+        self.o_left = M.Orbe("left", t["orb"], 22)
+        self.o_star = M.Orbe("star", t["orb"], 38)
+        self.o_right = M.Orbe("right", t["orb"], 22)
         hb2.addWidget(self.o_left)
         hb2.addWidget(self.o_star, 0, Qt.AlignCenter)
         hb2.addWidget(self.o_right)
         m.addLayout(hb2)
         hb3 = QHBoxLayout()
-        self.b_preguntar = M.Pill("Preguntar", t["pill_a"], t["pill_a"])
-        self.b_inicio = M.Pill("Iniciar", t["pill_b"], t["pill_b"])
+        self.b_preguntar = M.Pill("Preguntar", t["pill_a"], t["pill_a"], alto=22)
+        self.b_inicio = M.Pill("Inicio", t["pill_b"], t["pill_b"], alto=22)
         hb3.addWidget(self.b_preguntar)
         hb3.addWidget(self.b_inicio)
         m.addLayout(hb3)
         self.o_close.clicked.connect(QApplication.instance().quit)
         self.o_min_action = self.maestro.hide
-        self.b_preguntar.clicked.connect(self.quick_show)
+        self.b_preguntar.clicked.connect(self.abrir_cuadro_rapido)
         self.b_inicio.clicked.connect(self._ir_inicio)
         self.o_mic.clicked.connect(self._toggle_escucha)
-        self.o_play.clicked.connect(self.quick_show)
+        self.o_play.clicked.connect(self.abrir_cuadro_rapido)
         self.o_gear.clicked.connect(self.personalizar_show)
         self.o_left.clicked.connect(lambda: self._cambiar_vista(-1))
         self.o_right.clicked.connect(lambda: self._cambiar_vista(1))
@@ -181,11 +195,11 @@ class ZeraiApp(QObject):
             v = VentanaAero(self.nombre_tema)
             cont = panel(self.nombre_tema)
             v.raiz.addWidget(cont)
-            v.resize(340, 460)
+            v.resize(*CAJON_COMPACTO)
             self.cajones[nombre] = (v, cont)
         self.cajones["general"][0].move(8, 90)
-        self.cajones["programas"][0].move(scr.width() - 348, 90)
-        self.cajones["chat"][0].move(scr.width() // 2 - 170, scr.height() - 500)
+        self.cajones["programas"][0].move(scr.right() - CAJON_COMPACTO[0] - 8, 90)
+        self._mover_cajon("chat", "abajo")
         self.cajones["general"][1].avatar_cambiado.connect(self.avatar.cargar)
         self.cajones["general"][1].escucha_cambiada.connect(self._set_escucha)
         self.cajones["general"][1].probar_activacion.connect(self._probar_activacion)
@@ -194,7 +208,7 @@ class ZeraiApp(QObject):
         self.cajones["chat"][1].separar.connect(self._toggle_separar_chat)
         chatp = self.cajones["chat"][1]
         chatp.chk_api.currentTextChanged.connect(
-            lambda v: self._set_api(self._rol_ui(), v == "API"))
+            lambda v: self._set_api(self._rol_ui(chatp.combo_modo), v == "API"))
         chatp.combo_modo.currentTextChanged.connect(lambda _: self._sync_api_labels())
         chatp.config_api.connect(self._abrir_config_api)
         chatp.nuevo_chat.connect(self._nuevo_chat)
@@ -219,106 +233,255 @@ class ZeraiApp(QObject):
             QTimer.singleShot(600, lambda: self._set_escucha(True))
         try:
             from services.voice.voice_output import suscribirse_a_habla
-            suscribirse_a_habla(on_inicio=lambda: self._notificar_tts(True),
-                                on_fin=lambda: self._notificar_tts(False))
+            suscribirse_a_habla(on_inicio=lambda: self.puente.voz.emit(True),
+                                on_fin=lambda: self.puente.voz.emit(False))
         except Exception:
             pass
 
     def _construir_burbuja(self):
         t = M.tok(self.nombre_tema)
         self.burbuja = VentanaAero(self.nombre_tema)
+        self.burbuja.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.burbuja.setFixedWidth(246)
         b = self.burbuja.raiz
-        b.setContentsMargins(8, 8, 8, 8)
-        b.setSpacing(4)
+        b.setContentsMargins(6, 5, 6, 5)
+        b.setSpacing(3)
+        fila = QHBoxLayout()
+        fila.setSpacing(3)
         self.burbuja_entrada = QTextEdit()
+        self.burbuja_entrada.setAcceptRichText(False)
+        self.burbuja_entrada.document().setDocumentMargin(2)
         self.burbuja_entrada.setPlaceholderText("Escríbele a Zerai…")
-        self.burbuja_entrada.setFixedHeight(44)
+        self.burbuja_entrada.setFixedHeight(24)
+        self.burbuja_entrada.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.burbuja_entrada.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.burbuja_entrada.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.burbuja_entrada.installEventFilter(self)
-        b.addWidget(self.burbuja_entrada)
-        hb = QHBoxLayout()
-        b_env = M.BotonGel("Enviar", t["tab"], alto=24)
-        b_amp = M.BotonGel("Ampliar", t["tab"], alto=24)
-        b_env.clicked.connect(self._burbuja_enviar)
-        b_amp.clicked.connect(self._burbuja_ampliar)
-        hb.addWidget(b_env)
-        hb.addWidget(b_amp)
-        hb.addStretch(1)
-        b.addLayout(hb)
-        self.burbuja.resize(300, 110)
-        self.burbuja.hide()
+        self.burbuja_entrada.textChanged.connect(self._altura_burbuja)
+        fila.addWidget(self.burbuja_entrada, 1)
+        cerrar = M.Orbe("close", t["tab"], 17)
+        cerrar.setToolTip("Plegar y conservar el borrador")
+        cerrar.setAccessibleName("Plegar mensaje")
+        cerrar.clicked.connect(self._plegar_burbuja)
+        fila.addWidget(cerrar, 0, Qt.AlignTop)
+        b.addLayout(fila)
+        self.burbuja_menu = QWidget()
+        opciones = QVBoxLayout(self.burbuja_menu)
+        opciones.setContentsMargins(0, 0, 0, 0)
+        opciones.setSpacing(3)
+        self.burbuja_modo = QComboBox()
+        self.burbuja_modo.addItems(["Chat", "Código"])
+        self.burbuja_modo.currentTextChanged.connect(lambda _: self._sync_api_labels())
+        self.burbuja_api = M.BotonGel("Local", t["tab"], alto=21)
+        self.burbuja_api.clicked.connect(self._alternar_api_burbuja)
+        self.burbuja_volumen = M.BotonGel("Volumen", t["tab"], alto=21)
+        self.burbuja_volumen.clicked.connect(self._volumen_burbuja)
+        self.burbuja_constructor = M.BotonGel("Constructor", t["tab"], alto=21)
+        self.burbuja_constructor.clicked.connect(lambda: self._burbuja_ampliar(constructor=True))
+        self.burbuja_constructor.hide()
+        self.burbuja_acciones = M.BotonGel("Más acciones", t["tab"], alto=21)
+        self.burbuja_acciones.clicked.connect(lambda: self._menu_acciones(self.burbuja_acciones))
+        ampliar = M.BotonGel("Preguntar", t["tab"], alto=21)
+        ampliar.clicked.connect(self._burbuja_ampliar)
+        cerrar_menu = M.BotonGel("Cerrar", t["tab"], alto=21)
+        cerrar_menu.clicked.connect(self._plegar_burbuja)
+        primera = QHBoxLayout()
+        segunda = QHBoxLayout()
+        for layout, widgets in ((primera, (self.burbuja_modo, self.burbuja_api,
+                                             self.burbuja_volumen, self.burbuja_constructor)),
+                                (segunda, (ampliar, self.burbuja_acciones, cerrar_menu))):
+            layout.setSpacing(3)
+            for widget in widgets:
+                layout.addWidget(widget, 1)
+            opciones.addLayout(layout)
+        b.addWidget(self.burbuja_menu)
+        self.burbuja_menu.hide()
+        self.burbuja_aviso = QLabel("")
+        self.burbuja_aviso.setWordWrap(True)
+        self.burbuja_aviso.hide()
+        b.addWidget(self.burbuja_aviso)
+        self._burbuja_bloqueada = False
+        self._burbuja_pide_volumen = False
+        self.burbuja_modo.currentTextChanged.connect(self._actualizar_menu_burbuja)
         self._burbuja_in = QTimer(self)
         self._burbuja_in.setSingleShot(True)
         self._burbuja_in.setInterval(150)
         self._burbuja_in.timeout.connect(self._mostrar_burbuja)
         self._burbuja_out = QTimer(self)
         self._burbuja_out.setSingleShot(True)
-        self._burbuja_out.setInterval(500)
+        self._burbuja_out.setInterval(280)
         self._burbuja_out.timeout.connect(self._ocultar_burbuja)
+        self.burbuja_escape = QShortcut(QKeySequence("Esc"), self.burbuja)
+        self.burbuja_escape.setContext(Qt.WidgetWithChildrenShortcut)
+        self.burbuja_escape.activated.connect(self._plegar_burbuja)
 
     def _hover_avatar(self, sobre):
         if sobre:
             self._burbuja_out.stop()
-            self._burbuja_in.start()
+            if not self._burbuja_bloqueada:
+                self._burbuja_in.start()
         else:
+            self._burbuja_bloqueada = False
             self._burbuja_in.stop()
             self._burbuja_out.start()
 
     def _mostrar_sin_activar(self, w):
+        import sys
+        if sys.platform != "win32":
+            w.show()
+            return
         import ctypes
+        from ctypes import wintypes
         hwnd = int(w.winId())
         u = ctypes.windll.user32
-        estilo = u.GetWindowLongW(hwnd, -20)
-        u.SetWindowLongW(hwnd, -20, estilo | 0x08000000)
+        estilo = u.GetWindowLongW(wintypes.HWND(hwnd), -20)
+        u.SetWindowLongW(wintypes.HWND(hwnd), -20, estilo | 0x08000000)
         try:
             w.show()
             w.raise_()
         finally:
-            u.SetWindowLongW(hwnd, -20, estilo)
+            u.SetWindowLongW(wintypes.HWND(hwnd), -20, estilo)
 
     def _junto_burbuja(self):
-        scr = QGuiApplication.primaryScreen().availableGeometry()
-        ax = self.avatar.x() + self.avatar.width() + 8
-        if ax + self.burbuja.width() > scr.right():
-            ax = max(scr.x(), self.avatar.x() - self.burbuja.width() - 8)
-        ay = max(scr.y(), min(self.avatar.y() - 20, scr.bottom() - self.burbuja.height()))
-        return ax, ay
+        return self._junto_avatar(self.burbuja)
+
+    def _ajustar_burbuja(self):
+        self.burbuja.raiz.activate()
+        self.burbuja.resize(self.burbuja.width(), self.burbuja.raiz.sizeHint().height())
+        self.burbuja.move(*self._junto_burbuja())
+
+    def _altura_burbuja(self):
+        ajustar_editor(self.burbuja_entrada, 24)
+        self._ajustar_burbuja()
 
     def _mostrar_burbuja(self):
-        if self.quick.isVisible():
+        if self.quick.isVisible() or not self.avatar.isVisible() or self._burbuja_bloqueada:
             return
-        self.burbuja.move(*self._junto_burbuja())
+        self._ajustar_burbuja()
+        if self.burbuja.isVisible():
+            return
         self._mostrar_sin_activar(self.burbuja)
 
     def _ocultar_burbuja(self):
-        if self.burbuja.underMouse():
+        cursor = QCursor.pos()
+        if self.avatar.isVisible() and (self.avatar.rect_sprite().contains(cursor) or any(
+                w.isVisible() and w.frameGeometry().contains(cursor)
+                for w in (self.burbuja, self._acciones))):
             return
+        self._cerrar_burbuja()
+
+    def _cerrar_burbuja(self):
+        self._burbuja_in.stop()
+        self._burbuja_out.stop()
+        if self._acciones.parentWidget() is self.burbuja and self._acciones.isVisible():
+            self._acciones.hide()
         self.burbuja.hide()
+        self.burbuja_menu.hide()
+        self.burbuja_aviso.hide()
+
+    def _plegar_burbuja(self):
+        self._burbuja_bloqueada = self.avatar.rect_sprite().contains(QCursor.pos())
+        self._cerrar_burbuja()
+
+    def _alternar_menu_burbuja(self):
+        if self.quick.isVisible():
+            self.quick.hide()
+        self._burbuja_bloqueada = False
+        self._burbuja_in.stop()
+        self._burbuja_out.stop()
+        self.burbuja_menu.setVisible(self.burbuja_menu.isHidden())
+        self._mostrar_burbuja()
+
+    def _alternar_api_burbuja(self):
+        rol = self._rol_ui(self.burbuja_modo)
+        self._set_api(rol, not self.config.get("modo_api_" + rol, False))
+
+    def _actualizar_menu_burbuja(self, modo):
+        self._burbuja_pide_volumen = False
+        self.burbuja_entrada.setPlaceholderText("Escríbele a Zerai…")
+        codigo = modo == "Código"
+        self.burbuja_constructor.setVisible(codigo)
+        self.burbuja_volumen.setVisible(not codigo)
+        self._ajustar_burbuja()
+
+    def _volumen_burbuja(self):
+        self._burbuja_pide_volumen = True
+        self.burbuja_entrada.setPlaceholderText("Nivel 40, +10 o -10")
+        self.burbuja.activateWindow()
+        self.burbuja_entrada.setFocus()
+
+    def _aviso_burbuja(self, texto):
+        self.burbuja_aviso.setText(texto)
+        self.burbuja_aviso.setVisible(bool(texto))
+        self._ajustar_burbuja()
 
     def _burbuja_enviar(self):
         texto = self.burbuja_entrada.toPlainText().strip()
         if not texto:
             return
+        es_codigo = self.burbuja_modo.currentText() == "Código"
+        if self._burbuja_pide_volumen or not es_codigo:
+            from services.windows_actions import interpretar_volumen
+            try:
+                volumen = interpretar_volumen(texto, solo_cantidad=self._burbuja_pide_volumen)
+                if volumen is not None:
+                    from services.tools.control_equipo import _h_volumen
+                    resultado = _h_volumen(volumen)
+                    if resultado.startswith("OK"):
+                        self._burbuja_pide_volumen = False
+                        self.burbuja_entrada.setPlaceholderText("Escríbele a Zerai…")
+                        self.burbuja_entrada.clear()
+                        self.avatar.gesto("volumen")
+                    else:
+                        self.avatar.gesto("error")
+                    self._aviso_burbuja(resultado)
+                    return
+            except (ValueError, OSError) as exc:
+                self._aviso_burbuja(str(exc))
+                return
         self.burbuja_entrada.clear()
-        es_codigo = self.quick_modo.currentText() == "Código"
-        modo = ("constructor" if self.quick_submodo.currentText() == "Constructor"
-                else "codigo") if es_codigo else "chat"
+        self._aviso_burbuja("")
         self.cajones["chat"][1].append_user(texto)
-        self._enviar_chat(texto, es_codigo, [], modo)
-        self.burbuja.hide()
+        self._enviar_chat(texto, es_codigo, [], "simple" if es_codigo else "chat")
+        self._plegar_burbuja()
 
-    def _burbuja_ampliar(self):
+    def _burbuja_ampliar(self, *, constructor=False):
         borrador = self.burbuja_entrada.toPlainText()
-        if borrador and not self.quick_entrada.toPlainText():
-            self.quick_entrada.setPlainText(borrador)
-        self.burbuja.hide()
-        self.quick_show(anclado=True)
+        if borrador:
+            previo = self.quick_entrada.toPlainText()
+            self.quick_entrada.setPlainText(previo + "\n\n" + borrador if previo else borrador)
+            self.burbuja_entrada.clear()
+        self.quick_modo.setCurrentText(self.burbuja_modo.currentText())
+        self.quick_submodo.setCurrentText("Constructor" if constructor else "Simple")
+        self.abrir_cuadro_rapido(anclado=True)
+
+    def abrir_cuadro_rapido(self, anclado=False):
+        self._cerrar_burbuja()
+        self.quick_show(anclado=anclado)
 
     def _construir_quick(self):
         t = M.tok(self.nombre_tema)
         self.quick = VentanaAero(self.nombre_tema)
         q = self.quick.raiz
-        q.setSpacing(4)
-        q.addWidget(M.titulo_glow("Escríbele a Zerai", 13))
+        q.setSpacing(3)
+        cabecera = QHBoxLayout()
+        titulo_quick = M.titulo_glow("Cuadro rápido", 12)
+        titulo_quick.setToolTip("Preguntar · cuadro rápido")
+        cabecera.addWidget(titulo_quick, 1)
+        detener = M.Orbe("stop", "#c0392b", 19)
+        detener.setToolTip("Detener generación")
+        detener.setAccessibleName("Detener generación")
+        detener.clicked.connect(self._detener)
+        cabecera.addWidget(detener)
+        plegar = M.BotonGel("Cerrar", t["tab"], alto=21)
+        plegar.setToolTip("Plegar el cuadro rápido y conservar el borrador (Esc)")
+        plegar.setAccessibleName("Cerrar cuadro rápido")
+        plegar.clicked.connect(self.quick.hide)
+        cabecera.addWidget(plegar)
+        q.addLayout(cabecera)
+        self.quick_escape = QShortcut(QKeySequence("Esc"), self.quick)
+        self.quick_escape.setContext(Qt.WidgetWithChildrenShortcut)
+        self.quick_escape.activated.connect(self.quick.hide)
         self.quick_proyecto = QWidget()
         lp = QHBoxLayout(self.quick_proyecto)
         lp.setContentsMargins(0, 0, 0, 0)
@@ -326,7 +489,7 @@ class ZeraiApp(QObject):
         b_proy = M.BotonGel("Proyecto…", t["tab"], alto=24)
         b_ses = M.BotonGel("Sesiones", t["tab"], alto=24)
         b_rea = M.BotonGel("Reanudar", t["tab"], alto=24)
-        b_proy.clicked.connect(self._quick_proyecto)
+        b_proy.clicked.connect(self._elegir_quick_proyecto)
         b_ses.clicked.connect(self._quick_sesiones)
         b_rea.clicked.connect(self._quick_reanudar)
         lp.addWidget(self.quick_ruta, 1)
@@ -337,7 +500,11 @@ class ZeraiApp(QObject):
         q.addWidget(self.quick_proyecto)
         self.quick_entrada = QTextEdit()
         self.quick_entrada.setPlaceholderText("Escribe tu mensaje...")
-        self.quick_entrada.setFixedHeight(40)
+        self.quick_entrada.setAcceptRichText(False)
+        self.quick_entrada.document().setDocumentMargin(2)
+        self.quick_entrada.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.quick_entrada.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.quick_entrada.setFixedHeight(26)
         self.quick_entrada.installEventFilter(self)
         self.quick_entrada.textChanged.connect(self._quick_altura)
         q.addWidget(self.quick_entrada)
@@ -348,62 +515,38 @@ class ZeraiApp(QObject):
         hb = QHBoxLayout()
         self.quick_modo = QComboBox()
         self.quick_modo.addItems(["Chat", "Código"])
-        self.quick_modo.setFixedWidth(76)
+        self.quick_modo.setFixedWidth(68)
         self.quick_modo.currentTextChanged.connect(self._quick_modo)
         self.quick_submodo = QComboBox()
         self.quick_submodo.addItems(["Simple", "Constructor"])
-        self.quick_submodo.setFixedWidth(95)
+        self.quick_submodo.setFixedWidth(90)
         self.quick_submodo.hide()
         self.quick_submodo.currentTextChanged.connect(self._quick_modo)
-        self.quick_api = M.BotonGel("Local", t["tab"], alto=24)
-        self.quick_api.setFixedWidth(64)
+        self.quick_api = M.BotonGel("Local", t["tab"])
         self.quick_api.clicked.connect(self._quick_toggle_api)
-        self.quick_accion = M.BotonGel("Acción", t["tab"], alto=24)
-        self.quick_accion.setFixedWidth(70)
-        self.quick_accion.clicked.connect(self._quick_ver_mas)
+        self.quick_accion = M.BotonGel("Acción", t["tab"])
+        self.quick_accion.clicked.connect(lambda: self._menu_acciones(self.quick_accion))
         hb.addWidget(self.quick_modo)
         hb.addWidget(self.quick_submodo)
         hb.addWidget(self.quick_api)
         hb.addWidget(self.quick_accion)
         hb.addStretch(1)
         q.addLayout(hb)
-        self.quick_main = QWidget()
-        lm = QVBoxLayout(self.quick_main)
-        lm.setContentsMargins(0, 0, 0, 0)
-        lm.setSpacing(3)
-        self.quick_mas = QWidget()
-        lmas = QVBoxLayout(self.quick_mas)
-        lmas.setContentsMargins(0, 0, 0, 0)
-        lmas.setSpacing(3)
-        self._quick_btns = {}
-        main_ops = [("volumen", "Volumen", partial(self._accion, "volumen")),
-                    ("pantalla", "Mirar pantalla", partial(self._accion, "pantalla")),
-                    ("ajustes", "Ajustes", self.personalizar_show),
-                    ("mas", "Más acciones", self._quick_ver_mas)]
-        mas_ops = [("archivos", "Archivos", partial(self._accion, "archivos")),
-                   ("sistema", "Sistema", partial(self._accion, "sistema")),
-                   ("internet", "Internet", partial(self._accion, "internet")),
-                   ("herramientas", "Herramientas", partial(self._accion, "herramientas")),
-                   ("captura", "Captura de pantalla", self._captura),
-                   ("orden", "Ordenar carpeta…", self._orden),
-                   ("hablar", "Hablar ahora (mic)", self._hablar_ahora),
-                   ("ajustes2", "Ajustes", self.personalizar_show),
-                   ("volver", "Volver", self._quick_ver_main)]
-        for clave, texto, fn in main_ops:
-            b = M.BotonGel(texto, t["tab"], alto=26)
-            b.setObjectName("quick_" + clave)
-            b.clicked.connect(fn)
-            lm.addWidget(b)
-            self._quick_btns[clave] = b
-        for clave, texto, fn in mas_ops:
-            b = M.BotonGel(texto, t["tab"], alto=26)
-            b.setObjectName("quick_" + clave)
-            b.clicked.connect(fn)
-            lmas.addWidget(b)
-            self._quick_btns[clave] = b
-        q.addWidget(self.quick_main)
-        q.addWidget(self.quick_mas)
-        self.quick_mas.hide()
+        self._acciones = QMenu(self.quick)
+        for texto, fn in (
+            ("Ajustes de sonido", lambda: self._accion("volumen")),
+            ("Mirar pantalla", self._captura),
+            ("Configuración de pantalla", lambda: self._accion("pantalla")),
+            ("Archivos", lambda: self._accion("archivos")),
+            ("Ordenar carpeta…", self._orden),
+            ("Sistema", lambda: self._accion("sistema")),
+            ("Internet", lambda: self._accion("internet")),
+            ("Herramientas", lambda: self._accion("herramientas")),
+            ("Hablar ahora (mic)", self._hablar_ahora),
+            ("Ajustes", self.personalizar_show),
+        ):
+            self._acciones.addAction(texto, fn)
+        self._acciones.aboutToHide.connect(lambda: self._burbuja_out.start())
         self.quick_resultado = QWidget()
         lr = QVBoxLayout(self.quick_resultado)
         lr.setContentsMargins(0, 0, 0, 0)
@@ -423,23 +566,26 @@ class ZeraiApp(QObject):
         lr.addLayout(hb_resp)
         self.quick_respuesta = QTextBrowser()
         self.quick_respuesta.setOpenExternalLinks(False)
-        self.quick_respuesta.setFixedHeight(150)
+        self.quick_respuesta.setFixedHeight(108)
         lr.addWidget(self.quick_respuesta)
         self.quick_resultado.hide()
         q.addWidget(self.quick_resultado)
         self.quick_estado = QLabel("")
+        self.quick_estado.hide()
+        self.quick_estado.setWordWrap(True)
         q.addWidget(self.quick_estado)
         hb2 = QHBoxLayout()
-        self.quick_adj = M.BotonGel("Adjuntar…", t["tab"], alto=26)
+        self.quick_adj = M.BotonGel("Adjuntar…", t["tab"])
         self.quick_adj.clicked.connect(self._quick_adjuntar)
         hb2.addWidget(self.quick_adj)
         hb2.addStretch(1)
         self.quick_send = M.BotonGel("Enviar", t["tab"])
-        self.quick_send.setFixedWidth(80)
         self.quick_send.clicked.connect(self._quick_enviar)
         hb2.addWidget(self.quick_send)
         q.addLayout(hb2)
-        self.quick.resize(340, 430)
+        self.quick.setWindowTitle("Cuadro rápido")
+        self.quick.setFixedWidth(360)
+        self.quick.setMinimumHeight(150)
         self.quick.movida.connect(self._on_quick_movida)
         self.quick.setAcceptDrops(True)
         self.quick.installEventFilter(self)
@@ -447,10 +593,10 @@ class ZeraiApp(QObject):
         self._quick_adjuntos = []
         self._quick_traza = []
         self._quick_respuesta_txt = ""
+        self.quick.adjustSize()
 
     def _quick_altura(self):
-        lineas = self.quick_entrada.document().blockCount()
-        self.quick_entrada.setFixedHeight(min(130, 40 + 18 * (max(1, lineas) - 1)))
+        ajustar_editor(self.quick_entrada, 26)
 
     def _quick_modo(self, *_):
         codigo = self.quick_modo.currentText() == "Código"
@@ -472,9 +618,10 @@ class ZeraiApp(QObject):
         self.quick_entrada.clear()
         es_codigo = self.quick_modo.currentText() == "Código"
         modo = ("constructor" if self.quick_submodo.currentText() == "Constructor"
-                else "codigo") if es_codigo else "chat"
+                else "simple") if es_codigo else "chat"
         self.cajones["chat"][1].append_user(texto)
         self.quick_estado.setText("Generando")
+        self.quick_estado.show()
         self._enviar_chat(texto, es_codigo, adj, modo)
 
     def _quick_adjuntar(self):
@@ -496,7 +643,7 @@ class ZeraiApp(QObject):
         self.quick_chips.show()
         self.quick_chips.setText("📎 " + " · ".join(Path(r).name for r in self._quick_adjuntos))
 
-    def _quick_proyecto(self):
+    def _elegir_quick_proyecto(self):
         d = QFileDialog.getExistingDirectory(self.quick, "Carpeta de proyecto")
         if d:
             self.config["ruta_archivos"] = d
@@ -519,6 +666,7 @@ class ZeraiApp(QObject):
         self.cajones["chat"][1]._cargar_sesion(sid)
         self.cajones["chat"][1].append_user(texto)
         self.quick_estado.setText("Reanudando…")
+        self.quick_estado.show()
         self._enviar_chat(texto, True, [], "constructor")
 
     def _quick_copiar(self):
@@ -538,10 +686,16 @@ class ZeraiApp(QObject):
         if not hasattr(self, "quick_entrada"):
             return super().eventFilter(obj, e)
         if obj is self.quick_entrada and e.type() == QEvent.KeyPress:
+            if e.key() == Qt.Key_Escape:
+                self.quick.hide()
+                return True
             if e.key() in (Qt.Key_Return, Qt.Key_Enter) and not (e.modifiers() & Qt.ShiftModifier):
                 self._quick_enviar()
                 return True
         if obj is self.burbuja_entrada and e.type() == QEvent.KeyPress:
+            if e.key() == Qt.Key_Escape:
+                self._plegar_burbuja()
+                return True
             if e.key() in (Qt.Key_Return, Qt.Key_Enter) and not (e.modifiers() & Qt.ShiftModifier):
                 self._burbuja_enviar()
                 return True
@@ -549,6 +703,18 @@ class ZeraiApp(QObject):
             self._burbuja_out.stop()
         if obj is self.burbuja and e.type() == QEvent.Leave:
             self._burbuja_out.start()
+        if obj is self.quick and e.type() == QEvent.LayoutRequest:
+            self.quick.adjustSize()
+        if obj is self.quick and e.type() == QEvent.Hide:
+            self._acciones.hide()
+            self._quick_move_timer.stop()
+            destino, self._avatar_antes_quick = self._avatar_antes_quick, None
+            if destino is not None and self.avatar.isVisible():
+                self.avatar.caminar_hasta(destino.x(), destino.y())
+        if obj is self.quick and e.type() == QEvent.Resize and self.quick.isVisible():
+            area = self.quick.screen().availableGeometry()
+            self.quick.move(max(area.left(), min(self.quick.x(), area.right() + 1 - self.quick.width())),
+                            max(area.top(), min(self.quick.y(), area.bottom() + 1 - self.quick.height())))
         if obj is self.quick and e.type() == QEvent.DragEnter:
             if e.mimeData().hasUrls():
                 e.acceptProposedAction()
@@ -560,13 +726,13 @@ class ZeraiApp(QObject):
             return True
         return super().eventFilter(obj, e)
 
-    def _quick_ver_mas(self):
-        self.quick_main.hide()
-        self.quick_mas.show()
-
-    def _quick_ver_main(self):
-        self.quick_mas.hide()
-        self.quick_main.show()
+    def _menu_acciones(self, boton):
+        if self._acciones.isVisible():
+            self._acciones.hide()
+            return
+        if self._acciones.parentWidget() is not boton.window():
+            self._acciones.setParent(boton.window(), Qt.Popup)
+        self._acciones.popup(boton.mapToGlobal(boton.rect().bottomLeft()))
 
     def _construir_personalizar(self):
         self.personalizar = VentanaAero(self.nombre_tema)
@@ -595,9 +761,9 @@ class ZeraiApp(QObject):
         b_pal = M.BotonGel("Tema personalizado…", M.tok(self.nombre_tema)["tab"])
         b_pal.clicked.connect(self._abrir_paleta)
         p.addWidget(b_pal)
-        self.personalizar.resize(320, 280)
-        scr = QGuiApplication.primaryScreen().geometry()
-        self.personalizar.move(scr.width() // 2 - 160, 120)
+        self.personalizar.adjustSize()
+        scr = QGuiApplication.primaryScreen().availableGeometry()
+        self.personalizar.move(scr.center().x() - self.personalizar.width() // 2, scr.y() + 85)
 
     def toggle(self, nombre):
         v, _ = self.cajones[nombre]
@@ -607,9 +773,8 @@ class ZeraiApp(QObject):
             v.hide()
             if nombre == "chat":
                 self._chat_separado = False
-                scr = QGuiApplication.primaryScreen().geometry()
-                v.resize(340, 460)
-                v.move(scr.width() // 2 - 170, scr.height() - 500)
+                v.resize(*CAJON_COMPACTO)
+                self._mover_cajon("chat", "abajo")
         else:
             v.show()
             v.raise_()
@@ -628,8 +793,8 @@ class ZeraiApp(QObject):
             m.addAction("Cerrar", lambda: self._cerrar_cajon(nombre))
         else:
             m.addAction("Abrir", lambda: self.toggle(nombre))
-        tamanos = [("Pequeña", (300, 380)), ("Mediana", (340, 460))]
-        tamanos.append(("Grande", (900, 640) if nombre == "chat" else (520, 640)))
+        tamanos = [("Pequeña", (280, 325)), ("Mediana", CAJON_COMPACTO)]
+        tamanos.append(("Grande", CHAT_AMPLIADO if nombre == "chat" else (460, 540)))
         sub = m.addMenu("Tamaño")
         for etiqueta, tam in tamanos:
             sub.addAction(etiqueta, lambda t=tam, n=nombre: self._tamano_cajon(n, t))
@@ -653,11 +818,12 @@ class ZeraiApp(QObject):
         scr = QGuiApplication.primaryScreen().availableGeometry()
         w, h = v.width(), v.height()
         if lado == "izq":
-            v.move(8, max(8, (scr.height() - h) // 2))
+            v.move(scr.x() + 8, scr.y() + max(8, (scr.height() - h) // 2))
         elif lado == "der":
-            v.move(scr.width() - w - 8, max(8, (scr.height() - h) // 2))
+            v.move(scr.right() - w - 8, scr.y() + max(8, (scr.height() - h) // 2))
         else:
-            v.move(max(8, (scr.width() - w) // 2), scr.height() - h - 40)
+            v.move(scr.x() + max(8, (scr.width() - w) // 2),
+                   max(scr.y(), scr.bottom() - h - self.tab_chat.height()))
         v.raise_()
 
     def _alternar_fijar(self, nombre):
@@ -674,10 +840,7 @@ class ZeraiApp(QObject):
         u = ctypes.windll.user32
         pulsado = all(u.GetAsyncKeyState(k) & 0x8000 for k in (0x11, 0x12, 0x20))
         if pulsado and not self._atajo_prev:
-            if self.quick.isVisible():
-                self.quick.hide()
-            else:
-                self.quick_show()
+            self._alternar_quick()
         self._atajo_prev = pulsado
 
     def _abrir_config_api(self):
@@ -695,6 +858,7 @@ class ZeraiApp(QObject):
         self.cajones["chat"][1]._refrescar_sesiones()
 
     def _buscar_internet(self, texto):
+        self.avatar.gesto("buscar")
         def w():
             from services.investigacion import investigar
             r = investigar(texto or "consulta", profundidad="rapida")
@@ -731,54 +895,77 @@ class ZeraiApp(QObject):
 
     def _toggle_separar_chat(self):
         v, _ = self.cajones["chat"]
-        scr = QGuiApplication.primaryScreen().geometry()
+        scr = v.screen().availableGeometry()
         self._chat_separado = not getattr(self, "_chat_separado", False)
         if self._chat_separado:
-            v.resize(900, 640)
-            v.move(scr.width() // 2 - 450, max(40, scr.height() // 2 - 320))
+            v.resize(*CHAT_AMPLIADO)
+            v.move(max(scr.x(), scr.center().x() - v.width() // 2),
+                   max(scr.y(), scr.center().y() - v.height() // 2))
         else:
-            v.resize(340, 460)
-            v.move(scr.width() // 2 - 170, scr.height() - 500)
+            v.resize(*CAJON_COMPACTO)
+            self._mover_cajon("chat", "abajo")
         v.raise_()
 
+    def _alternar_quick(self):
+        if self.quick.isVisible():
+            self.quick.hide()
+        else:
+            self.quick_show()
+
     def quick_show(self, anclado=False):
-        self.burbuja.hide()
+        self._cerrar_burbuja()
+        if not anclado and self._avatar_antes_quick is None:
+            self._avatar_antes_quick = self.avatar.pos()
         self._quick_anclado = anclado
+        self.quick.adjustSize()
         if anclado:
             self.quick.move(*self._junto_avatar())
+        else:
+            scr = self.avatar.screen().availableGeometry()
+            if not scr.contains(self.quick.frameGeometry()):
+                self.quick.move(*self._junto_avatar())
         self.quick.show()
         self.quick.raise_()
         self.quick.activateWindow()
         self.quick_entrada.setFocus()
         if not anclado:
-            self._zerai_junto_quick()
+            self._zerai_junto_quick(al_llegar="abrir")
+        else:
+            self.avatar.gesto("abrir")
 
-    def _junto_avatar(self):
-        scr = QGuiApplication.primaryScreen().availableGeometry()
-        ax = self.avatar.x() + self.avatar.width() + 8
-        if ax + self.quick.width() > scr.right():
-            ax = max(scr.x(), self.avatar.x() - self.quick.width() - 8)
-        ay = max(scr.y(), min(self.avatar.y() - 40, scr.bottom() - self.quick.height()))
+    def _junto_avatar(self, ventana=None):
+        ventana = ventana if ventana is not None else self.quick
+        scr = self.avatar.screen().availableGeometry()
+        figura = self.avatar.rect_sprite() if ventana is self.burbuja else self.avatar.frameGeometry()
+        ax = figura.right() + 5
+        if ax + ventana.width() > scr.right() + 1:
+            ax = figura.left() - ventana.width() - 4
+        ax = max(scr.x(), min(ax, scr.right() + 1 - ventana.width()))
+        ay = max(scr.y(), min(figura.y() + 3, scr.bottom() + 1 - ventana.height()))
         return ax, ay
 
     def _recolocar_quick(self):
-        if self.quick.isVisible() and self._quick_anclado:
+        if hasattr(self, "quick") and self.quick.isVisible() and self._quick_anclado:
             self.quick.move(*self._junto_avatar())
         if self.burbuja.isVisible():
-            self.burbuja.move(*self._junto_burbuja())
+            if self.avatar.isVisible():
+                self.burbuja.move(*self._junto_burbuja())
+            else:
+                self._cerrar_burbuja()
 
     def _lado_libre(self, w):
-        scr = QGuiApplication.primaryScreen().availableGeometry()
+        scr = w.screen().availableGeometry()
         aw, ah = self.avatar.width(), self.avatar.height()
         x = w.x() + w.width() + 10
         if x + aw > scr.right():
             x = max(scr.x(), w.x() - aw - 10)
-        y = min(w.y() + w.height() - ah, scr.bottom() - ah)
+        y = max(scr.y(), min(w.y() + w.height() - ah, scr.bottom() + 1 - ah))
         return x, y
 
-    def _zerai_junto_quick(self):
+    def _zerai_junto_quick(self, *, al_llegar=None):
         if self.quick.isVisible():
-            self.avatar.caminar_hasta(*self._lado_libre(self.quick))
+            self.avatar.caminar_hasta(*self._lado_libre(self.quick),
+                                      al_llegar=al_llegar, pantalla=self.quick.screen())
 
     def _on_quick_movida(self):
         if not self._quick_anclado:
@@ -818,6 +1005,7 @@ class ZeraiApp(QObject):
             ["Ordenar carpeta…", "Deshacer última orden"], 0, False)
         if not ok:
             return
+        self.avatar.gesto("ordenar")
         if accion.startswith("Deshacer"):
             def w():
                 from services.tools import control_equipo
@@ -866,12 +1054,13 @@ class ZeraiApp(QObject):
         self._enviar_chat(texto, es_codigo, [])
 
     def _ir_inicio(self):
-        scr = QGuiApplication.primaryScreen().geometry()
-        self.avatar.move(60, scr.height() - 320)
+        scr = self.avatar.screen().availableGeometry()
+        self.avatar.caminar_hasta(scr.x() + 50, scr.bottom() - self.avatar.height() - 24)
 
     def _toggle_avatar(self):
         if self.avatar.isVisible():
             self.avatar.hide()
+            self._cerrar_burbuja()
         else:
             self.avatar.show()
 
@@ -912,6 +1101,10 @@ class ZeraiApp(QObject):
             self.listener = None
 
     def _notificar_tts(self, hablando):
+        if hablando:
+            self.avatar.hablar_iniciar()
+        else:
+            self.avatar.hablar_detener()
         if self.listener is not None:
             try:
                 self.listener.notificar_tts(hablando)
@@ -1012,6 +1205,8 @@ class ZeraiApp(QObject):
         for tab in (self.tab_general, self.tab_programas, self.tab_chat):
             tab.setVisible(tabs_vis)
         self.avatar.setVisible(avatar_vis)
+        if not avatar_vis:
+            self._cerrar_burbuja()
 
     def _trans(self, val):
         self.config["transparencia"] = val / 100.0
@@ -1043,21 +1238,20 @@ class ZeraiApp(QObject):
         self.tab_chat.update()
         for o in (self.o_mic, self.o_play, self.o_gear, self.o_left, self.o_star, self.o_right):
             o.set_color(t["orb"])
-        for b in list(self._quick_btns.values()) + [self.quick_api, self.quick_accion, self.quick_send]:
+        for b in self.quick.findChildren(M.BotonGel) + self.burbuja.findChildren(M.BotonGel):
             b._a, b._b = M._c(t["tab"]).lighter(160).name(), t["tab"]
             b.update()
         for _, cont in self.cajones.values():
             if hasattr(cont, "set_tema"):
                 cont.set_tema(nombre)
+        self._sync_api_labels()
 
     # ------------------------------------------------ control de turnos / proveedor
-    def _rol_ui(self):
-        try:
-            if getattr(self, "quick", None) is not None and self.quick.isVisible():
-                return "codigo" if self.quick_modo.currentText() == "Código" else "chat"
-            return "codigo" if self.cajones["chat"][1].combo_modo.currentText() == "Código" else "chat"
-        except Exception:
-            return "chat"
+    def _rol_ui(self, selector=None):
+        if selector is None:
+            selector = (self.quick_modo if self.quick.isVisible()
+                        else self.cajones["chat"][1].combo_modo)
+        return "codigo" if selector.currentText() == "Código" else "chat"
 
     def _set_api(self, rol, activo):
         self.config["modo_api_" + rol] = bool(activo)
@@ -1065,18 +1259,19 @@ class ZeraiApp(QObject):
         self._sync_api_labels()
 
     def _sync_api_labels(self):
-        rol = self._rol_ui()
-        activo = bool(self.config.get("modo_api_" + rol, False))
-        etiqueta = "API" if activo else "Local"
-        self.quick_api.setText(etiqueta)
-        self.quick_api.setFixedWidth(64)
         chatp = self.cajones["chat"][1]
-        chatp.chk_api.blockSignals(True)
-        chatp.chk_api.setCurrentText(etiqueta)
-        chatp.chk_api.blockSignals(False)
+        for selector, control in ((self.quick_modo, self.quick_api), (self.burbuja_modo, self.burbuja_api),
+                                  (chatp.combo_modo, chatp.chk_api)):
+            etiqueta = "API" if self.config.get("modo_api_" + self._rol_ui(selector)) else "Local"
+            if control is chatp.chk_api:
+                control.blockSignals(True)
+                control.setCurrentText(etiqueta)
+                control.blockSignals(False)
+            else:
+                control.setText(etiqueta)
 
     def _quick_toggle_api(self):
-        rol = self._rol_ui()
+        rol = self._rol_ui(self.quick_modo)
         self._set_api(rol, not self.config.get("modo_api_" + rol, False))
 
     def _enviar_chat(self, texto, es_codigo, adjuntos=None, modo=None):
@@ -1153,6 +1348,21 @@ class ZeraiApp(QObject):
                 pass
 
     def _on_traza(self, ev):
+        if ev.get("tipo") == "gesto":
+            self.avatar.gesto(ev.get("nombre"))
+            return
+        if ev.get("tipo") == "tool_inicio":
+            herramienta = ev.get("nombre")
+            gesto = {
+                "buscar": "buscar", "buscar_archivo": "buscar", "buscar_archivos": "buscar",
+                "buscar_web": "buscar", "leer_web": "buscar", "investigar": "buscar",
+                "organizar_archivos": "ordenar", "volumen": "volumen",
+                "crear": "codigo", "editar": "codigo", "agregar": "codigo",
+            }.get(herramienta)
+            if gesto:
+                self.avatar.gesto(gesto)
+        elif ev.get("tipo") == "verificacion":
+            self.avatar.gesto("exito" if ev.get("ok") else "error")
         try:
             self._quick_traza.append(ev)
         except Exception:
@@ -1208,6 +1418,7 @@ class ZeraiApp(QObject):
             pass
         try:
             self.quick_estado.setText("Generando…")
+            self.quick_estado.show()
             if self.quick.isVisible():
                 self.quick_respuesta.setPlainText(t[-1800:])
                 self.quick_resultado.show()
@@ -1221,10 +1432,10 @@ class ZeraiApp(QObject):
             from view_qt.tabs_qt import PanelChat
             self.quick_respuesta.setHtml(PanelChat._md(texto or ""))
             self.quick_resultado.show()
-            self.quick_estado.setText("")
+            self.quick_estado.hide()
         except Exception:
             pass
         try:
-            self.avatar.hablar_iniciar(texto[:120])
+            self.avatar.decir(texto[:120])
         except Exception:
             pass
