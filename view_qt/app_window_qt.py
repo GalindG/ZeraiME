@@ -26,6 +26,7 @@ class Puente(QObject):
     token = Signal(str)
     respuesta = Signal(str)
     traza = Signal(object)
+    razonamiento = Signal(str)
     permiso_pedido = Signal(str, object)
 
 
@@ -41,6 +42,7 @@ class ZeraiApp(QObject):
         self.puente.token.connect(self._on_token)
         self.puente.respuesta.connect(self._on_respuesta)
         self.puente.traza.connect(self._on_traza)
+        self.puente.razonamiento.connect(self._on_razonamiento)
         self.puente.permiso_pedido.connect(self._ask_permiso)
         self._buf = ""
         self._construir()
@@ -114,9 +116,27 @@ class ZeraiApp(QObject):
         self.o_close.clicked.connect(QApplication.instance().quit)
         self.o_min_action = self.maestro.hide
         self.b_preguntar.clicked.connect(self.quick_show)
-        self.b_inicio.clicked.connect(lambda: self.avatar.move(60, scr.height() - 320))
-        self.maestro.resize(250, 210)
-        self.maestro.move(scr.width() - 266, scr.height() - 226)
+        self.b_inicio.clicked.connect(self._ir_inicio)
+        self.o_mic.clicked.connect(self._toggle_escucha)
+        self.o_play.clicked.connect(self.quick_show)
+        self.o_gear.clicked.connect(self.personalizar_show)
+        self.o_left.clicked.connect(lambda: self._cambiar_vista(-1))
+        self.o_right.clicked.connect(lambda: self._cambiar_vista(1))
+        self.o_star.clicked.connect(self._toggle_avatar)
+        for w, tip in ((self.o_mic, "Escucha continua: di \"Zerai\" + tu mensaje"),
+                       (self.o_play, "Hablar ahora / abrir Preguntar"),
+                       (self.o_gear, "Personalizar interfaz y temas"),
+                       (self.o_close, "Cerrar ZeraiME"),
+                       (self.o_left, "Vista anterior"),
+                       (self.o_right, "Vista siguiente"),
+                       (self.o_star, "Mostrar/ocultar avatar"),
+                       (self.b_preguntar, "Abrir cuadro Preguntar"),
+                       (self.b_inicio, "Devolver a Zerai a su posición inicial")):
+            w.setToolTip(tip)
+            w.setAccessibleName(tip)
+        self.maestro.adjustSize()
+        self.maestro.move(scr.width() - self.maestro.width() - 16,
+                          scr.height() - self.maestro.height() - 16)
 
         self.cajones = {}
         for nombre, panel in (("general", PanelGeneral), ("programas", PanelProgramas),
@@ -133,6 +153,11 @@ class ZeraiApp(QObject):
         self.cajones["chat"][1].enviar.connect(self._enviar_chat)
         self.cajones["chat"][1].detener.connect(self._detener)
         self.cajones["chat"][1].separar.connect(self._toggle_separar_chat)
+        chatp = self.cajones["chat"][1]
+        chatp.chk_api.currentTextChanged.connect(
+            lambda v: self._set_api(self._rol_ui(), v == "API"))
+        chatp.combo_modo.currentTextChanged.connect(lambda _: self._sync_api_labels())
+        chatp.config_api.connect(self._abrir_config_api)
 
         self._construir_quick()
         self._construir_personalizar()
@@ -248,6 +273,9 @@ class ZeraiApp(QObject):
         b = M.BotonGel("Cerrar", M.tok(self.nombre_tema)["tab"])
         b.clicked.connect(self.personalizar.hide)
         p.addWidget(b)
+        b_api = M.BotonGel("Configuración API", M.tok(self.nombre_tema)["tab"])
+        b_api.clicked.connect(self._abrir_config_api)
+        p.addWidget(b_api)
         self.personalizar.resize(320, 240)
         scr = QGuiApplication.primaryScreen().geometry()
         self.personalizar.move(scr.width() // 2 - 160, 120)
@@ -264,6 +292,11 @@ class ZeraiApp(QObject):
         else:
             v.show()
             v.raise_()
+
+    def _abrir_config_api(self):
+        from view_qt.api_settings_qt import DialogoApiQt
+        dlg = DialogoApiQt(self.nombre_tema)
+        dlg.exec()
 
     def _toggle_separar_chat(self):
         v, _ = self.cajones["chat"]
@@ -307,6 +340,39 @@ class ZeraiApp(QObject):
         elif kind == "herramientas":
             control_equipo._h_control_sistema({"accion": "taskmgr"})
 
+    def _ir_inicio(self):
+        scr = QGuiApplication.primaryScreen().geometry()
+        self.avatar.move(60, scr.height() - 320)
+
+    def _toggle_avatar(self):
+        if self.avatar.isVisible():
+            self.avatar.hide()
+        else:
+            self.avatar.show()
+
+    def _toggle_escucha(self):
+        try:
+            from services.voice import wake_word
+            activa = getattr(self, "_escucha_activa", False)
+            if activa:
+                getattr(wake_word, "detener_escucha", lambda: None)()
+            else:
+                getattr(wake_word, "iniciar_escucha", lambda: None)()
+            self._escucha_activa = not activa
+            self.o_mic.set_color(
+                M.tok(self.nombre_tema)["orb"] if self._escucha_activa else "#7a7a7a")
+        except Exception:
+            pass
+
+    def _cambiar_vista(self, delta):
+        self._paso_vista = (getattr(self, "_paso_vista", 0) + int(delta)) % 4
+        p = self._paso_vista
+        tabs_vis = p in (0, 1)
+        avatar_vis = p in (0, 3)
+        for tab in (self.tab_general, self.tab_programas, self.tab_chat):
+            tab.setVisible(tabs_vis)
+        self.avatar.setVisible(avatar_vis)
+
     def _trans(self, val):
         self.config["transparencia"] = val / 100.0
         guardar_configuracion(self.config)
@@ -341,34 +407,82 @@ class ZeraiApp(QObject):
             if hasattr(cont, "set_tema"):
                 cont.set_tema(nombre)
 
-    # ------------------------------------------------ chat backend
-    def _enviar_chat(self, texto, es_codigo, adjunto=""):
-        self._buf = ""
-        threading.Thread(target=self._worker_chat,
-                         args=(texto, es_codigo, adjunto), daemon=True).start()
+    # ------------------------------------------------ control de turnos / proveedor
+    def _rol_ui(self):
+        try:
+            return "codigo" if self.cajones["chat"][1].combo_modo.currentText() == "Código" else "chat"
+        except Exception:
+            return "chat"
 
-    def _worker_chat(self, texto, es_codigo, adjunto=""):
+    def _set_api(self, rol, activo):
+        self.config["modo_api_" + rol] = bool(activo)
+        guardar_configuracion(self.config)
+        self._sync_api_labels()
+
+    def _sync_api_labels(self):
+        rol = self._rol_ui()
+        activo = bool(self.config.get("modo_api_" + rol, False))
+        etiqueta = "API" if activo else "Local"
+        self.quick_api.setText(etiqueta)
+        self.quick_api.setFixedWidth(64)
+        chatp = self.cajones["chat"][1]
+        chatp.chk_api.blockSignals(True)
+        chatp.chk_api.setCurrentText(etiqueta)
+        chatp.chk_api.blockSignals(False)
+
+    def _quick_toggle_api(self):
+        rol = self._rol_ui()
+        self._set_api(rol, not self.config.get("modo_api_" + rol, False))
+
+    def _enviar_chat(self, texto, es_codigo, adjunto=""):
+        modo = "constructor" if es_codigo else "chat"
+        self._buf = ""
+        self._run_id = getattr(self, "_run_id", 0) + 1
+        rid = self._run_id
+        threading.Thread(target=self._worker_chat,
+                         args=(texto, es_codigo, adjunto, modo, rid), daemon=True).start()
+
+    def _worker_chat(self, texto, es_codigo, adjunto, modo, rid):
         from services import ai_agent
         from services.confirmaciones import confirmaciones
+        from services.run_context import RunContext, usar
+        cfg = dict(self.config)
+        cfg["_interaccion"] = modo
         try:
-            with confirmaciones(lambda n, d: self._permiso(n, d)):
+            from services.tools.cache_proyecto import sesion_activa_id, nueva_sesion
+            sid = sesion_activa_id() or nueva_sesion()
+        except Exception:
+            sid = "qt"
+        run = RunContext.crear(sid, self.config.get("ruta_archivos") or ".", cfg)
+        self._run_actual = run
+
+        def vivo(fn):
+            def wrapper(*a):
+                if rid == self._run_id:
+                    fn(*a)
+            return wrapper
+
+        try:
+            with usar(run), confirmaciones(lambda n, d: self._permiso(n, d)):
                 resp = ai_agent.invocar_ia(
                     texto, texto_adjunto=adjunto, modo_codigo=es_codigo,
-                    on_token=lambda t: self.puente.token.emit(t),
-                    traza_cb=lambda ev: self.puente.traza.emit(ev),
+                    on_token=vivo(lambda t: self.puente.token.emit(t)),
+                    on_reasoning_cb=vivo(lambda t: self.puente.razonamiento.emit(t)),
+                    traza_cb=vivo(lambda ev: self.puente.traza.emit(ev)),
                     permiso_cb=lambda n, d: self._permiso(n, d))
-            self.puente.respuesta.emit(resp or "")
+            if rid == self._run_id:
+                self.puente.respuesta.emit(resp or "")
         except Exception as exc:
-            self.puente.respuesta.emit(f"Error: {exc}")
+            if rid == self._run_id:
+                self.puente.respuesta.emit(f"Error: {exc}")
 
     def _detener(self):
-        try:
-            from services.run_context import actual
-            run = actual()
-            if run is not None:
+        run = getattr(self, "_run_actual", None)
+        if run is not None:
+            try:
                 run.cancel()
-        except Exception:
-            pass
+            except Exception:
+                pass
 
     def _on_traza(self, ev):
         try:
@@ -376,23 +490,38 @@ class ZeraiApp(QObject):
         except Exception:
             pass
 
+    def _on_razonamiento(self, t):
+        try:
+            self.cajones["chat"][1].set_traza({"tipo": "pensamiento", "texto": t})
+        except Exception:
+            pass
+
     def _permiso(self, nombre, detalles):
         ev = threading.Event()
         res = {}
-        self.puente.permiso_pedido.emit(nombre, (ev, res))
+        self.puente.permiso_pedido.emit(nombre, (ev, res, detalles))
         ev.wait(60)
         return res.get("ok", False)
 
     def _ask_permiso(self, nombre, payload):
-        ev, res = payload
+        ev, res, detalles = payload
+        detalle = ", ".join(f"{k}={v}" for k, v in (detalles or {}).items())[:300]
         r = QMessageBox.question(None, "Permiso ZeraiME",
-                                 f"¿Permitir la acción «{nombre}»?",
+                                 f"¿Permitir la acción «{nombre}»?\n{detalle}",
                                  QMessageBox.Yes | QMessageBox.No)
         res["ok"] = r == QMessageBox.Yes
         ev.set()
 
     def _on_token(self, t):
         self._buf = t
+        try:
+            self.cajones["chat"][1].stream_delta(t)
+        except Exception:
+            pass
 
     def _on_respuesta(self, texto):
-        self.cajones["chat"][1].append_ia(texto)
+        self.cajones["chat"][1].stream_fin(texto)
+        try:
+            self.avatar.hablar_iniciar(texto[:120])
+        except Exception:
+            pass

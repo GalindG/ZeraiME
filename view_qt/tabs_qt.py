@@ -239,6 +239,7 @@ class PanelChat(_PanelBase):
     enviar = Signal(str, bool, str)   # texto, es_codigo, adjunto
     detener = Signal()
     separar = Signal()
+    config_api = Signal()
 
     def __init__(self, nombre, parent=None):
         super().__init__(nombre, parent)
@@ -264,10 +265,21 @@ class PanelChat(_PanelBase):
         self.btn_adjuntar.clicked.connect(self._adjuntar)
         self.btn_separar = M.Orbe("expand", t["orb"], 26)
         self.btn_separar.clicked.connect(self.separar.emit)
+        self.btn_config = M.Orbe("gear", t["orb"], 26)
+        self.btn_config.clicked.connect(self.config_api.emit)
+        for w, tip in ((self.btn_voz, "Voz de Zerai: activar/silenciar"),
+                       (self.btn_detener, "Detener generación"),
+                       (self.btn_agente, "Mostrar/ocultar panel de pensamiento y actividad"),
+                       (self.btn_adjuntar, "Adjuntar archivos o imágenes"),
+                       (self.btn_separar, "Separar ventana de chat / volver a pestaña"),
+                       (self.btn_config, "Configuración API (proveedores y recursos)")):
+            w.setToolTip(tip)
+            w.setAccessibleName(tip)
         self.combo_sesiones = QComboBox()
         self.combo_sesiones.currentTextChanged.connect(self._cargar_sesion)
         for w in (self.btn_voz, self.btn_detener, self.btn_agente,
-                  self.btn_adjuntar, self.btn_separar, self.combo_sesiones):
+                  self.btn_adjuntar, self.btn_separar, self.btn_config,
+                  self.combo_sesiones):
             hb.addWidget(w)
         lay.addLayout(hb)
         self._refrescar_sesiones()
@@ -281,6 +293,11 @@ class PanelChat(_PanelBase):
         self.panel_agente.hide()
         split.addWidget(self.panel_agente, 1)
         lay.addLayout(split, 1)
+        self.lbl_stream = QLabel("")
+        self.lbl_stream.setWordWrap(True)
+        self.lbl_stream.setStyleSheet(
+            f"color:{M.tok(nombre)['texto']};font-size:11px;background:transparent;")
+        lay.addWidget(self.lbl_stream)
 
         hb2 = QHBoxLayout()
         self.entrada = QLineEdit()
@@ -353,6 +370,13 @@ class PanelChat(_PanelBase):
         self.btn_adjuntar.setText("Adjuntar")
         self.append_user(texto)
         self.enviar.emit(texto, self.combo_modo.currentText() == "Código", adj)
+
+    def stream_delta(self, t):
+        self.lbl_stream.setText("Zerai: " + t[-220:])
+
+    def stream_fin(self, texto):
+        self.lbl_stream.setText("")
+        self.append_ia(texto)
 
     @staticmethod
     def _md(texto):
