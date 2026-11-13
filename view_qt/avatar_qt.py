@@ -1,14 +1,51 @@
-"""Avatar flotante PySide6: QLabel + QPixmap + QTimer (sin hilos)."""
+"""Avatar animado ZeraiME en PySide6 (porta view/sprite_avatar + avatar_widget).
 
+Sprite por atlas (model.avatar_assets), mirada que sigue al mouse, parpadeo,
+gesto al hablar y globo de texto. QTimer detenido si está oculto (RAM/CPU).
+"""
+
+import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QLabel, QWidget, QVBoxLayout
+from PySide6.QtCore import Qt, QTimer, Signal, QPoint
+from PySide6.QtGui import QPixmap, QImage, QCursor
+from PySide6.QtWidgets import QWidget, QLabel, QVBoxLayout
 
+from model.avatar_assets import manifest, cargar_cuadros
 from model.config_manager import cargar_configuracion
 
 RAIZ_AVATARES = Path(__file__).resolve().parents[1] / "resources" / "avatars"
+UMBRAL_LADO = 0.4
+UMBRAL_GIRO = 0.5
+
+
+def _pixmap(img):
+    q = QImage(img.tobytes("raw", "RGBA"), img.width, img.height,
+               QImage.Format_RGBA8888)
+    return QPixmap.fromImage(q)
+
+
+class Globo(QWidget):
+    def __init__(self, tema_nombre, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 8, 10, 8)
+        self.lbl = QLabel("")
+        self.lbl.setWordWrap(True)
+        self.lbl.setStyleSheet(
+            "background:rgba(30,60,90,200);color:#fff;border-radius:10px;"
+            "padding:8px;font-size:12px;")
+        lay.addWidget(self.lbl)
+        self.resize(240, 90)
+        self.hide()
+
+    def mostrar(self, texto, pos):
+        self.lbl.setText(texto)
+        self.move(pos)
+        self.show()
+        self.raise_()
 
 
 class AvatarQt(QWidget):
@@ -26,49 +63,101 @@ class AvatarQt(QWidget):
         self.label = QLabel()
         self.label.setAttribute(Qt.WA_TranslucentBackground, True)
         lay.addWidget(self.label)
-        self._tam = 220
-        self._frames = []
-        self._idx = 0
+        self.globo = Globo("Frutiger Aero")
+        self._tam = 200
+        self._cache = {}
+        self._lado = "derecha"
         self._hablando = False
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self._tick)
+        self._inicio = time.monotonic()
+        self._indice = -1
         self._drag = None
         self.cargar()
-        self._timer.start(120)
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start(160)
+
+    def _carpeta_datos(self):
+        cfg = cargar_configuracion()
+        nombre = cfg.get("avatar_activo") or "Zerai_Mini"
+        for base in (Path(cfg.get("avatar_dir", "")) if cfg.get("avatar_dir") else None,
+                     RAIZ_AVATARES / nombre,
+                     Path.home() / "AppData" / "Roaming" / "ZeraiME" / "avatares" / nombre):
+            if base and (Path(base) / "avatar.json").is_file():
+                datos = manifest(base)
+                if datos:
+                    return Path(base), datos
+        return None, None
 
     def cargar(self):
-        cfg = cargar_configuracion()
-        nombre = cfg.get("avatar_activo") or cfg.get("avatar") or "Zerai_Mini"
-        carpeta = RAIZ_AVATARES / nombre
-        cuerpo = carpeta / "cuerpo.png"
-        if not cuerpo.is_file():
-            cuerpo = RAIZ_AVATARES / "Zerai_Mini" / "cuerpo.png"
-        pm = QPixmap(str(cuerpo))
-        if pm.isNull():
+        carpeta, datos = self._carpeta_datos()
+        self._carpeta, self._datos = carpeta, datos
+        self._cache.clear()
+        if not datos:
             self.label.setText("Zerai")
             return
-        self._pm = pm.scaledToHeight(self._tam, Qt.SmoothTransformation)
-        self.label.setPixmap(self._pm)
-        self.resize(self._pm.size())
+        self._fps_interval = 1 / max(1, min(5, int(datos.get("fps", 5))))
+        self.resize(self._tam, self._tam)
+        self._tick()
+
+    def _cuadros(self, accion, lado):
+        key = (accion, lado)
+        if key not in self._cache:
+            frames = cargar_cuadros(self._carpeta, self._datos, accion,
+                                    self._tam, lado=lado)
+            self._cache[key] = [_pixmap(f) for f in frames]
+            while len(self._cache) > 6:
+                self._cache.pop(next(iter(self._cache)))
+        return self._cache[key]
 
     def escala(self, pct):
-        self._tam = max(80, int(220 * pct / 100))
+        self._tam = max(80, int(200 * pct / 100))
         self.cargar()
 
-    def hablar_iniciar(self):
+    def hablar_iniciar(self, texto=""):
         self._hablando = True
+        self._inicio = time.monotonic()
+        if texto:
+            self.globo.mostrar(texto, self.mapToGlobal(QPoint(self.width() + 6, 0)))
 
     def hablar_detener(self):
         self._hablando = False
+        self.globo.hide()
 
     def _tick(self):
-        if not self.isVisible():
+        if not self.isVisible() or not self._datos:
             return
-        self._idx += 1
-        dy = 2 if (self._idx % 4) < 2 else 0
+        centro = self.mapToGlobal(QPoint(self.width() // 2, self.height() // 2))
+        cur = QCursor.pos()
+        dx = (cur.x() - centro.x()) / max(1, self.width() * 2)
+        if dx < -UMBRAL_LADO:
+            self._lado = "izquierda"
+        elif dx > UMBRAL_LADO:
+            self._lado = "derecha"
         if self._hablando:
-            dy = 3 if (self._idx % 2) else 0
-        self.label.setContentsMargins(0, dy, 0, 0)
+            accion = "hablar"
+            try:
+                cuadros = self._cuadros(accion, self._lado)
+            except Exception:
+                cuadros = self._cuadros("reposo", self._lado)
+            t = time.monotonic() - self._inicio
+            idx = int(t / self._fps_interval) % max(1, len(cuadros))
+        else:
+            accion = "reposo"
+            cuadros = self._cuadros("reposo", self._lado)
+            t = time.monotonic() - self._inicio
+            if self._datos.get("mirada") and len(cuadros) >= 4:
+                if dx < -UMBRAL_GIRO:
+                    idx = self._datos.get("cuadro_mirada_izquierda", 0)
+                elif dx > UMBRAL_GIRO:
+                    idx = self._datos.get("cuadro_mirada_derecha", 3)
+                else:
+                    idx = 2 if (t % 4.3 > 4.1) else 1
+            else:
+                idx = min(1, len(cuadros) - 1)
+        idx = idx % max(1, len(cuadros))
+        if idx != self._indice or not self.label.pixmap():
+            self._indice = idx
+            self.label.setPixmap(cuadros[idx])
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
@@ -94,9 +183,10 @@ class AvatarQt(QWidget):
 
     def hideEvent(self, e):
         self._timer.stop()
+        self.globo.hide()
         super().hideEvent(e)
 
     def showEvent(self, e):
         if not self._timer.isActive():
-            self._timer.start(120)
+            self._timer.start(160)
         super().showEvent(e)
