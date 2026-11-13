@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QPalette
 
 app = QApplication(sys.argv)
-from view_qt import acrilico_qt, temas_qt
+from view_qt import acrilico_qt, motor_aero
 acrilico_qt.instalar_filtro(app)
 from view_qt.ventana_qt import VentanaAero
 
@@ -17,7 +17,7 @@ fondo = QWidget()
 fondo.setWindowFlags(Qt.FramelessWindowHint)
 fondo.showFullScreen()
 
-panel = VentanaAero(temas_qt.TEMAS["Frutiger Aero"])
+panel = VentanaAero("Frutiger Aero")
 panel.raiz.addWidget(QLabel("Panel de prueba de esquinas"))
 panel.resize(420, 300)
 panel.move(400, 300)

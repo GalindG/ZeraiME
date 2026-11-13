@@ -31,10 +31,12 @@ for _ in range(15):
     time.sleep(0.05)
 
 import psutil
-ram = psutil.Process().memory_info().rss / 1e6
+mi = psutil.Process().memory_info()
+ram = mi.rss / 1e6
+priv = getattr(mi, "private", 0) / 1e6
 from PIL import ImageGrab
 ImageGrab.grab().save(salida)
 with open(salida + ".ram.txt", "w") as f:
-    f.write(f"{ram:.1f}")
-print(f"RAM_MB={ram:.1f} tema={tema}")
+    f.write(f"rss={ram:.1f} private={priv:.1f}")
+print(f"RAM rss={ram:.1f} private={priv:.1f} tema={tema}")
 os._exit(0)

@@ -1,24 +1,39 @@
-"""Paneles General / Programas / Chat en PySide6 (contenido de los cajones)."""
+"""Paneles General / Programas / Chat sobre el motor Frutiger Aero."""
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
                                QComboBox, QSlider, QTextEdit, QTextBrowser,
-                               QScrollArea, QFileDialog, QPushButton)
+                               QScrollArea, QFileDialog)
 
 from model.config_manager import cargar_configuracion, guardar_configuracion
-from view_qt.aero_qt import BotonGloss, titulo_glow, TarjetaCristal
+from view_qt import motor_aero as M
 
 
 def _titulo(texto):
-    return titulo_glow(texto)
+    return M.titulo_glow(texto)
 
 
-class PanelGeneral(QWidget):
+class _PanelBase(QWidget):
+    def __init__(self, nombre, parent=None):
+        super().__init__(parent)
+        self._nombre = nombre
+
+    def set_tema(self, nombre):
+        self._nombre = nombre
+        t = M.tok(nombre)
+        for b in self.findChildren(M.BotonGel):
+            if not b.objectName().startswith("eli"):
+                b._a, b._b = M._c(t["tab"]).lighter(160).name(), t["tab"]
+            b.update()
+        self.update()
+
+
+class PanelGeneral(_PanelBase):
     avatar_cambiado = Signal()
 
-    def __init__(self, tema, parent=None):
-        super().__init__(parent)
-        self.tema = tema
+    def __init__(self, nombre, parent=None):
+        super().__init__(nombre, parent)
+        t = M.tok(nombre)
         lay = QVBoxLayout(self)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -28,15 +43,16 @@ class PanelGeneral(QWidget):
         cfg = cargar_configuracion()
 
         v.addWidget(_titulo("Perfil activo"))
-        card = TarjetaCristal()
+        card = M.TarjetaCristal()
         cl = QVBoxLayout(card)
         self.combo_perfil = QComboBox()
         self._recargar_perfiles()
         cl.addWidget(self.combo_perfil)
         hb = QHBoxLayout()
-        b_nuevo = BotonGloss("Nuevo", tema["acento"])
-        b_dup = BotonGloss("Duplicar", tema["acento"])
-        b_eli = BotonGloss("Eliminar", "#B94A48", peligro=True)
+        b_nuevo = M.BotonGel("Nuevo", t["tab"])
+        b_dup = M.BotonGel("Duplicar", t["tab"])
+        b_eli = M.BotonGel("Eliminar", "#B94A48", peligro=True)
+        b_eli.setObjectName("eli_perfil")
         b_nuevo.clicked.connect(self._nuevo)
         b_dup.clicked.connect(self._duplicar)
         b_eli.clicked.connect(self._eliminar)
@@ -46,16 +62,19 @@ class PanelGeneral(QWidget):
         v.addWidget(card)
 
         v.addWidget(_titulo("Avatar"))
+        card_av = M.TarjetaCristal()
+        cav = QVBoxLayout(card_av)
         self.combo_avatar = QComboBox()
         self._recargar_avatares()
         self.combo_avatar.currentTextChanged.connect(self._avatar)
-        v.addWidget(self.combo_avatar)
-        v.addWidget(QLabel("Tamaño del avatar"))
+        cav.addWidget(self.combo_avatar)
+        cav.addWidget(QLabel("Tamaño del avatar"))
         self.slider_avatar = QSlider(Qt.Horizontal)
         self.slider_avatar.setRange(50, 200)
         self.slider_avatar.setValue(int(cfg.get("avatar_escala", 100)))
         self.slider_avatar.valueChanged.connect(self._escala_avatar)
-        v.addWidget(self.slider_avatar)
+        cav.addWidget(self.slider_avatar)
+        v.addWidget(card_av)
 
         v.addWidget(_titulo("Nombre de la IA"))
         self.ed_ia = QLineEdit(cfg.get("nombre_ia", "Zerai"))
@@ -78,10 +97,13 @@ class PanelGeneral(QWidget):
         v.addLayout(hb2)
 
         v.addWidget(_titulo("Personalidad"))
+        card_p = M.TarjetaCristal()
+        cp = QVBoxLayout(card_p)
         self.ed_personalidad = QTextEdit(cfg.get("personalidad", ""))
         self.ed_personalidad.setFixedHeight(90)
-        v.addWidget(self.ed_personalidad)
-        b_guardar = BotonGloss("Guardar y aplicar", tema["acento"])
+        cp.addWidget(self.ed_personalidad)
+        v.addWidget(card_p)
+        b_guardar = M.BotonGel("Guardar y aplicar", t["tab"])
         b_guardar.clicked.connect(self._guardar_identidad)
         v.addWidget(b_guardar)
         v.addStretch(1)
@@ -145,10 +167,10 @@ class PanelGeneral(QWidget):
         guardar_configuracion(cfg)
 
 
-class PanelProgramas(QWidget):
-    def __init__(self, tema, parent=None):
-        super().__init__(parent)
-        self.tema = tema
+class PanelProgramas(_PanelBase):
+    def __init__(self, nombre, parent=None):
+        super().__init__(nombre, parent)
+        t = M.tok(nombre)
         lay = QVBoxLayout(self)
         lay.addWidget(_titulo("Agregar nuevo programa"))
         self.ed_alias = QLineEdit()
@@ -157,12 +179,12 @@ class PanelProgramas(QWidget):
         hb = QHBoxLayout()
         self.ed_ruta = QLineEdit()
         self.ed_ruta.setPlaceholderText("Ruta del ejecutable (.exe)")
-        b_exam = BotonGloss("Examinar...", tema["acento"])
+        b_exam = M.BotonGel("Examinar...", t["tab"])
         b_exam.clicked.connect(self._examinar)
         hb.addWidget(self.ed_ruta, 1)
         hb.addWidget(b_exam)
         lay.addLayout(hb)
-        b_add = BotonGloss("Agregar Programa", tema["acento"])
+        b_add = M.BotonGel("Agregar Programa", t["tab"])
         b_add.clicked.connect(self._agregar)
         lay.addWidget(b_add)
         lay.addWidget(_titulo("Programas configurados"))
@@ -200,7 +222,8 @@ class PanelProgramas(QWidget):
             h = QHBoxLayout(fila)
             h.setContentsMargins(0, 0, 0, 0)
             h.addWidget(QLabel(alias), 1)
-            b = BotonGloss("Eliminar", "#B94A48", alto=24)
+            b = M.BotonGel("Eliminar", "#B94A48", alto=24, peligro=True)
+            b.setObjectName("eli_prog")
             b.clicked.connect(lambda _=False, a=alias: self._eliminar(a))
             h.addWidget(b)
             self.lista.addWidget(fila)
@@ -212,12 +235,12 @@ class PanelProgramas(QWidget):
         self._refrescar()
 
 
-class PanelChat(QWidget):
-    enviar = Signal(str, bool)   # texto, es_codigo
+class PanelChat(_PanelBase):
+    enviar = Signal(str, bool)
 
-    def __init__(self, tema, parent=None):
-        super().__init__(parent)
-        self.tema = tema
+    def __init__(self, nombre, parent=None):
+        super().__init__(nombre, parent)
+        t = M.tok(nombre)
         lay = QVBoxLayout(self)
         hb = QHBoxLayout()
         self.combo_modo = QComboBox()
@@ -235,7 +258,7 @@ class PanelChat(QWidget):
         self.entrada = QLineEdit()
         self.entrada.setPlaceholderText("Escríbele a Zerai...")
         self.entrada.returnPressed.connect(self._enviar)
-        b_send = BotonGloss("Enviar", tema["acento"])
+        b_send = M.BotonGel("Enviar", t["tab"])
         b_send.clicked.connect(self._enviar)
         hb2.addWidget(self.entrada, 1)
         hb2.addWidget(b_send)
@@ -254,6 +277,3 @@ class PanelChat(QWidget):
 
     def append_ia(self, texto):
         self.historial.append(f"<b>Zerai:</b> {texto}")
-
-    def stream(self, fragmento):
-        pass

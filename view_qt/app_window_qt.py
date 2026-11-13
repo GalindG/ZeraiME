@@ -1,19 +1,22 @@
-"""Ventana principal PySide6: overlay + maestro + cajones + cuadro rápido.
+"""Ventana principal PySide6 con el motor Frutiger Aero (referencias del escritorio).
 
-Puente con el backend existente (services.ai_agent) mediante señales/QtTimer.
+Pestañas de cristal laterales/inferior, maestro teal con orbes y pills gel,
+cuadro rápido con botones ESTABLES (crear una vez, mostrar/ocultar -> fix 0.3).
+Puente con el backend existente mediante señales.
 """
 
 import threading
+from functools import partial
 
-from PySide6.QtCore import Qt, QObject, Signal, QTimer, QPropertyAnimation, QPoint
+from PySide6.QtCore import Qt, QObject, Signal
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
                                QMessageBox, QApplication, QComboBox, QSlider,
                                QProgressBar)
 
 from model.config_manager import cargar_configuracion, guardar_configuracion
-from view_qt import temas_qt
-from view_qt.aero_qt import BotonGloss, Orbe, titulo_glow, TarjetaCristal, set_tema_actual
+from view_qt import motor_aero as M
+from view_qt import acrilico_qt
 from view_qt.ventana_qt import VentanaAero
 from view_qt.avatar_qt import AvatarQt
 from view_qt.tabs_qt import PanelGeneral, PanelProgramas, PanelChat
@@ -29,49 +32,51 @@ class ZeraiApp(QObject):
     def __init__(self):
         super().__init__()
         self.config = cargar_configuracion()
-        self.tema = temas_qt.obtener_tema(self.config)
+        self.nombre_tema = self.config.get("tema_interfaz", "Frutiger Aero")
+        if self.nombre_tema not in M.TEMAS:
+            self.nombre_tema = "Frutiger Aero"
+        M.set_tema(self.nombre_tema)
         self.puente = Puente()
         self.puente.token.connect(self._on_token)
         self.puente.respuesta.connect(self._on_respuesta)
         self.puente.permiso_pedido.connect(self._ask_permiso)
         self._buf = ""
         self._construir()
-        self.aplicar_tema(self.tema)
+        self.aplicar_tema(self.nombre_tema)
 
-    # ------------------------------------------------ construcción
     def _construir(self):
         scr = QGuiApplication.primaryScreen().geometry()
+        t = M.tok(self.nombre_tema)
         self.overlay = QWidget()
         self.overlay.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.overlay.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.overlay.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.overlay.setGeometry(scr)
 
-        self.tab_general = BotonGloss("General", self.tema["acento"], self.overlay, alto=40)
-        self.tab_programas = BotonGloss("Programas", self.tema["acento"], self.overlay, alto=40)
-        self.tab_chat = BotonGloss("Chat", self.tema["acento"], self.overlay, alto=40)
-        self.tab_general.move(0, scr.height() // 2 - 60)
-        self.tab_programas.move(scr.width() - 110, scr.height() // 2 - 60)
-        self.tab_chat.move(scr.width() // 2 - 50, scr.height() - 60)
-        self.tab_general.clicked.connect(lambda: self.toggle("general"))
-        self.tab_programas.clicked.connect(lambda: self.toggle("programas"))
-        self.tab_chat.clicked.connect(lambda: self.toggle("chat"))
+        self.tab_general = M.TabLateral("General", "left", t, self.overlay)
+        self.tab_programas = M.TabLateral("Programas", "right", t, self.overlay)
+        self.tab_chat = M.TabInferior("Chat", t, self.overlay)
+        self.tab_general.move(-26, scr.height() // 2 - 280)
+        self.tab_programas.move(scr.width() - 70, scr.height() // 2 - 280)
+        self.tab_chat.move(scr.width() // 2 - 100, scr.height() - 50)
+        self.tab_general.clic.connect(partial(self.toggle, "general"))
+        self.tab_programas.clic.connect(partial(self.toggle, "programas"))
+        self.tab_chat.clic.connect(partial(self.toggle, "chat"))
 
         self.avatar = AvatarQt()
         self.avatar.move(60, scr.height() - 320)
         self.avatar.doble_clic.connect(self.quick_show)
         self.avatar.clic_derecho.connect(self.quick_show)
 
-        self.maestro = VentanaAero(self.tema)
+        self.maestro = VentanaAero(self.nombre_tema)
         m = self.maestro.raiz
         hb = QHBoxLayout()
-        self.o_mic = Orbe("mic", self.tema["acento"], d=30)
-        self.o_min = Orbe("min", self.tema["tenue"], d=24)
-        self.o_min2 = Orbe("min", self.tema["tenue"], d=24)
-        self.o_close = Orbe("close", "#C0392B", d=24)
+        self.o_mic = M.Orbe("mic", t["orb"], 34)
+        self.o_play = M.Orbe("play", t["orb"], 30)
+        self.o_gear = M.Orbe("gear", t["orb"], 30)
+        self.o_close = M.Orbe("close", "#c0392b", 30)
         hb.addWidget(self.o_mic)
-        hb.addWidget(self.o_min)
-        hb.addWidget(self.o_min2)
+        hb.addWidget(self.o_play)
+        hb.addWidget(self.o_gear)
         hb.addStretch(1)
         hb.addWidget(self.o_close)
         m.addLayout(hb)
@@ -80,57 +85,102 @@ class ZeraiApp(QObject):
         self.nivel_mic.setValue(0)
         m.addWidget(self.nivel_mic)
         hb2 = QHBoxLayout()
-        self.o_left = Orbe("left", self.tema["acento"], d=30)
-        self.o_star = Orbe("star", self.tema["acento"], d=56)
-        self.o_right = Orbe("right", self.tema["acento"], d=30)
+        self.o_left = M.Orbe("left", t["orb"], 34)
+        self.o_star = M.Orbe("star", t["orb"], 62)
+        self.o_right = M.Orbe("right", t["orb"], 34)
         hb2.addWidget(self.o_left)
-        hb2.addWidget(self.o_star)
+        hb2.addWidget(self.o_star, 0, Qt.AlignCenter)
         hb2.addWidget(self.o_right)
         m.addLayout(hb2)
         hb3 = QHBoxLayout()
-        self.b_preguntar = BotonGloss("Preguntar", self.tema["acento"])
-        self.b_inicio = BotonGloss("Inicio", self.tema["acento"])
+        self.b_preguntar = M.Pill("Preguntar", t["pill_a"], t["pill_a"])
+        self.b_inicio = M.Pill("Iniciar", t["pill_b"], t["pill_b"])
         hb3.addWidget(self.b_preguntar)
         hb3.addWidget(self.b_inicio)
         m.addLayout(hb3)
         self.o_close.clicked.connect(QApplication.instance().quit)
-        self.o_min.clicked.connect(self.maestro.hide)
+        self.o_min_action = self.maestro.hide
         self.b_preguntar.clicked.connect(self.quick_show)
         self.b_inicio.clicked.connect(lambda: self.avatar.move(60, scr.height() - 320))
-        self.maestro.move(scr.width() - 260, scr.height() - 220)
+        self.maestro.resize(300, 250)
+        self.maestro.move(scr.width() - 320, scr.height() - 280)
 
         self.cajones = {}
         for nombre, panel in (("general", PanelGeneral), ("programas", PanelProgramas),
                               ("chat", PanelChat)):
-            v = VentanaAero(self.tema)
-            cont = panel(self.tema)
+            v = VentanaAero(self.nombre_tema)
+            cont = panel(self.nombre_tema)
             v.raiz.addWidget(cont)
-            v.resize(420, 560)
+            v.resize(430, 560)
             self.cajones[nombre] = (v, cont)
         self.cajones["general"][0].move(0, 80)
-        self.cajones["programas"][0].move(scr.width() - 430, 80)
-        self.cajones["chat"][0].move(scr.width() // 2 - 210, scr.height() - 620)
+        self.cajones["programas"][0].move(scr.width() - 440, 80)
+        self.cajones["chat"][0].move(scr.width() // 2 - 215, scr.height() - 620)
         self.cajones["general"][1].avatar_cambiado.connect(self.avatar.cargar)
         self.cajones["chat"][1].enviar.connect(self._enviar_chat)
 
-        self.quick = VentanaAero(self.tema)
+        self._construir_quick()
+        self._construir_personalizar()
+
+        self.overlay.show()
+        self.maestro.show()
+        self.avatar.show()
+
+    def _construir_quick(self):
+        t = M.tok(self.nombre_tema)
+        self.quick = VentanaAero(self.nombre_tema)
         q = self.quick.raiz
-        q.addWidget(titulo_glow("Escríbele a Zerai", 13))
-        self.quick_menu = QVBoxLayout()
-        q.addLayout(self.quick_menu)
-        self._quick_ops([("Volumen", lambda: self._accion("volumen")),
-                         ("Mirar pantalla", lambda: self._accion("pantalla")),
-                         ("Ajustes", self.personalizar_show),
-                         ("Más acciones", self._quick_mas)])
-        self.quick.resize(300, 260)
+        q.addWidget(M.titulo_glow("Escríbele a Zerai", 13))
+        # Botones ESTABLES: se crean una vez y se muestran/ocultan (fix 0.3).
+        self.quick_main = QWidget()
+        lm = QVBoxLayout(self.quick_main)
+        self.quick_mas = QWidget()
+        lmas = QVBoxLayout(self.quick_mas)
+        self._quick_btns = {}
+        main_ops = [("volumen", "Volumen", partial(self._accion, "volumen")),
+                    ("pantalla", "Mirar pantalla", partial(self._accion, "pantalla")),
+                    ("ajustes", "Ajustes", self.personalizar_show),
+                    ("mas", "Más acciones", self._quick_ver_mas)]
+        mas_ops = [("archivos", "Archivos", partial(self._accion, "archivos")),
+                   ("sistema", "Sistema", partial(self._accion, "sistema")),
+                   ("internet", "Internet", partial(self._accion, "internet")),
+                   ("herramientas", "Herramientas", partial(self._accion, "herramientas")),
+                   ("ajustes2", "Ajustes", self.personalizar_show),
+                   ("volver", "Volver", self._quick_ver_main)]
+        for clave, texto, fn in main_ops:
+            b = M.BotonGel(texto, t["tab"])
+            b.setObjectName("quick_" + clave)
+            b.clicked.connect(fn)
+            lm.addWidget(b)
+            self._quick_btns[clave] = b
+        for clave, texto, fn in mas_ops:
+            b = M.BotonGel(texto, t["tab"])
+            b.setObjectName("quick_" + clave)
+            b.clicked.connect(fn)
+            lmas.addWidget(b)
+            self._quick_btns[clave] = b
+        q.addWidget(self.quick_main)
+        q.addWidget(self.quick_mas)
+        self.quick_mas.hide()
+        self.quick.resize(300, 300)
+        scr = QGuiApplication.primaryScreen().geometry()
         self.quick.move(80, scr.height() - 420)
 
-        self.personalizar = VentanaAero(self.tema)
+    def _quick_ver_mas(self):
+        self.quick_main.hide()
+        self.quick_mas.show()
+
+    def _quick_ver_main(self):
+        self.quick_mas.hide()
+        self.quick_main.show()
+
+    def _construir_personalizar(self):
+        self.personalizar = VentanaAero(self.nombre_tema)
         p = self.personalizar.raiz
-        p.addWidget(QLabel("Tema"))
+        p.addWidget(M.titulo_glow("Tema", 13))
         self.combo_tema = QComboBox()
-        self.combo_tema.addItems(list(temas_qt.TEMAS))
-        self.combo_tema.setCurrentText(self.config.get("tema_interfaz", "Frutiger Aero"))
+        self.combo_tema.addItems(list(M.TEMAS))
+        self.combo_tema.setCurrentText(self.nombre_tema)
         self.combo_tema.currentTextChanged.connect(self.aplicar_tema)
         p.addWidget(self.combo_tema)
         p.addWidget(QLabel("Transparencia (tinte acrílico)"))
@@ -139,40 +189,13 @@ class ZeraiApp(QObject):
         self.slider_trans.setValue(int(float(self.config.get("transparencia", 0.5)) * 100))
         self.slider_trans.valueChanged.connect(self._trans)
         p.addWidget(self.slider_trans)
-        b_cerrar = BotonGloss("Cerrar", self.tema["acento"])
-        b_cerrar.clicked.connect(self.personalizar.hide)
-        p.addWidget(b_cerrar)
+        b = M.BotonGel("Cerrar", M.tok(self.nombre_tema)["tab"])
+        b.clicked.connect(self.personalizar.hide)
+        p.addWidget(b)
         self.personalizar.resize(320, 240)
+        scr = QGuiApplication.primaryScreen().geometry()
         self.personalizar.move(scr.width() // 2 - 160, 120)
 
-        self.overlay.show()
-        self.maestro.show()
-        self.avatar.show()
-
-    def _quick_ops(self, ops):
-        while self.quick_menu.count():
-            item = self.quick_menu.takeAt(0)
-            w = item.widget()
-            if w:
-                w.deleteLater()
-        for texto, fn in ops:
-            b = BotonGloss(texto, self.tema["acento"])
-            b.clicked.connect(fn)
-            self.quick_menu.addWidget(b)
-
-    def _quick_mas(self):
-        self._quick_ops([("Archivos", lambda: self._accion("archivos")),
-                         ("Sistema", lambda: self._accion("sistema")),
-                         ("Internet", lambda: self._accion("internet")),
-                         ("Herramientas", lambda: self._accion("herramientas")),
-                         ("Ajustes", self.personalizar_show),
-                         ("Volver", lambda: self._quick_ops([
-                             ("Volumen", lambda: self._accion("volumen")),
-                             ("Mirar pantalla", lambda: self._accion("pantalla")),
-                             ("Ajustes", self.personalizar_show),
-                             ("Más acciones", self._quick_mas)]))])
-
-    # ------------------------------------------------ interacción
     def toggle(self, nombre):
         v, _ = self.cajones[nombre]
         if v.isVisible():
@@ -184,6 +207,7 @@ class ZeraiApp(QObject):
     def quick_show(self):
         self.quick.show()
         self.quick.raise_()
+        self.quick.activateWindow()
 
     def personalizar_show(self):
         self.personalizar.show()
@@ -209,24 +233,33 @@ class ZeraiApp(QObject):
     def _trans(self, val):
         self.config["transparencia"] = val / 100.0
         guardar_configuracion(self.config)
-        from view_qt import acrilico_qt
         for w in [self.maestro, self.quick, self.personalizar] + [v for v, _ in self.cajones.values()]:
-            acrilico_qt.aplicar_acrilico(w, self.tema.get("claro", False))
+            acrilico_qt.preparar_nativa(w, w.claro)
 
     def aplicar_tema(self, nombre):
-        if isinstance(nombre, str):
-            self.config["tema_interfaz"] = nombre
-            guardar_configuracion(self.config)
-        self.tema = temas_qt.obtener_tema(self.config)
-        set_tema_actual(self.tema)
-        QApplication.instance().setStyleSheet(temas_qt.qss(self.tema))
+        if nombre not in M.TEMAS:
+            return
+        self.nombre_tema = nombre
+        self.config["tema_interfaz"] = nombre
+        guardar_configuracion(self.config)
+        M.set_tema(nombre)
+        QApplication.instance().setStyleSheet(M.qss(nombre))
+        t = M.tok(nombre)
         for w in [self.maestro, self.quick, self.personalizar] + [v for v, _ in self.cajones.values()]:
-            w.set_tema(self.tema)
-        for b in [self.tab_general, self.tab_programas, self.tab_chat,
-                  self.b_preguntar, self.b_inicio]:
-            b.set_color(self.tema["acento"])
-        for o in [self.o_mic, self.o_left, self.o_star, self.o_right]:
-            o.set_color(self.tema["acento"])
+            w.set_tema(nombre)
+        for tab in (self.tab_general, self.tab_programas):
+            tab._t = t
+            tab.update()
+        self.tab_chat._t = t
+        self.tab_chat.update()
+        for o in (self.o_mic, self.o_play, self.o_gear, self.o_left, self.o_star, self.o_right):
+            o.set_color(t["orb"])
+        for b in self._quick_btns.values():
+            b._a, b._b = M._c(t["tab"]).lighter(160).name(), t["tab"]
+            b.update()
+        for _, cont in self.cajones.values():
+            if hasattr(cont, "set_tema"):
+                cont.set_tema(nombre)
 
     # ------------------------------------------------ chat backend
     def _enviar_chat(self, texto, es_codigo):
@@ -236,8 +269,6 @@ class ZeraiApp(QObject):
     def _worker_chat(self, texto, es_codigo):
         from services import ai_agent
         from services.confirmaciones import confirmaciones
-        cfg = cargar_configuracion()
-        cfg["_interaccion"] = "constructor" if es_codigo else "chat"
         try:
             with confirmaciones(lambda n, d: self._permiso(n, d)):
                 resp = ai_agent.invocar_ia(
