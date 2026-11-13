@@ -10,7 +10,7 @@ from functools import partial
 
 from PySide6.QtCore import Qt, QObject, Signal
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
                                QMessageBox, QApplication, QComboBox, QSlider,
                                QProgressBar)
 
@@ -25,6 +25,7 @@ from view_qt.tabs_qt import PanelGeneral, PanelProgramas, PanelChat
 class Puente(QObject):
     token = Signal(str)
     respuesta = Signal(str)
+    traza = Signal(object)
     permiso_pedido = Signal(str, object)
 
 
@@ -39,6 +40,7 @@ class ZeraiApp(QObject):
         self.puente = Puente()
         self.puente.token.connect(self._on_token)
         self.puente.respuesta.connect(self._on_respuesta)
+        self.puente.traza.connect(self._on_traza)
         self.puente.permiso_pedido.connect(self._ask_permiso)
         self._buf = ""
         self._construir()
@@ -129,6 +131,7 @@ class ZeraiApp(QObject):
         self.cajones["chat"][0].move(scr.width() // 2 - 170, scr.height() - 500)
         self.cajones["general"][1].avatar_cambiado.connect(self.avatar.cargar)
         self.cajones["chat"][1].enviar.connect(self._enviar_chat)
+        self.cajones["chat"][1].detener.connect(self._detener)
 
         self._construir_quick()
         self._construir_personalizar()
@@ -320,22 +323,39 @@ class ZeraiApp(QObject):
                 cont.set_tema(nombre)
 
     # ------------------------------------------------ chat backend
-    def _enviar_chat(self, texto, es_codigo):
+    def _enviar_chat(self, texto, es_codigo, adjunto=""):
         self._buf = ""
-        threading.Thread(target=self._worker_chat, args=(texto, es_codigo), daemon=True).start()
+        threading.Thread(target=self._worker_chat,
+                         args=(texto, es_codigo, adjunto), daemon=True).start()
 
-    def _worker_chat(self, texto, es_codigo):
+    def _worker_chat(self, texto, es_codigo, adjunto=""):
         from services import ai_agent
         from services.confirmaciones import confirmaciones
         try:
             with confirmaciones(lambda n, d: self._permiso(n, d)):
                 resp = ai_agent.invocar_ia(
-                    texto, modo_codigo=es_codigo,
+                    texto, texto_adjunto=adjunto, modo_codigo=es_codigo,
                     on_token=lambda t: self.puente.token.emit(t),
+                    traza_cb=lambda ev: self.puente.traza.emit(ev),
                     permiso_cb=lambda n, d: self._permiso(n, d))
             self.puente.respuesta.emit(resp or "")
         except Exception as exc:
             self.puente.respuesta.emit(f"Error: {exc}")
+
+    def _detener(self):
+        try:
+            from services.run_context import actual
+            run = actual()
+            if run is not None:
+                run.cancel()
+        except Exception:
+            pass
+
+    def _on_traza(self, ev):
+        try:
+            self.cajones["chat"][1].set_traza(ev)
+        except Exception:
+            pass
 
     def _permiso(self, nombre, detalles):
         ev = threading.Event()

@@ -236,11 +236,13 @@ class PanelProgramas(_PanelBase):
 
 
 class PanelChat(_PanelBase):
-    enviar = Signal(str, bool)
+    enviar = Signal(str, bool, str)   # texto, es_codigo, adjunto
+    detener = Signal()
 
     def __init__(self, nombre, parent=None):
         super().__init__(nombre, parent)
         t = M.tok(nombre)
+        self._adjunto = ""
         lay = QVBoxLayout(self)
         hb = QHBoxLayout()
         self.combo_modo = QComboBox()
@@ -250,10 +252,31 @@ class PanelChat(_PanelBase):
         hb.addWidget(self.combo_modo)
         hb.addWidget(self.chk_api)
         hb.addStretch(1)
+        self.btn_voz = M.BotonGel("🔊", t["tab"], alto=26)
+        self.btn_voz.clicked.connect(self._toggle_voz)
+        self.btn_detener = M.BotonGel("⏹", "#B94A48", alto=26, peligro=True)
+        self.btn_detener.clicked.connect(self.detener.emit)
+        self.btn_agente = M.BotonGel("Agente", t["tab"], alto=26)
+        self.btn_agente.clicked.connect(self._toggle_agente)
+        self.btn_adjuntar = M.BotonGel("Adjuntar", t["tab"], alto=26)
+        self.btn_adjuntar.clicked.connect(self._adjuntar)
+        self.combo_sesiones = QComboBox()
+        self.combo_sesiones.currentTextChanged.connect(self._cargar_sesion)
+        for w in (self.btn_voz, self.btn_detener, self.btn_agente, self.btn_adjuntar, self.combo_sesiones):
+            hb.addWidget(w)
         lay.addLayout(hb)
+        self._refrescar_sesiones()
+
+        split = QHBoxLayout()
         self.historial = QTextBrowser()
         self.historial.setOpenExternalLinks(False)
-        lay.addWidget(self.historial, 1)
+        split.addWidget(self.historial, 3)
+        self.panel_agente = QTextBrowser()
+        self.panel_agente.setFixedWidth(220)
+        self.panel_agente.hide()
+        split.addWidget(self.panel_agente, 1)
+        lay.addLayout(split, 1)
+
         hb2 = QHBoxLayout()
         self.entrada = QLineEdit()
         self.entrada.setPlaceholderText("Escríbele a Zerai...")
@@ -264,16 +287,86 @@ class PanelChat(_PanelBase):
         hb2.addWidget(b_send)
         lay.addLayout(hb2)
 
+    def _toggle_voz(self):
+        cfg = cargar_configuracion()
+        cfg["voz_activada"] = not cfg.get("voz_activada", True)
+        guardar_configuracion(cfg)
+        if not cfg["voz_activada"]:
+            try:
+                from services.voice.voice_output import detener_habla
+                detener_habla()
+            except Exception:
+                pass
+        self.btn_voz.setText("🔊" if cfg["voz_activada"] else "🔇")
+
+    def _toggle_agente(self):
+        self.panel_agente.setVisible(not self.panel_agente.isVisible())
+
+    def _adjuntar(self):
+        ruta, _ = QFileDialog.getOpenFileName(self, "Adjuntar archivo")
+        if ruta:
+            self._adjunto = ruta
+            self.btn_adjuntar.setText("✓ adjunto")
+
+    def _refrescar_sesiones(self):
+        from services.tools import cache_proyecto
+        self.combo_sesiones.clear()
+        try:
+            sesiones = cache_proyecto.listar_sesiones()
+        except Exception:
+            sesiones = []
+        for s in sesiones:
+            sid = s.get("id") if isinstance(s, dict) else s
+            self.combo_sesiones.addItem(str(sid))
+
+    def _cargar_sesion(self, sid):
+        if not sid or not hasattr(self, "historial"):
+            return
+        from services.tools import cache_proyecto
+        try:
+            msgs = cache_proyecto.cargar_mensajes_sesion(sid)
+        except Exception:
+            msgs = []
+        self.historial.clear()
+        for m in msgs:
+            if m.get("rol") == "usuario":
+                self.append_user(m.get("texto", ""))
+            elif m.get("rol") == "ia":
+                self.append_ia(m.get("texto", ""))
+
+    def set_traza(self, evento):
+        self.panel_agente.append(str(evento))
+
     def _enviar(self):
         texto = self.entrada.text().strip()
         if not texto:
             return
         self.entrada.clear()
+        adj = self._adjunto
+        self._adjunto = ""
+        self.btn_adjuntar.setText("Adjuntar")
         self.append_user(texto)
-        self.enviar.emit(texto, self.combo_modo.currentText() == "Código")
+        self.enviar.emit(texto, self.combo_modo.currentText() == "Código", adj)
+
+    @staticmethod
+    def _md(texto):
+        import html
+        seg = html.escape(texto)
+        out = []
+        partes = seg.split("```")
+        for i, p in enumerate(partes):
+            if i % 2 == 1:
+                out.append(f"<pre style='background:rgba(0,0,0,30);border-radius:6px;padding:4px;'>{p}</pre>")
+            else:
+                out.append(p.replace("\n", "<br>"))
+        return "".join(out)
 
     def append_user(self, texto):
-        self.historial.append(f"<b>Tú:</b> {texto}")
+        self.historial.append(
+            f"<div style='background:rgba(120,180,255,60);border-radius:10px;"
+            f"padding:6px;margin:3px 40px 3px 4px;'><b>Tú:</b> {self._md(texto)}</div>")
 
     def append_ia(self, texto):
-        self.historial.append(f"<b>Zerai:</b> {texto}")
+        self.historial.append(
+            f"<div style='background:rgba(255,255,255,40);border-radius:10px;"
+            f"padding:6px;margin:3px 4px 3px 40px;'><b>Zerai:</b> {self._md(texto)}</div>")
