@@ -111,3 +111,6 @@ class QtCompactoTests(TestCase):
             reloj.return_value = 12
             a._tick()
             self.assertEqual(a.label.pixmap().cacheKey(), derecha)
+
+    def test_ventana_maestra_usa_el_icono_de_zeraime(self):
+        self.assertFalse(self.z.maestro.windowIcon().isNull())

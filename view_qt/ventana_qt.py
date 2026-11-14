@@ -6,9 +6,10 @@ Al hacer clic activa el foco para que las entradas reciban teclado (fix 0.4).
 """
 
 from PySide6.QtCore import Qt, QRectF, Signal
-from PySide6.QtGui import QPainter
+from PySide6.QtGui import QIcon, QPainter
 from PySide6.QtWidgets import QWidget, QVBoxLayout
 
+from utils.paths_utils import ICONO_APP
 from view_qt import acrilico_qt, motor_aero
 
 
@@ -24,6 +25,7 @@ class VentanaAero(QWidget):
         if stays_on_top:
             flags |= Qt.WindowStaysOnTopHint
         self.setWindowFlags(flags)
+        self.setWindowIcon(QIcon(ICONO_APP))
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.raiz = QVBoxLayout(self)
         self.raiz.setContentsMargins(7, 7, 7, 7)

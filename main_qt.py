@@ -4,6 +4,7 @@ Solo QtWidgets/QtCore/QtGui. Ejecutar: python main_qt.py
 """
 
 import ctypes
+import os
 import sys
 
 
@@ -17,14 +18,30 @@ def _dpi():
             pass
 
 
+def _identidad_windows():
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "GalindG.ZeraiME")
+    except Exception:
+        pass
+
+
 def main():
     _dpi()
+    _identidad_windows()
+    from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
+    from utils.paths_utils import ICONO_APP
     from view_qt.app_window_qt import ZeraiApp
     from view_qt import acrilico_qt
     app = QApplication(sys.argv)
     acrilico_qt.instalar_filtro(app)
     app.setApplicationName("ZeraiME")
+    app.setApplicationDisplayName("ZeraiME")
+    if os.path.isfile(ICONO_APP):
+        app.setWindowIcon(QIcon(ICONO_APP))
     app.setQuitOnLastWindowClosed(False)
     zerai = ZeraiApp()
     sys.exit(app.exec())
