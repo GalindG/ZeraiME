@@ -1,8 +1,8 @@
 ﻿"""Ventana principal PySide6 con el motor Frutiger Aero (referencias del escritorio).
 
-PestaÃ±as de cristal laterales/inferior, maestro teal con orbes y pills gel,
-cuadro rÃ¡pido con botones ESTABLES (crear una vez, mostrar/ocultar -> fix 0.3).
-Puente con el backend existente mediante seÃ±ales.
+Pestañas de cristal laterales/inferior, maestro teal con orbes y pills gel,
+cuadro rápido con botones ESTABLES (crear una vez, mostrar/ocultar -> fix 0.3).
+Puente con el backend existente mediante señales.
 """
 
 import threading
@@ -189,7 +189,7 @@ class ZeraiApp(QObject):
                        (self.o_right, "Vista siguiente"),
                        (self.o_star, "Mostrar/ocultar avatar"),
                        (self.b_preguntar, "Abrir cuadro Preguntar"),
-                       (self.b_inicio, "Devolver a Zerai a su posiciÃ³n inicial")):
+                       (self.b_inicio, "Devolver a Zerai a su posición inicial")):
             w.setToolTip(tip)
             w.setAccessibleName(tip)
         self.maestro.adjustSize()
@@ -261,7 +261,7 @@ class ZeraiApp(QObject):
         self.burbuja_entrada = QTextEdit()
         self.burbuja_entrada.setAcceptRichText(False)
         self.burbuja_entrada.document().setDocumentMargin(2)
-        self.burbuja_entrada.setPlaceholderText("EscrÃ­bele a Zeraiâ€¦")
+        self.burbuja_entrada.setPlaceholderText("Escríbele a Zerai…")
         self.burbuja_entrada.setFixedHeight(24)
         self.burbuja_entrada.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.burbuja_entrada.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -280,7 +280,7 @@ class ZeraiApp(QObject):
         opciones.setContentsMargins(0, 0, 0, 0)
         opciones.setSpacing(3)
         self.burbuja_modo = QComboBox()
-        self.burbuja_modo.addItems(["Chat", "CÃ³digo"])
+        self.burbuja_modo.addItems(["Chat", "Código"])
         self.burbuja_modo.currentTextChanged.connect(lambda _: self._sync_api_labels())
         self.burbuja_api = M.BotonGel("Local", t["tab"], alto=21)
         self.burbuja_api.clicked.connect(self._alternar_api_burbuja)
@@ -289,7 +289,7 @@ class ZeraiApp(QObject):
         self.burbuja_constructor = M.BotonGel("Constructor", t["tab"], alto=21)
         self.burbuja_constructor.clicked.connect(lambda: self._burbuja_ampliar(constructor=True))
         self.burbuja_constructor.hide()
-        self.burbuja_acciones = M.BotonGel("MÃ¡s acciones", t["tab"], alto=21)
+        self.burbuja_acciones = M.BotonGel("Más acciones", t["tab"], alto=21)
         self.burbuja_acciones.clicked.connect(lambda: self._menu_acciones(self.burbuja_acciones))
         ampliar = M.BotonGel("Preguntar", t["tab"], alto=21)
         ampliar.clicked.connect(self._burbuja_ampliar)
@@ -408,8 +408,8 @@ class ZeraiApp(QObject):
 
     def _actualizar_menu_burbuja(self, modo):
         self._burbuja_pide_volumen = False
-        self.burbuja_entrada.setPlaceholderText("EscrÃ­bele a Zeraiâ€¦")
-        codigo = modo == "CÃ³digo"
+        self.burbuja_entrada.setPlaceholderText("Escríbele a Zerai…")
+        codigo = modo == "Código"
         permitido = self._constructor_ui_permitido(
             codigo, bool(self.config.get("modo_api_codigo")))
         self.burbuja_constructor.setVisible(codigo and permitido)
@@ -431,7 +431,7 @@ class ZeraiApp(QObject):
         texto = self.burbuja_entrada.toPlainText().strip()
         if not texto:
             return
-        es_codigo = self.burbuja_modo.currentText() == "CÃ³digo"
+        es_codigo = self.burbuja_modo.currentText() == "Código"
         if self._burbuja_pide_volumen or not es_codigo:
             from services.windows_actions import interpretar_volumen
             try:
@@ -441,7 +441,7 @@ class ZeraiApp(QObject):
                     resultado = _h_volumen(volumen)
                     if resultado.startswith("OK"):
                         self._burbuja_pide_volumen = False
-                        self.burbuja_entrada.setPlaceholderText("EscrÃ­bele a Zeraiâ€¦")
+                        self.burbuja_entrada.setPlaceholderText("Escríbele a Zerai…")
                         self.burbuja_entrada.clear()
                         self.avatar.gesto("volumen")
                     else:
@@ -462,7 +462,7 @@ class ZeraiApp(QObject):
                 True, bool(self.config.get("modo_api_codigo"))):
             QMessageBox.information(
                 None, "Constructor local",
-                "El Constructor local estÃ¡ desactivado. ActÃ­valo en Ajustes o usa API.")
+                "El Constructor local está desactivado. Actívalo en Ajustes o usa API.")
             constructor = False
         borrador = self.burbuja_entrada.toPlainText()
         if borrador:
@@ -483,17 +483,17 @@ class ZeraiApp(QObject):
         q = self.quick.raiz
         q.setSpacing(3)
         cabecera = QHBoxLayout()
-        titulo_quick = M.titulo_glow("Cuadro rÃ¡pido", 12)
-        titulo_quick.setToolTip("Preguntar Â· cuadro rÃ¡pido")
+        titulo_quick = M.titulo_glow("Cuadro rápido", 12)
+        titulo_quick.setToolTip("Preguntar · cuadro rápido")
         cabecera.addWidget(titulo_quick, 1)
         detener = M.Orbe("stop", "#c0392b", 19)
-        detener.setToolTip("Detener generaciÃ³n")
-        detener.setAccessibleName("Detener generaciÃ³n")
+        detener.setToolTip("Detener generación")
+        detener.setAccessibleName("Detener generación")
         detener.clicked.connect(self._detener)
         cabecera.addWidget(detener)
         plegar = M.BotonGel("Cerrar", t["tab"], alto=21)
-        plegar.setToolTip("Plegar el cuadro rÃ¡pido y conservar el borrador (Esc)")
-        plegar.setAccessibleName("Cerrar cuadro rÃ¡pido")
+        plegar.setToolTip("Plegar el cuadro rápido y conservar el borrador (Esc)")
+        plegar.setAccessibleName("Cerrar cuadro rápido")
         plegar.clicked.connect(self.quick.hide)
         cabecera.addWidget(plegar)
         q.addLayout(cabecera)
@@ -504,7 +504,7 @@ class ZeraiApp(QObject):
         lp = QHBoxLayout(self.quick_proyecto)
         lp.setContentsMargins(0, 0, 0, 0)
         self.quick_ruta = QLabel("")
-        b_proy = M.BotonGel("Proyectoâ€¦", t["tab"], alto=24)
+        b_proy = M.BotonGel("Proyecto…", t["tab"], alto=24)
         b_ses = M.BotonGel("Sesiones", t["tab"], alto=24)
         b_rea = M.BotonGel("Reanudar", t["tab"], alto=24)
         b_proy.clicked.connect(self._elegir_quick_proyecto)
@@ -532,7 +532,7 @@ class ZeraiApp(QObject):
         q.addWidget(self.quick_chips)
         hb = QHBoxLayout()
         self.quick_modo = QComboBox()
-        self.quick_modo.addItems(["Chat", "CÃ³digo"])
+        self.quick_modo.addItems(["Chat", "Código"])
         self.quick_modo.setFixedWidth(68)
         self.quick_modo.currentTextChanged.connect(self._quick_modo)
         self.quick_submodo = QComboBox()
@@ -542,7 +542,7 @@ class ZeraiApp(QObject):
         self.quick_submodo.currentTextChanged.connect(self._quick_modo)
         self.quick_api = M.BotonGel("Local", t["tab"])
         self.quick_api.clicked.connect(self._quick_toggle_api)
-        self.quick_accion = M.BotonGel("AcciÃ³n", t["tab"])
+        self.quick_accion = M.BotonGel("Acción", t["tab"])
         self.quick_accion.clicked.connect(lambda: self._menu_acciones(self.quick_accion))
         hb.addWidget(self.quick_modo)
         hb.addWidget(self.quick_submodo)
@@ -579,7 +579,7 @@ class ZeraiApp(QObject):
         self.quick_estado.setWordWrap(True)
         q.addWidget(self.quick_estado)
         hb2 = QHBoxLayout()
-        self.quick_adj = M.BotonGel("Adjuntarâ€¦", t["tab"])
+        self.quick_adj = M.BotonGel("Adjuntar…", t["tab"])
         self.quick_adj.clicked.connect(self._quick_adjuntar)
         hb2.addWidget(self.quick_adj)
         hb2.addStretch(1)
@@ -587,7 +587,7 @@ class ZeraiApp(QObject):
         self.quick_send.clicked.connect(self._quick_enviar)
         hb2.addWidget(self.quick_send)
         q.addLayout(hb2)
-        self.quick.setWindowTitle("Cuadro rÃ¡pido")
+        self.quick.setWindowTitle("Cuadro rápido")
         self.quick.setFixedWidth(360)
         self.quick.setMinimumHeight(150)
         self.quick.movida.connect(self._on_quick_movida)
@@ -603,7 +603,7 @@ class ZeraiApp(QObject):
         ajustar_editor(self.quick_entrada, 26)
 
     def _quick_modo(self, *_):
-        codigo = self.quick_modo.currentText() == "CÃ³digo"
+        codigo = self.quick_modo.currentText() == "Código"
         self.quick_submodo.setVisible(codigo)
         permitido = self._constructor_ui_permitido(
             codigo, bool(self.config.get("modo_api_codigo")))
@@ -623,7 +623,7 @@ class ZeraiApp(QObject):
         self._quick_adjuntos = []
         self._quick_chips()
         self.quick_entrada.clear()
-        es_codigo = self.quick_modo.currentText() == "CÃ³digo"
+        es_codigo = self.quick_modo.currentText() == "Código"
         modo = ("constructor" if self.quick_submodo.currentText() == "Constructor"
                 else "simple") if es_codigo else "chat"
         if modo == "constructor" and not self._constructor_ui_permitido(
@@ -652,7 +652,7 @@ class ZeraiApp(QObject):
             self.quick_chips.setText("")
             return
         self.quick_chips.show()
-        self.quick_chips.setText("ðŸ“Ž " + " Â· ".join(Path(r).name for r in self._quick_adjuntos))
+        self.quick_chips.setText("ðŸ“Ž " + " · ".join(Path(r).name for r in self._quick_adjuntos))
 
     def _elegir_quick_proyecto(self):
         d = QFileDialog.getExistingDirectory(self.quick, "Carpeta de proyecto")
@@ -673,16 +673,16 @@ class ZeraiApp(QObject):
                 True, bool(self.config.get("modo_api_codigo"))):
             QMessageBox.information(
                 None, "Constructor local",
-                "Reanudar necesita Constructor. ActÃ­valo en Ajustes o usa API.")
+                "Reanudar necesita Constructor. Actívalo en Ajustes o usa API.")
             return
         cache_proyecto.marcar_continuacion()
-        self.quick_modo.setCurrentText("CÃ³digo")
+        self.quick_modo.setCurrentText("Código")
         self.quick_submodo.setCurrentText("Constructor")
-        texto = ("ContinÃºa el trabajo pendiente de esta sesiÃ³n. "
+        texto = ("Continúa el trabajo pendiente de esta sesión. "
                  "Comprueba el estado en disco antes de cambiar archivos.")
         self.cajones["chat"][1]._cargar_sesion(sid)
         self.cajones["chat"][1].append_user(texto)
-        self.quick_estado.setText("Reanudandoâ€¦")
+        self.quick_estado.setText("Reanudando…")
         self.quick_estado.show()
         self._enviar_chat(texto, True, [], "constructor")
 
@@ -696,7 +696,7 @@ class ZeraiApp(QObject):
     def _quick_actividad(self):
         from pprint import pformat
         texto = "\n\n".join(pformat(ev, sort_dicts=False) for ev in self._quick_traza)
-        self.cajones["chat"][1].set_traza(texto or "AÃºn no hay actividad de herramientas.")
+        self.cajones["chat"][1].set_traza(texto or "Aún no hay actividad de herramientas.")
         self.toggle("chat")
 
     def eventFilter(self, obj, e):
@@ -777,50 +777,50 @@ class ZeraiApp(QObject):
             self._menus_avanzados.append(menu)
             return menu
 
-        internet = sub("Internetâ€¦")
+        internet = sub("Internet…")
         for texto, modo in (
-                ("Buscar en internetâ€¦", "Buscar"),
-                ("Investigar con fuentesâ€¦", "Investigar"),
-                ("Leer / resumir pÃ¡ginaâ€¦", "Leer URL"),
-                ("Buscar imÃ¡genesâ€¦", "Buscar imÃ¡genes"),
-                ("Descargar URL / archivoâ€¦", "Descargar URL"),
-                ("Abrir URLâ€¦", "Abrir URL")):
+                ("Buscar en internet…", "Buscar"),
+                ("Investigar con fuentes…", "Investigar"),
+                ("Leer / resumir página…", "Leer URL"),
+                ("Buscar imágenes…", "Buscar imágenes"),
+                ("Descargar URL / archivo…", "Descargar URL"),
+                ("Abrir URL…", "Abrir URL")):
             internet.addAction(texto, lambda m=modo: self._abrir_dialogo_internet(m))
 
-        docs = sub("Documentosâ€¦")
+        docs = sub("Documentos…")
         for texto, tipo in (
-                ("Crear Wordâ€¦", "Word"), ("Crear Excelâ€¦", "Excel"),
-                ("Crear PowerPointâ€¦", "PowerPoint"), ("Crear PDF simpleâ€¦", "PDF simple"),
-                ("Crear PDF con LaTeXâ€¦", "PDF con LaTeX")):
+                ("Crear Word…", "Word"), ("Crear Excel…", "Excel"),
+                ("Crear PowerPoint…", "PowerPoint"), ("Crear PDF simple…", "PDF simple"),
+                ("Crear PDF con LaTeX…", "PDF con LaTeX")):
             docs.addAction(texto, lambda t=tipo: self._abrir_dialogo_documento(t))
-        docs.addAction("Editar PDF LaTeX (mÃ¡rgenes/autor)â€¦", self._abrir_dialogo_latex)
+        docs.addAction("Editar PDF LaTeX (márgenes/autor)…", self._abrir_dialogo_latex)
 
-        conv = sub("Convertirâ€¦")
-        conv.addAction("Convertir archivosâ€¦", self._abrir_dialogo_convertir)
-        conv.addAction("Operar PDF (unir/dividir/rotar/comprimir)â€¦",
+        conv = sub("Convertir…")
+        conv.addAction("Convertir archivos…", self._abrir_dialogo_convertir)
+        conv.addAction("Operar PDF (unir/dividir/rotar/comprimir)…",
                        self._abrir_dialogo_pdf)
 
-        archivos = sub("Archivosâ€¦")
+        archivos = sub("Archivos…")
         for texto, accion in (
-                ("Renombrar en loteâ€¦", "Renombrar lote"),
-                ("Buscar duplicadosâ€¦", "Duplicados"),
-                ("Comprimir ZIPâ€¦", "Comprimir ZIP"),
-                ("Extraer ZIPâ€¦", "Extraer ZIP"),
-                ("Hash SHA-256â€¦", "Hash"),
-                ("Uso de discoâ€¦", "Uso de disco")):
+                ("Renombrar en lote…", "Renombrar lote"),
+                ("Buscar duplicados…", "Duplicados"),
+                ("Comprimir ZIP…", "Comprimir ZIP"),
+                ("Extraer ZIP…", "Extraer ZIP"),
+                ("Hash SHA-256…", "Hash"),
+                ("Uso de disco…", "Uso de disco")):
             archivos.addAction(texto, lambda a=accion: self._abrir_dialogo_archivos(a))
 
-        office = sub("Office en vivoâ€¦")
-        office.addAction("Editar PowerPoint/Word/Excelâ€¦",
+        office = sub("Office en vivo…")
+        office.addAction("Editar PowerPoint/Word/Excel…",
                          lambda: self._abrir_dialogo_office())
-        office.addAction("Estado de Office abiertoâ€¦", self._estado_office)
+        office.addAction("Estado de Office abierto…", self._estado_office)
 
-        sistema = self._acciones.addMenu("Sistemaâ€¦")
+        sistema = self._acciones.addMenu("Sistema…")
         sistema.addAction("Captura de pantalla", self._captura)
         sistema.addAction("Ajustes de sonido", lambda: self._accion("volumen"))
-        sistema.addAction("ConfiguraciÃ³n de pantalla", lambda: self._accion("pantalla"))
+        sistema.addAction("Configuración de pantalla", lambda: self._accion("pantalla"))
         sistema.addAction("Administrador de tareas", lambda: self._accion("herramientas"))
-        sistema.addAction("Ordenar carpetaâ€¦", self._orden)
+        sistema.addAction("Ordenar carpeta…", self._orden)
         sistema.addAction("Abrir Descargas", lambda: self._accion("archivos"))
 
         self._acciones.addSeparator()
@@ -902,7 +902,7 @@ class ZeraiApp(QObject):
         chat = self.cajones["chat"][1]
         if not self.cajones["chat"][0].isVisible():
             self.toggle("chat")
-        chat.combo_modo.setCurrentText("CÃ³digo")
+        chat.combo_modo.setCurrentText("Código")
         chat.combo_submodo.setCurrentText("Constructor")
         chat.append_user(prompt)
         self._enviar_chat(prompt, True, [], "constructor")
@@ -917,8 +917,8 @@ class ZeraiApp(QObject):
     def _avisar_avanzado(self):
         QMessageBox.information(
             self.quick, "Herramientas avanzadas",
-            "Estas funciones estÃ¡n desactivadas en modo Local.\n"
-            "ActÃ­valas en Ajustes o cambia a API.")
+            "Estas funciones están desactivadas en modo Local.\n"
+            "Actívalas en Ajustes o cambia a API.")
 
     def _construir_personalizar(self):
         self.personalizar = VentanaAero(self.nombre_tema)
@@ -932,7 +932,7 @@ class ZeraiApp(QObject):
         self.combo_tema.setCurrentText(self.nombre_tema)
         self.combo_tema.currentTextChanged.connect(self.aplicar_tema)
         p.addWidget(self.combo_tema)
-        p.addWidget(QLabel("Transparencia (tinte acrÃ­lico)"))
+        p.addWidget(QLabel("Transparencia (tinte acrílico)"))
         self.slider_trans = QSlider(Qt.Horizontal)
         self.slider_trans.setRange(0, 100)
         self.slider_trans.setValue(int(float(self.config.get("transparencia", 0.5)) * 100))
@@ -946,7 +946,7 @@ class ZeraiApp(QObject):
         p.addWidget(self.ck_constructor_local)
         self.ck_avanzadas_local = QCheckBox("Herramientas avanzadas en modo local")
         self.ck_avanzadas_local.setToolTip(
-            "Internet, documentos, conversiÃ³n y Office con modelo local. "
+            "Internet, documentos, conversión y Office con modelo local. "
             "Desactivado por defecto; requiere un equipo potente.")
         self.ck_avanzadas_local.setChecked(
             bool((self.config.get("agente") or {}).get("herramientas_avanzadas_local")))
@@ -955,10 +955,10 @@ class ZeraiApp(QObject):
         b = M.BotonGel("Cerrar", M.tok(self.nombre_tema)["tab"])
         b.clicked.connect(self.personalizar.hide)
         p.addWidget(b)
-        b_api = M.BotonGel("ConfiguraciÃ³n API", M.tok(self.nombre_tema)["tab"])
+        b_api = M.BotonGel("Configuración API", M.tok(self.nombre_tema)["tab"])
         b_api.clicked.connect(self._abrir_config_api)
         p.addWidget(b_api)
-        b_pal = M.BotonGel("Tema personalizadoâ€¦", M.tok(self.nombre_tema)["tab"])
+        b_pal = M.BotonGel("Tema personalizado…", M.tok(self.nombre_tema)["tab"])
         b_pal.clicked.connect(self._abrir_paleta)
         p.addWidget(b_pal)
         self.personalizar.adjustSize()
@@ -993,10 +993,10 @@ class ZeraiApp(QObject):
             m.addAction("Cerrar", lambda: self._cerrar_cajon(nombre))
         else:
             m.addAction("Abrir", lambda: self.toggle(nombre))
-        tamanos = [("PequeÃ±a", (280, 325)),
+        tamanos = [("Pequeña", (280, 325)),
                    ("Mediana", CAJON_CHAT if nombre == "chat" else CAJON_COMPACTO)]
         tamanos.append(("Grande", CHAT_AMPLIADO if nombre == "chat" else (460, 540)))
-        sub = m.addMenu("TamaÃ±o")
+        sub = m.addMenu("Tamaño")
         for etiqueta, tam in tamanos:
             sub.addAction(etiqueta, lambda t=tam, n=nombre: self._tamano_cajon(n, t))
         mov = m.addMenu("Mover")
@@ -1064,7 +1064,7 @@ class ZeraiApp(QObject):
     def _actualizar_gating_rapido(self):
         if not hasattr(self, "quick"):
             return
-        codigo = self.quick_modo.currentText() == "CÃ³digo"
+        codigo = self.quick_modo.currentText() == "Código"
         permitido = self._constructor_ui_permitido(
             codigo, bool(self.config.get("modo_api_codigo")))
         modelo = self.quick_submodo.model()
@@ -1075,7 +1075,7 @@ class ZeraiApp(QObject):
         self.quick_submodo.setToolTip(
             "Simple o Constructor" if permitido
             else "Constructor local desactivado en Ajustes")
-        codigo_b = self.burbuja_modo.currentText() == "CÃ³digo"
+        codigo_b = self.burbuja_modo.currentText() == "Código"
         permitido_b = self._constructor_ui_permitido(
             codigo_b, bool(self.config.get("modo_api_codigo")))
         self.burbuja_constructor.setVisible(codigo_b and permitido_b)
@@ -1117,7 +1117,7 @@ class ZeraiApp(QObject):
                 perfil = iv.preparar_vision("chat", bool(self.config.get("modo_api_chat", False)))
                 desc = iv.analizar_imagen_elegida(ruta, "Describe la imagen.", perfil)
             except Exception as exc:
-                desc = f"[visiÃ³n no disponible: {exc}]"
+                desc = f"[visión no disponible: {exc}]"
             self.puente.respuesta.emit(f"Imagen {ruta}:\n{desc}")
         threading.Thread(target=w, daemon=True).start()
 
@@ -1133,10 +1133,10 @@ class ZeraiApp(QObject):
 
     def _depurador(self):
         from PySide6.QtWidgets import QInputDialog
-        codigo, ok = QInputDialog.getMultiLineText(None, "Depurador", "Pega el cÃ³digo:")
+        codigo, ok = QInputDialog.getMultiLineText(None, "Depurador", "Pega el código:")
         if not ok or not codigo:
             return
-        self._enviar_chat("Revisa y corrige este cÃ³digo:\n" + codigo, True, [], "simple")
+        self._enviar_chat("Revisa y corrige este código:\n" + codigo, True, [], "simple")
 
     def _toggle_separar_chat(self):
         v, _ = self.cajones["chat"]
@@ -1281,8 +1281,8 @@ class ZeraiApp(QObject):
 
     def _orden(self):
         accion, ok = QInputDialog.getItem(
-            None, "Ordenar carpeta", "AcciÃ³n:",
-            ["Ordenar carpetaâ€¦", "Deshacer Ãºltima orden"], 0, False)
+            None, "Ordenar carpeta", "Acción:",
+            ["Ordenar carpeta…", "Deshacer última orden"], 0, False)
         if not ok:
             return
         self.avatar.gesto("ordenar")
@@ -1298,8 +1298,8 @@ class ZeraiApp(QObject):
         if not carpeta:
             return
         reglas, ok = QInputDialog.getMultiLineText(
-            None, "Reglas de organizaciÃ³n",
-            "Reglas JSON (vacÃ­o = clasificar por tipo):", "")
+            None, "Reglas de organización",
+            "Reglas JSON (vacío = clasificar por tipo):", "")
         if not ok:
             return
         def w():
@@ -1321,7 +1321,7 @@ class ZeraiApp(QObject):
 
     def _confirmar_dictado(self, texto):
         if not texto:
-            QMessageBox.information(None, "Dictado", "No reconocÃ­ ningÃºn mensaje.")
+            QMessageBox.information(None, "Dictado", "No reconocí ningún mensaje.")
             return
         texto, ok = QInputDialog.getMultiLineText(
             None, "Confirmar dictado", "Revisa y edita antes de enviar:", texto)
@@ -1330,7 +1330,7 @@ class ZeraiApp(QObject):
         if not self.cajones["chat"][0].isVisible():
             self.toggle("chat")
         self.cajones["chat"][1].append_user(texto)
-        es_codigo = self.quick_modo.currentText() == "CÃ³digo"
+        es_codigo = self.quick_modo.currentText() == "Código"
         modo = ("constructor" if self.quick_submodo.currentText() == "Constructor"
                 else "simple") if es_codigo else "chat"
         self._enviar_chat(texto, es_codigo, [], modo)
@@ -1408,7 +1408,7 @@ class ZeraiApp(QObject):
         self.o_mic.set_color(color)
         nombre = self.config.get("palabra_activacion") or self.config.get("nombre_ia", "Zerai")
         self.o_mic.setToolTip(
-            f"Escucha continua ({estado}): di â€œ{nombre}â€ + tu mensaje")
+            f"Escucha continua ({estado}): di “{nombre}” + tu mensaje")
 
     def _wake_comando(self, texto):
         import time
@@ -1433,9 +1433,9 @@ class ZeraiApp(QObject):
         self._pintar_mic()
         if estado in ("capturando", "interrumpido", "cargando_modelo", "error_modelo"):
             self.quick_entrada.setPlaceholderText({
-                "capturando": "Te escuchoâ€¦ dicta tu mensaje",
+                "capturando": "Te escucho… dicta tu mensaje",
                 "interrumpido": "Me detuve: te escucho",
-                "cargando_modelo": "Preparando escucha continuaâ€¦",
+                "cargando_modelo": "Preparando escucha continua…",
                 "error_modelo": "Escucha continua no disponible",
             }.get(estado, ""))
 
@@ -1463,11 +1463,11 @@ class ZeraiApp(QObject):
             temp.detener()
             texto = resultado["texto"]
             if texto:
-                msg = f"Detectada. Comando: Â«{texto}Â»"
+                msg = f"Detectada. Comando: «{texto}»"
             elif resultado["detectado"]:
                 msg = "Detectada sin comando."
             else:
-                msg = "No detectÃ© la palabra de activaciÃ³n."
+                msg = "No detecté la palabra de activación."
             self.puente.activacion_resultado.emit(msg)
             if self._escucha_activa and self.listener is not None:
                 try:
@@ -1477,7 +1477,7 @@ class ZeraiApp(QObject):
         threading.Thread(target=w, daemon=True).start()
 
     def _mostrar_activacion(self, texto):
-        QMessageBox.information(None, "Prueba de activaciÃ³n", texto)
+        QMessageBox.information(None, "Prueba de activación", texto)
 
     def _cambiar_vista(self, delta):
         self._paso_vista = (getattr(self, "_paso_vista", 0) + int(delta)) % 4
@@ -1533,7 +1533,7 @@ class ZeraiApp(QObject):
         if selector is None:
             selector = (self.quick_modo if self.quick.isVisible()
                         else self.cajones["chat"][1].combo_modo)
-        return "codigo" if selector.currentText() == "CÃ³digo" else "chat"
+        return "codigo" if selector.currentText() == "Código" else "chat"
 
     def _set_api(self, rol, activo):
         self.config["modo_api_" + rol] = bool(activo)
@@ -1590,8 +1590,8 @@ class ZeraiApp(QObject):
         try:
             self.cajones["chat"][1].set_traza({
                 "tipo": "aviso",
-                "texto": "Constructor local desactivado; se usÃ³ CÃ³digo simple. "
-                         "ActÃ­valo en Ajustes o cambia a API."})
+                "texto": "Constructor local desactivado; se usó Código simple. "
+                         "Actívalo en Ajustes o cambia a API."})
         except Exception:
             pass
 
@@ -1608,7 +1608,7 @@ class ZeraiApp(QObject):
                         desc = iv.analizar_imagen_elegida(
                             r, "Describe la imagen para el asistente.", perfil)
                     except Exception as exc:
-                        desc = f"[visiÃ³n no disponible: {exc}]"
+                        desc = f"[visión no disponible: {exc}]"
                     partes.append(f"=== {r} (imagen) ===\n{desc}")
                 else:
                     partes.append(f"=== {r} ===\n{extraer_texto_archivo(r)[:8000]}")
@@ -1704,9 +1704,9 @@ class ZeraiApp(QObject):
         detalle = ", ".join(f"{k}={v}" for k, v in (detalles or {}).items())[:300]
         box = QMessageBox(None)
         box.setWindowTitle("Permiso ZeraiME")
-        box.setText(f"Â¿Permitir la acciÃ³n Â«{nombre}Â»?\n{detalle}")
+        box.setText(f"¿Permitir la acción «{nombre}»?\n{detalle}")
         b_si = box.addButton("Autorizar", QMessageBox.AcceptRole)
-        b_todo = box.addButton("Autorizar todo (sesiÃ³n)", QMessageBox.AcceptRole)
+        b_todo = box.addButton("Autorizar todo (sesión)", QMessageBox.AcceptRole)
         box.addButton("Denegar", QMessageBox.RejectRole)
         box.exec()
         clicked = box.clickedButton()
@@ -1729,7 +1729,7 @@ class ZeraiApp(QObject):
         except Exception:
             pass
         try:
-            self.quick_estado.setText("Generandoâ€¦")
+            self.quick_estado.setText("Generando…")
             self.quick_estado.show()
             if self.quick.isVisible():
                 self.quick_respuesta.setPlainText(t[-1800:])
