@@ -1167,9 +1167,9 @@ class ZeraiApp(QObject):
                 "Programas": {"edge": "right", "offset": 50},
                 "Chat": {"edge": "bottom", "offset": 50}}
 
-    def _aplicar_posiciones_pestanas(self):
+    def _aplicar_posiciones_pestanas(self, layout=None):
         scr = QGuiApplication.primaryScreen().availableGeometry()
-        layout = self._layout_pestanas()
+        layout = layout or self._layout_pestanas()
         widgets = {"General": self.tab_general, "Programas": self.tab_programas,
                    "Chat": self.tab_chat}
         for nombre, widget in widgets.items():
@@ -1199,8 +1199,10 @@ class ZeraiApp(QObject):
 
     def _abrir_editor_pestanas(self):
         from view_qt.pestanas_qt import DialogoPestanas
-        dlg = DialogoPestanas(self.config.get("pestanas_layout") or self.config.get("pestanas_grid"))
+        dlg = DialogoPestanas(self._layout_pestanas())
+        dlg.vista_previa.connect(self._aplicar_posiciones_pestanas)
         dlg.aplicado.connect(self._guardar_grid_pestanas)
+        dlg.restaurado.connect(self._restaurar_layout_pestanas)
         self._ejecutar_dialogo(dlg)
 
     def _guardar_grid_pestanas(self, layout):
@@ -1210,7 +1212,14 @@ class ZeraiApp(QObject):
         else:
             self.config["pestanas_layout"] = {k: dict(v) for k, v in layout.items()}
         guardar_configuracion(self.config)
-        self._aplicar_posiciones_pestanas()
+        self._aplicar_posiciones_pestanas(layout)
+
+    def _restaurar_layout_pestanas(self, layout):
+        if not isinstance(layout, dict):
+            return
+        self.config["pestanas_layout"] = {k: dict(v) for k, v in layout.items()}
+        guardar_configuracion(self.config)
+        self._aplicar_posiciones_pestanas(layout)
 
     def _nuevo_chat(self):
         from services.tools import cache_proyecto

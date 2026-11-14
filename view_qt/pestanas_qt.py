@@ -1,13 +1,15 @@
-"""Editor de pestañas: borde, posición sobre el borde y cuadrícula de referencia."""
+"""Editor visual de pestañas: borde, posición con slider y vista previa en vivo."""
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QComboBox,
-                               QPushButton, QGridLayout, QSpinBox)
+                               QPushButton, QGridLayout, QSlider)
 
 from view_qt import motor_aero as M
 
 
 class DialogoPestanas(QDialog):
+    vista_previa = Signal(dict)
     aplicado = Signal(dict)
+    restaurado = Signal(dict)
 
     DEFECTO = {
         "General": {"edge": "left", "offset": 50},
@@ -15,7 +17,6 @@ class DialogoPestanas(QDialog):
         "Chat": {"edge": "bottom", "offset": 50},
     }
     MARCAS = {"General": "G", "Programas": "P", "Chat": "C"}
-    BORDES = ("left", "right", "bottom", "top")
 
     def __init__(self, layout=None, parent=None):
         super().__init__(parent)
@@ -23,20 +24,28 @@ class DialogoPestanas(QDialog):
         self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         self.layout_pos = {k: dict(v) for k, v in self.DEFECTO.items()}
         self._cargar_layout(layout)
+        self._original = {k: dict(v) for k, v in self.layout_pos.items()}
+        self._cambiado = False
+        self._cancelado = False
         t = M.tok("Frutiger Aero")
         self.setStyleSheet(
             f"QDialog{{background:{t['master_b']};color:{t['texto']};}}"
             f"QLabel{{color:{t['texto']};background:transparent;}}"
-            f"QComboBox,QSpinBox{{background:{t['master_a']};color:{t['texto']};"
+            f"QComboBox{{background:{t['master_a']};color:{t['texto']};"
             f"border:1px solid {t['borde_ext']};border-radius:4px;padding:3px;}}"
+            f"QSlider::groove:horizontal{{background:{t['master_a']};height:6px;"
+            f"border-radius:3px;}}"
+            f"QSlider::handle:horizontal{{background:{t['tab']};width:16px;"
+            f"margin:-6px 0;border-radius:8px;}}"
             f"QPushButton{{color:{t['tab_texto']};background:{t['tab']};border:none;"
-            f"border-radius:5px;padding:5px;}}")
+            f"border-radius:5px;padding:5px;}}"
+            f"QPushButton:hover{{background:{t['tab_hi']};}}")
         v = QVBoxLayout(self)
         v.setSpacing(6)
-        ayuda = QLabel("Elige una pestaña, su borde y la posición a lo largo de ese borde. "
-                       "La cuadrícula es una referencia rápida: izquierda/derecha/derecha/abajo.")
+        ayuda = QLabel("Elige una pestaña y ajusta su borde y posición con el slider. "
+                       "Las pestañas se mueven en tiempo real.")
         ayuda.setWordWrap(True)
-        ayuda.setFixedHeight(48)
+        ayuda.setFixedHeight(42)
         v.addWidget(ayuda)
         self.combo = QComboBox()
         self.combo.addItems(list(self.DEFECTO))
@@ -52,11 +61,13 @@ class DialogoPestanas(QDialog):
         self.borde.currentIndexChanged.connect(self._cambiar_borde)
         hb.addWidget(self.borde, 1)
         hb.addWidget(QLabel("Posición"))
-        self.posicion = QSpinBox()
+        self.posicion = QSlider(Qt.Horizontal)
         self.posicion.setRange(0, 100)
-        self.posicion.setSuffix(" %")
         self.posicion.valueChanged.connect(self._cambiar_posicion)
-        hb.addWidget(self.posicion)
+        hb.addWidget(self.posicion, 2)
+        self.lbl_pos = QLabel("50 %")
+        self.lbl_pos.setFixedWidth(42)
+        hb.addWidget(self.lbl_pos)
         v.addLayout(hb)
         self.grid = QGridLayout()
         self.celdas = {}
@@ -70,29 +81,32 @@ class DialogoPestanas(QDialog):
         v.addLayout(self.grid)
         hb2 = QHBoxLayout()
         for texto, edge in (("Izquierda", "left"), ("Derecha", "right"),
-                            ("Abajo", "bottom"), ("Arriba", "top")):
+                            ("Abajo", "bottom"), ("Arriba", "top"), ("Restablecer", "reset")):
             b = QPushButton(texto)
             b.setFixedHeight(27)
             b.clicked.connect(lambda _=False, e=edge: self._preset(e))
             hb2.addWidget(b)
-        b_reset = QPushButton("Restablecer")
-        b_reset.setFixedHeight(27)
-        b_reset.clicked.connect(lambda: self._preset("reset"))
-        hb2.addWidget(b_reset)
         v.addLayout(hb2)
+        self.lbl_estado = QLabel("Los cambios se ven al instante.")
+        self.lbl_estado.setWordWrap(True)
+        v.addWidget(self.lbl_estado)
         hb3 = QHBoxLayout()
         hb3.addStretch(1)
         b_ok = QPushButton("Aplicar")
         b_ok.setFixedHeight(28)
+        b_cerrar = QPushButton("Cerrar")
+        b_cerrar.setFixedHeight(28)
         b_cancel = QPushButton("Cancelar")
         b_cancel.setFixedHeight(28)
         b_ok.clicked.connect(self._aplicar)
-        b_cancel.clicked.connect(self.reject)
+        b_cerrar.clicked.connect(self.accept)
+        b_cancel.clicked.connect(self._cancelar)
         hb3.addWidget(b_ok)
+        hb3.addWidget(b_cerrar)
         hb3.addWidget(b_cancel)
         v.addLayout(hb3)
         v.addStretch(1)
-        self.resize(520, 520)
+        self.resize(540, 520)
         self._cargar_controles()
 
     def _cargar_layout(self, layout):
@@ -107,16 +121,16 @@ class DialogoPestanas(QDialog):
             elif isinstance(valor, (list, tuple)) and len(valor) == 2:
                 col, fila = int(valor[0]), int(valor[1])
                 if col == 0:
-                    edge, offset = "left", (20, 50, 80)[fila]
+                    edge, offset = "left", (25, 50, 75)[max(0, min(2, fila))]
                 elif col == 2:
-                    edge, offset = "right", (20, 50, 80)[fila]
+                    edge, offset = "right", (25, 50, 75)[max(0, min(2, fila))]
                 elif fila == 2:
-                    edge, offset = "bottom", (20, 50, 80)[col]
+                    edge, offset = "bottom", (25, 50, 75)[max(0, min(2, col))]
                 else:
-                    edge, offset = "top", (20, 50, 80)[col]
+                    edge, offset = "top", (25, 50, 75)[max(0, min(2, col))]
             else:
                 continue
-            if edge not in self.BORDES:
+            if edge not in ("left", "right", "bottom", "top"):
                 edge = "left"
             self.layout_pos[nombre] = {"edge": edge, "offset": max(0, min(100, offset))}
 
@@ -127,16 +141,22 @@ class DialogoPestanas(QDialog):
         self.posicion.blockSignals(True)
         self.borde.setCurrentIndex(max(0, self.borde.findData(datos["edge"])))
         self.posicion.setValue(int(datos["offset"]))
+        self.lbl_pos.setText(f"{int(datos['offset'])} %")
         self.borde.blockSignals(False)
         self.posicion.blockSignals(False)
         self._render()
 
     def _cambiar_borde(self, *_):
         self.layout_pos[self.combo.currentText()]["edge"] = self.borde.currentData()
+        self._cambiado = True
+        self.vista_previa.emit({k: dict(v) for k, v in self.layout_pos.items()})
         self._render()
 
     def _cambiar_posicion(self, valor):
         self.layout_pos[self.combo.currentText()]["offset"] = int(valor)
+        self.lbl_pos.setText(f"{int(valor)} %")
+        self._cambiado = True
+        self.vista_previa.emit({k: dict(v) for k, v in self.layout_pos.items()})
         self._render()
 
     def _celda(self, col, fila):
@@ -149,7 +169,9 @@ class DialogoPestanas(QDialog):
         else:
             edge, offset = "top", (15, 50, 85)[col]
         self.layout_pos[self.combo.currentText()] = {"edge": edge, "offset": offset}
+        self._cambiado = True
         self._cargar_controles()
+        self.vista_previa.emit({k: dict(v) for k, v in self.layout_pos.items()})
 
     def _preset(self, edge):
         if edge == "reset":
@@ -157,7 +179,9 @@ class DialogoPestanas(QDialog):
         else:
             for nombre, offset in (("General", 25), ("Programas", 50), ("Chat", 75)):
                 self.layout_pos[nombre] = {"edge": edge, "offset": offset}
+        self._cambiado = True
         self._cargar_controles()
+        self.vista_previa.emit({k: dict(v) for k, v in self.layout_pos.items()})
 
     def _celda_de(self, datos):
         edge, offset = datos["edge"], datos["offset"]
@@ -181,12 +205,23 @@ class DialogoPestanas(QDialog):
             col, fila = self._celda_de(datos)
             b = self.celdas.get((col, fila))
             if b:
-                texto = (b.text() + " " if b.text() else "") + self.MARCAS[nombre]
-                b.setText(texto)
+                b.setText((b.text() + " " if b.text() else "") + self.MARCAS[nombre])
                 b.setStyleSheet(
                     f"QPushButton{{color:{t['tab_texto']};background:{t['tab']};"
                     f"border:1px solid {t['tab_hi']};border-radius:5px;font-weight:bold;}}")
 
     def _aplicar(self):
         self.aplicado.emit({k: dict(v) for k, v in self.layout_pos.items()})
-        self.accept()
+        self._cambiado = False
+        self.lbl_estado.setText("Posiciones guardadas. Puedes seguir ajustando.")
+
+    def _cancelar(self):
+        self._cancelado = True
+        self.reject()
+
+    def closeEvent(self, e):
+        if self._cancelado:
+            self.restaurado.emit({k: dict(v) for k, v in self._original.items()})
+        elif self._cambiado:
+            self.aplicado.emit({k: dict(v) for k, v in self.layout_pos.items()})
+        super().closeEvent(e)
