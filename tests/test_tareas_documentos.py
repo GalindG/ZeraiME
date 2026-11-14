@@ -56,6 +56,14 @@ class DeteccionTests(unittest.TestCase):
             "pon la imagen en la ultima pagina porfa.")
         self.assertEqual(tarea["tipo"], "documento_imagen")
 
+    def test_detecta_pdf_sobre_sin_decir_investigacion(self):
+        tarea = td.detectar_tarea_investigacion_pdf(
+            "Hazme un pdf y ponlo en el escritorio sobre el tecnológico "
+            "de La Laguna porfa")
+        self.assertIsNotNone(tarea)
+        self.assertEqual(tarea["tema"], "el tecnológico de La Laguna")
+        self.assertTrue(tarea["escritorio"])
+
     def test_detecta_prompt_con_verbo_elabora(self):
         tarea = td.detectar_tarea_investigacion_pdf(
             "Elabora un documento PDF en el escritorio sobre la historia de "
@@ -94,7 +102,7 @@ class DeteccionTests(unittest.TestCase):
     def test_no_confunde_una_busqueda_o_un_pdf_suelto(self):
         self.assertIsNone(td.detectar_tarea_investigacion_pdf(
             "investiga sobre la luna"))
-        self.assertIsNone(td.detectar_tarea_investigacion_pdf(
+        self.assertIsNotNone(td.detectar_tarea_investigacion_pdf(
             "crea un pdf sobre la luna"))
 
 

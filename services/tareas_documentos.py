@@ -129,8 +129,6 @@ def detectar_tarea_investigacion_pdf(mensaje, permitir_sin_investigacion=False):
         r"\b(investiga|investigar|investigues|investigacion|averigua|averiguar|"
         r"averigues|informate|informarme|busca\s+informacion|buscar\s+informacion)\b",
         bajo))
-    if not tiene_investigacion and not permitir_sin_investigacion:
-        return None
     if not re.search(
             r"\b(crea|crear|crees|creame|haz|hazme|haces|hagas|hacer|prepara|elabora|elaborar|redacta|redactar|escribe|escribir|realiza|realizar|"
             r"preparame|prepares|genera|generame|generes|guarda|guardar|guardes|"
@@ -142,6 +140,10 @@ def detectar_tarea_investigacion_pdf(mensaje, permitir_sin_investigacion=False):
     tema_norm = _normalizar(tema)
     tiene_sobre = bool(re.search(r"\b(?:sobre|acerca\s+de)\b", texto,
                                  re.IGNORECASE))
+    solo_pdf = "pdf" in bajo
+    if (not tiene_investigacion and not permitir_sin_investigacion
+            and not (tiene_sobre and solo_pdf)):
+        return None
     if (not tiene_sobre and any(p in tema_norm.split() for p in (
             "pdf", "imagen", "imagenes", "foto", "fotos", "archivo",
             "presentacion", "diapositiva"))):

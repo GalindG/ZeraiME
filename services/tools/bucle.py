@@ -2419,7 +2419,7 @@ def _recuperar_tarea_documento(objetivo, emitir=None, debe_detenerse=None):
         if "Petición actual:\n" in detalle:
             detalle = detalle.split("Petición actual:\n", 1)[1]
         tarea = detectar_tarea_investigacion_pdf(
-            detalle, permitir_sin_investigacion=bool(imagenes))
+            detalle, permitir_sin_investigacion=True)
         if not tarea and imagenes:
             tarea = detectar_tarea_documento_imagen(detalle)
         if not tarea:
