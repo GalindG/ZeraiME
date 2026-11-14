@@ -482,3 +482,14 @@ Implementado en la rama:
 - Boton Actualizar catalogo.
 - Instalacion desde las tarjetas del catalogo.
 - Fallback a cache si falla internet.
+
+
+### Estado del runtime remoto y secretos
+
+Implementado:
+
+- `MCPRemoteClient` para streamable-http/SSE básico.
+- Headers y sesión remota.
+- Secretos MCP con DPAPI de Windows.
+- Descifrado de variables al arrancar servidores.
+- Fallback a texto plano si DPAPI no está disponible.
