@@ -1137,8 +1137,8 @@ class ZeraiApp(QObject):
 
     def _posicion_grid(self, widget, col, fila, scr):
         w, h = widget.width(), widget.height()
-        x = (8, (scr.width() - w) // 2, scr.width() - w - 8)[col]
-        y = (90, (scr.height() - h) // 2, scr.height() - h - 50)[fila]
+        x = (0, (scr.width() - w) // 2, scr.width() - w)[col]
+        y = (0, (scr.height() - h) // 2, scr.height() - h)[fila]
         return max(0, min(x, scr.width() - w)), max(0, min(y, scr.height() - h))
 
     def _aplicar_posiciones_pestanas(self):
@@ -1151,6 +1151,8 @@ class ZeraiApp(QObject):
             try:
                 col, fila = grid.get(nombre, [0, 1])
                 col, fila = max(0, min(2, int(col))), max(0, min(2, int(fila)))
+                if nombre == "Chat" and hasattr(widget, "set_vertical"):
+                    widget.set_vertical(col in (0, 2), "left" if col == 0 else "right")
                 widget.move(*self._posicion_grid(widget, col, fila, scr))
             except Exception:
                 pass
