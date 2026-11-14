@@ -187,6 +187,27 @@ def _quitar_saludo_vocativo(texto: str, nombre_ia: str) -> str:
     )
     return patron.sub('', texto).strip()
 
+
+_SALUDO_TOKENS = frozenset({
+    "hola", "buenas", "buenos", "dias", "tardes", "noches", "hey", "oye",
+    "que", "tal", "como", "estas", "esta", "andas", "haces", "haciendo",
+    "cuentas", "novedades", "todo", "bien", "me", "ayudas", "ayudar",
+    "puedes", "favor", "porfa", "quien", "eres", "llamas",
+    "saludos", "saludar", "encantado", "encantada", "gusto", "zerai",
+    "zera", "asistente", "amiga", "amigo", "y", "tu", "vos",
+})
+
+
+def _es_saludo_simple(texto: str) -> bool:
+    """True solo para saludos/small talk; nunca para una tarea."""
+    limpio = "".join(
+        c for c in unicodedata.normalize("NFKD", str(texto or "").lower())
+        if not unicodedata.combining(c))
+    tokens = re.findall(r"[a-z]+", limpio)
+    return bool(tokens) and len(tokens) <= 8 and all(
+        token in _SALUDO_TOKENS for token in tokens)
+
+
 VERBOS_APERTURA = (
     "abre", "abrir", "ábreme", "abreme", "ejecuta", "ejecutar",
     "inicia", "iniciar", "corre", "lanza"
@@ -2233,7 +2254,7 @@ def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None,
 
 def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb,
                            traza_cb, debe_detenerse, revisar_visual_cb,
-                           on_reasoning_cb, imagenes=None):
+                           on_reasoning_cb, imagenes=None, permitir_tools=True):
     """Ruta explícita de la UI. Solo Constructor entrega herramientas al modelo."""
     from services.run_context import actual
     from services.tools.cache_proyecto import cargar_mensajes_sesion
@@ -2322,7 +2343,9 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
                 acumulado = _PATRON_GESTOS.sub("", acumulado)
             on_token(acumulado)
 
-    if modo == 'chat' and isinstance(llm, ClienteAPIOnline) and config.get('tools_activas', True):
+    if (permitir_tools and modo == 'chat'
+            and isinstance(llm, ClienteAPIOnline)
+            and config.get('tools_activas', True)):
         from services.confirmaciones import confirmaciones
         with confirmaciones(permiso_cb):
             respuesta = _invocar_con_tools(
@@ -2434,6 +2457,14 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                     _gestionar_ventana_deslizante(_historial_chat)
             print(f"[HERRAMIENTAS] turno -> {etiqueta_programa}")
             return respuesta_programa
+    if (modo_explicito in ('chat', 'simple', 'constructor')
+            and not str(texto_adjunto or '').strip() and not imagenes_adjuntas
+            and _es_saludo_simple(mensaje_usuario)):
+        return _invocar_modo_explicito(
+            'chat', mensaje_usuario, '', config, on_token, permiso_cb, traza_cb,
+            debe_detenerse, revisar_visual_cb, on_reasoning_cb,
+            imagenes=None, permitir_tools=False)
+
     if modo_explicito in ('chat', 'simple', 'constructor'):
         return _invocar_modo_explicito(modo_explicito, mensaje_usuario, texto_adjunto,
             config, on_token, permiso_cb, traza_cb, debe_detenerse,
