@@ -517,3 +517,19 @@ Estado: en ejecucion.
 5. UI MCP con logs, secretos, tools y progreso.
 6. Cierre de los 3 tests fallidos y suite completa.
 7. Push final de la rama, sin PR.
+
+
+## Cierre de la iteración
+
+Completado y verificado:
+
+- OAuth PKCE + refresh + DPAPI.
+- SSE remoto con reconexión básica.
+- Instalación real de `better-godot-mcp` v1.24.4.
+- 17 tools MCP reales registradas y invocables.
+- Instalador transaccional con rollback.
+- Autoinstalación LSP y herramientas hover/code actions/format.
+- Calibración de tokens con usage real.
+- UI MCP con catálogo, logs, variables, progreso, actualizar y desinstalar.
+- Auto-delegación de subagentes y progreso en panel.
+- Suite completa: 1033 tests, 1024 OK, 0 fallos, 9 omitidos live.
