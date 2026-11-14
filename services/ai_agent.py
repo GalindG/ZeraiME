@@ -135,6 +135,21 @@ _PATRON_MARCA_GESTO = re.compile(
     r'^\s*\[gesto:(saludar|molesta)\]\s*',
     re.IGNORECASE,
 )
+_PATRON_GESTOS = re.compile(r'\[gesto:([^\]]+)\]', re.IGNORECASE)
+
+
+def extraer_gestos(texto):
+    """Quita marcas de gesto y devuelve (texto_limpio, [gestos])."""
+    original = str(texto or "")
+    gestos = [m.group(1).strip().lower() for m in _PATRON_GESTOS.finditer(original)]
+    limpio = _PATRON_GESTOS.sub("", original)
+    limpio = re.sub(r"[ \t]{2,}", " ", limpio)
+    return limpio.strip(), gestos
+
+
+def quitar_gestos(texto):
+    return extraer_gestos(texto)[0]
+
 
 _VERBOS_EDICION_PURA = (
     "quita los comentarios", "quitale los comentarios", "elimina los comentarios",
@@ -2304,26 +2319,29 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
                 if (acumulado.lstrip().startswith("[") and "]" not in acumulado
                         and len(acumulado) < 32):
                     return
-                acumulado = marca.sub("", acumulado, count=1)
+                acumulado = _PATRON_GESTOS.sub("", acumulado)
             on_token(acumulado)
 
     if modo == 'chat' and isinstance(llm, ClienteAPIOnline) and config.get('tools_activas', True):
         from services.confirmaciones import confirmaciones
         with confirmaciones(permiso_cb):
-            return _invocar_con_tools(
+            respuesta = _invocar_con_tools(
                 llm, mensajes, False, emitir, config, permiso_cb, mensaje,
                 traza_cb=traza_cb, debe_detenerse=debe_detenerse,
                 revisar_visual_cb=revisar_visual_cb, on_reasoning_cb=on_reasoning_cb,
                 requiere_cambios=False, prompt_override=_prompt_control_api(config))
+        limpio, gestos = extraer_gestos(respuesta)
+        if gestos and traza_cb:
+            traza_cb({'tipo': 'gesto', 'nombre': gestos[0]})
+        return limpio
 
     with _generacion_lock:
         comprobar()
         resultado = _invocar_con_stream(llm, mensajes, emitir, debe_detenerse, on_reasoning_cb)
     texto = str(resultado)
-    if marca and (gesto := marca.match(texto)):
-        texto = texto[gesto.end():]
-        if traza_cb:
-            traza_cb({'tipo': 'gesto', 'nombre': gesto.group(1).lower()})
+    texto, gestos = extraer_gestos(texto)
+    if gestos and traza_cb:
+        traza_cb({'tipo': 'gesto', 'nombre': gestos[0]})
     if resultado.incompleto and resultado.estado != 'cancelado':
         from services.session_checkpoint import actualizar
         actualizar(estado='pendiente')

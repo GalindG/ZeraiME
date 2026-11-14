@@ -2168,6 +2168,11 @@ class ZeraiApp(QObject):
         cfg = cargar_configuracion()
         if not cfg.get("voz_activada", True):
             return
+        try:
+            from services.ai_agent import quitar_gestos
+            texto = quitar_gestos(texto)
+        except Exception:
+            pass
         visible = re.sub(r"```.*?```", "", texto or "", flags=re.S)
         visible = re.sub(r"[`*_#>]", "", visible).strip()
         if len(visible) < 2:
@@ -2180,6 +2185,13 @@ class ZeraiApp(QObject):
             pass
 
     def _on_respuesta(self, texto):
+        try:
+            from services.ai_agent import extraer_gestos
+            texto, gestos = extraer_gestos(texto)
+            for gesto in gestos[:1]:
+                self.avatar.gesto(gesto)
+        except Exception:
+            pass
         self.cajones["chat"][1].stream_fin(texto)
         self._sincronizar_programas()
         try:
