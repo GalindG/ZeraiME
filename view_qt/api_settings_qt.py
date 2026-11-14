@@ -11,6 +11,7 @@ from view_qt import motor_aero as M
 class DialogoApiQt(QDialog):
     def __init__(self, nombre_tema="Frutiger Aero", parent=None):
         super().__init__(parent)
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         self.t = M.tok(nombre_tema)
         self.setWindowTitle("Configuración API")
         self.resize(420, 460)

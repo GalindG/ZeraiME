@@ -1237,6 +1237,11 @@ class ZeraiApp(QObject):
 
     def _ejecutar_dialogo(self, dialogo):
         self._registrar_ventana_secundaria(dialogo)
+        try:
+            dialogo.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        except Exception:
+            pass
+        QTimer.singleShot(0, lambda: (dialogo.raise_(), dialogo.activateWindow()))
         dialogo.exec()
 
     def _zerai_junto_quick(self, *, al_llegar=None):
