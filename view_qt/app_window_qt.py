@@ -1141,30 +1141,74 @@ class ZeraiApp(QObject):
         y = (0, (scr.height() - h) // 2, scr.height() - h)[fila]
         return max(0, min(x, scr.width() - w)), max(0, min(y, scr.height() - h))
 
+    def _layout_pestanas(self):
+        layout = self.config.get("pestanas_layout")
+        if layout:
+            return layout
+        grid = self.config.get("pestanas_grid")
+        if grid:
+            convertido = {}
+            for nombre, valor in grid.items():
+                if not isinstance(valor, (list, tuple)) or len(valor) != 2:
+                    continue
+                col, fila = int(valor[0]), int(valor[1])
+                if col == 0:
+                    edge, offset = "left", (25, 50, 75)[max(0, min(2, fila))]
+                elif col == 2:
+                    edge, offset = "right", (25, 50, 75)[max(0, min(2, fila))]
+                elif fila == 2:
+                    edge, offset = "bottom", (25, 50, 75)[max(0, min(2, col))]
+                else:
+                    edge, offset = "top", (25, 50, 75)[max(0, min(2, col))]
+                convertido[nombre] = {"edge": edge, "offset": offset}
+            if convertido:
+                return convertido
+        return {"General": {"edge": "left", "offset": 50},
+                "Programas": {"edge": "right", "offset": 50},
+                "Chat": {"edge": "bottom", "offset": 50}}
+
     def _aplicar_posiciones_pestanas(self):
         scr = QGuiApplication.primaryScreen().availableGeometry()
-        grid = self.config.get("pestanas_grid") or {
-            "General": [0, 1], "Programas": [2, 1], "Chat": [1, 2]}
+        layout = self._layout_pestanas()
         widgets = {"General": self.tab_general, "Programas": self.tab_programas,
                    "Chat": self.tab_chat}
         for nombre, widget in widgets.items():
             try:
-                col, fila = grid.get(nombre, [0, 1])
-                col, fila = max(0, min(2, int(col))), max(0, min(2, int(fila)))
-                if nombre == "Chat" and hasattr(widget, "set_vertical"):
-                    widget.set_vertical(col in (0, 2), "left" if col == 0 else "right")
-                widget.move(*self._posicion_grid(widget, col, fila, scr))
+                datos = layout.get(nombre, self._layout_pestanas()[nombre])
+                edge = datos.get("edge", "left")
+                offset = max(0, min(100, int(datos.get("offset", 50)))) / 100.0
+                vertical = edge in ("left", "right")
+                if nombre == "Chat":
+                    widget.set_vertical(vertical, edge if vertical else "right")
+                else:
+                    widget.set_lado(edge if vertical else "left")
+                    widget.set_horizontal(not vertical)
+                w, h = widget.width(), widget.height()
+                if edge == "left":
+                    x, y = 0, round(offset * max(0, scr.height() - h))
+                elif edge == "right":
+                    x, y = scr.width() - w, round(offset * max(0, scr.height() - h))
+                elif edge == "bottom":
+                    x, y = round(offset * max(0, scr.width() - w)), scr.height() - h
+                else:
+                    x, y = round(offset * max(0, scr.width() - w)), 0
+                widget.move(max(0, min(x, scr.width() - w)),
+                            max(0, min(y, scr.height() - h)))
             except Exception:
                 pass
 
     def _abrir_editor_pestanas(self):
         from view_qt.pestanas_qt import DialogoPestanas
-        dlg = DialogoPestanas(self.config.get("pestanas_grid"))
+        dlg = DialogoPestanas(self.config.get("pestanas_layout") or self.config.get("pestanas_grid"))
         dlg.aplicado.connect(self._guardar_grid_pestanas)
         self._ejecutar_dialogo(dlg)
 
-    def _guardar_grid_pestanas(self, grid):
-        self.config["pestanas_grid"] = {k: list(v) for k, v in grid.items()}
+    def _guardar_grid_pestanas(self, layout):
+        if any(isinstance(v, (list, tuple)) for v in layout.values()):
+            self.config["pestanas_grid"] = {k: list(v) for k, v in layout.items()}
+            self.config.pop("pestanas_layout", None)
+        else:
+            self.config["pestanas_layout"] = {k: dict(v) for k, v in layout.items()}
         guardar_configuracion(self.config)
         self._aplicar_posiciones_pestanas()
 

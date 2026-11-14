@@ -302,9 +302,20 @@ class TabLateral(QWidget):
     def __init__(self, texto, lado, t, parent=None, alto=156):
         super().__init__(parent)
         self._texto, self._lado, self._t = texto, lado, t
+        self._alto = alto
+        self._horizontal = False
         self.setFixedSize(28, alto)
         self.setCursor(Qt.PointingHandCursor)
         self.setStyleSheet("background:transparent;")
+
+    def set_lado(self, lado):
+        self._lado = lado if lado in ("left", "right") else "right"
+        self.update()
+
+    def set_horizontal(self, horizontal):
+        self._horizontal = bool(horizontal)
+        self.setFixedSize(90, 26) if self._horizontal else self.setFixedSize(28, self._alto)
+        self.update()
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
@@ -316,6 +327,34 @@ class TabLateral(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height()
+        if self._horizontal:
+            body = QRectF(0, 1, w, h + 10)
+            g = QLinearGradient(body.topLeft(), body.bottomLeft())
+            g.setColorAt(0, _c(t["tab_hi"], 235))
+            g.setColorAt(0.5, _c(t["tab"], 210))
+            g.setColorAt(1, _c(t["tab_lo"], 235))
+            p.setPen(Qt.NoPen)
+            p.setBrush(g)
+            p.drawRoundedRect(body, 14, 14)
+            cap = QRectF(4, 3, w - 8, 8)
+            cg = QLinearGradient(cap.topLeft(), cap.bottomLeft())
+            cg.setColorAt(0, QColor(255, 255, 255, 180))
+            cg.setColorAt(1, QColor(255, 255, 255, 20))
+            p.setBrush(cg)
+            p.drawRoundedRect(cap, 8, 8)
+            p.setPen(QPen(_c(t["borde_ext"], 170), 1))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(body.adjusted(0.5, 0.5, -0.5, -0.5), 14, 14)
+            icon(p, "chat", 20, 14, 13)
+            p.setPen(_c(t.get("tab_texto", t["texto"])))
+            fuente = QFont("Segoe UI")
+            fuente.setBold(True)
+            fuente.setPixelSize(11)
+            p.setFont(fuente)
+            p.drawText(QRectF(33, 1, w - 39, h - 1),
+                       Qt.AlignVCenter | Qt.AlignLeft, self._texto)
+            p.end()
+            return
         izq = self._lado == "left"
         body = QRectF(-8 if izq else 3, 1, w + 5, h - 2)
         g = QLinearGradient(body.left(), 0, body.right(), 0)
