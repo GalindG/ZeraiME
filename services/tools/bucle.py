@@ -2655,13 +2655,14 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     if recovery:
         scratch.append({"role": "system", "content": recovery})
 
+    peticion_actual = str(objetivo or "").split("Petición actual:\n", 1)[-1]
     es_construccion = (bool(es_codigo) if es_codigo is not None
-                       else _es_tarea_construccion(objetivo))
+                       else _es_tarea_construccion(peticion_actual))
 
     # Modo API: reconocer el entorno ANTES de escribir. La receta evita que el
     # modelo invente comandos o entregue sin compilar/probar. No se inyecta en
     # un saludo o chat: eso hacía que mencionara archivos del workspace.
-    if es_api and es_construccion:
+    if es_api and es_construccion and _es_tarea_construccion(peticion_actual):
         try:
             from services.tools import entorno as _entorno_mod
             _datos_entorno = _entorno_mod.detectar("", detallado=True)
@@ -2738,7 +2739,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     # que debe seguir con el proyecto viejo): se sustituye por una aclaración
     # corta de "no toques los archivos anteriores".
     resumen_cache = cache_proyecto.resumen_para_prompt(
-        incluir_sin_sesion=bool(es_construccion or es_seguimiento))
+        incluir_sin_sesion=bool(es_seguimiento or (
+            es_construccion and _es_tarea_construccion(peticion_actual))))
     if es_construccion and not es_seguimiento and sesion_previa.get("archivos"):
         previos = ", ".join(str(a) for a in sesion_previa["archivos"][:6])
         scratch.append({"role": "system", "content": (
