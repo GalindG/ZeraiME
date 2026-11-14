@@ -28,7 +28,7 @@ def abrir_programa(nombre: str) -> str:
         return f"La ruta configurada para '{nombre}' no existe in el disco: {path}"
 
     try:
-        subprocess.Popen([path])
+        os.startfile(path)
         return f"He ejecutado {nombre} correctamente."
     except Exception as e:
         return f"Error al intentar abrir {nombre}: {str(e)}"

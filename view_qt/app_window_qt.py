@@ -1008,7 +1008,12 @@ class ZeraiApp(QObject):
         self.personalizar.move(scr.center().x() - self.personalizar.width() // 2, scr.y() + 85)
 
     def toggle(self, nombre):
-        v, _ = self.cajones[nombre]
+        v, cont = self.cajones[nombre]
+        if nombre == "programas":
+            try:
+                cont._refrescar()
+            except Exception:
+                pass
         if v.isVisible():
             if self.config.get(f"cajon_fijado_{nombre}", False):
                 return
@@ -2040,6 +2045,10 @@ class ZeraiApp(QObject):
 
     def _on_respuesta(self, texto):
         self.cajones["chat"][1].stream_fin(texto)
+        try:
+            self.cajones["programas"][1]._refrescar()
+        except Exception:
+            pass
         self._quick_respuesta_txt = texto or ""
         try:
             from view_qt.tabs_qt import PanelChat

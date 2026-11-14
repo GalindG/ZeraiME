@@ -1312,6 +1312,7 @@ def registrar_catalogo():
 
     # ------------------------------------------- control total del equipo (A)
     from services.tools import control_equipo as ce
+    from services.tools import programas as prg
     N = {"tipo": "integer", "requerido": False}
     registrar(Tool("volumen",
                    "Controla el volumen del equipo. nivel: 0-100 absoluto; "
@@ -1330,6 +1331,23 @@ def registrar_catalogo():
                    "nombre/alias (config o menÃº Inicio).",
                    ce._h_abrir_programa, {"nombre": E},
                    ("launch", "ejecutar_programa", "app"), riesgo="auto"))
+    registrar(Tool("buscar_programa", "Busca una aplicaciÃ³n instalada y "
+                   "devuelve su ejecutable o acceso directo real (menÃº Inicio, "
+                   "registro de Windows, PATH y Program Files), con nombre, ruta "
+                   "y origen.",
+                   prg._h_buscar_programa, {"nombre": E, "limite": N},
+                   ("buscar_ejecutable", "encontrar_programa",
+                    "localizar_programa"), riesgo="auto"))
+    registrar(Tool("registrar_programa", "Busca una aplicaciÃ³n instalada y la "
+                   "agrega a la lista de programas de ZeraiME con un alias, para "
+                   "poder abrirla luego con abrir_programa. Si hay varias "
+                   "coincidencias no guarda y muestra candidatos; tambiÃ©n acepta "
+                   "ruta explÃ­cita del ejecutable.",
+                   prg._h_registrar_programa,
+                   {"nombre": O, "ruta": O, "alias": O},
+                   ("agregar_programa", "guardar_programa",
+                    "registrar_aplicacion"), riesgo="auto",
+                   requiere_uno=("nombre", "ruta")))
     registrar(Tool("abrir", "Abre una ruta, archivo, carpeta, programa o URL. "
                    "Si es http(s) lo abre en el navegador; si es ms-settings "
                    "abre esa configuraciÃ³n; si es ruta existente la abre.",

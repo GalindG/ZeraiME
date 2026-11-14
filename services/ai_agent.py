@@ -2269,6 +2269,36 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     global _turno_ligero_pendiente
     config = cargar_configuracion()
     modo_explicito = config.get('_interaccion')
+    if not modo_codigo and not str(texto_adjunto or "").strip():
+        from services.tools.programas import (detectar_peticion_programa,
+                                              _h_buscar_programa,
+                                              _h_registrar_programa)
+        peticion_programa = detectar_peticion_programa(
+            _quitar_etiqueta_voz(mensaje_usuario))
+        if peticion_programa:
+            try:
+                if peticion_programa["accion"] == "registrar":
+                    respuesta_programa = _h_registrar_programa(
+                        {"nombre": peticion_programa["nombre"]})
+                    etiqueta_programa = "registrar_programa"
+                else:
+                    respuesta_programa = _h_buscar_programa(
+                        {"nombre": peticion_programa["nombre"]})
+                    etiqueta_programa = "buscar_programa"
+            except Exception as exc:
+                respuesta_programa = (f"ERROR al buscar el programa: "
+                                      f"{type(exc).__name__}: {exc}")
+                etiqueta_programa = "programa_error"
+            if modo_explicito not in ('chat', 'simple', 'constructor'):
+                with _historial_lock:
+                    if cancelado():
+                        return ""
+                    _historial_chat.append(HumanMessage(content=mensaje_usuario))
+                    _historial_chat.append(AIMessage(content=respuesta_programa))
+                    _marcar_ultimo_turno(False)
+                    _gestionar_ventana_deslizante(_historial_chat)
+            print(f"[HERRAMIENTAS] turno -> {etiqueta_programa}")
+            return respuesta_programa
     if modo_explicito in ('chat', 'simple', 'constructor'):
         return _invocar_modo_explicito(modo_explicito, mensaje_usuario, texto_adjunto,
             config, on_token, permiso_cb, traza_cb, debe_detenerse,

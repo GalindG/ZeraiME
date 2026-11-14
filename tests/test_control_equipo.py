@@ -13,6 +13,7 @@ class TestRegistroControl(unittest.TestCase):
 
     def test_tools_presentes(self):
         for nombre in ("volumen", "abrir_carpeta", "abrir_programa", "abrir",
+                       "buscar_programa", "registrar_programa",
                        "red", "diagnosticar", "recordatorio", "excel",
                        "organizar_archivos", "control_sistema", "investigar"):
             self.assertIsNotNone(registro.obtener(nombre), nombre)
