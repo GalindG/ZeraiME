@@ -44,7 +44,8 @@ class _VistaPestanas(QWidget):
         p.setPen(QPen(QColor(t["borde_ext"]), 1))
         p.setBrush(QColor(8, 30, 38, 160))
         p.drawRoundedRect(area, 6, 6)
-        colores = {"General": "#2f6fd0", "Programas": "#8050be", "Chat": "#19b8a6"}
+        colores = {"General": "#2f6fd0", "Programas": "#8050be",
+                   "Chat": "#19b8a6", "MCP": "#d08a2f"}
         for nombre, datos in self.layout_pos.items():
             r = self._rect_tab(nombre, datos)
             p.setPen(QPen(QColor(255, 255, 255, 180), 1))
@@ -91,6 +92,7 @@ class DialogoPestanas(QDialog):
         "General": {"edge": "left", "offset": 50},
         "Programas": {"edge": "right", "offset": 50},
         "Chat": {"edge": "bottom", "offset": 50},
+        "MCP": {"edge": "left", "offset": 82},
     }
 
     def __init__(self, layout=None, parent=None):
@@ -257,7 +259,8 @@ class DialogoPestanas(QDialog):
         if edge == "reset":
             self.layout_pos = {k: dict(v) for k, v in self.DEFECTO.items()}
         else:
-            for nombre, offset in (("General", 25), ("Programas", 50), ("Chat", 75)):
+            for nombre, offset in (("General", 10), ("Programas", 35),
+                                    ("Chat", 65), ("MCP", 90)):
                 self.layout_pos[nombre] = {"edge": edge, "offset": offset}
         self._cambiado = True
         self._cargar_controles()

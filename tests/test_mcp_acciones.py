@@ -92,6 +92,9 @@ class MenuMcpTests(TestCase):
                                          DialogoEditarLatex)
         from view_qt.pestanas_qt import DialogoPestanas
         d_pest = DialogoPestanas()
+        self.assertIn("MCP", [d_pest.combo.itemText(i) for i in range(d_pest.combo.count())])
+        d_pest.combo.setCurrentText("MCP")
+        self.assertIn("MCP", d_pest.layout_pos)
         d_pest.porcentaje.setValue(73)
         self.assertEqual(d_pest.posicion.value(), 73)
         d_pest.posicion.setValue(12)
