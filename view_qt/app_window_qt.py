@@ -14,7 +14,7 @@ from PySide6.QtGui import QGuiApplication, QCursor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
                                QMessageBox, QApplication, QComboBox, QSlider,
                                QProgressBar, QMenu, QFileDialog, QInputDialog,
-                               QTextEdit, QTextBrowser, QSizePolicy)
+                               QTextEdit, QTextBrowser, QSizePolicy, QCheckBox)
 
 from model.config_manager import cargar_configuracion, guardar_configuracion
 from view_qt import motor_aero as M
@@ -25,6 +25,7 @@ from view_qt.avatar_qt import AvatarQt
 from view_qt.tabs_qt import PanelGeneral, PanelProgramas, PanelChat
 
 CAJON_COMPACTO = (308, 370)
+CAJON_CHAT = (600, 450)
 CHAT_AMPLIADO = (720, 510)
 
 
@@ -195,7 +196,7 @@ class ZeraiApp(QObject):
             v = VentanaAero(self.nombre_tema)
             cont = panel(self.nombre_tema)
             v.raiz.addWidget(cont)
-            v.resize(*CAJON_COMPACTO)
+            v.resize(*(CAJON_CHAT if nombre == "chat" else CAJON_COMPACTO))
             self.cajones[nombre] = (v, cont)
         self.cajones["general"][0].move(8, 90)
         self.cajones["programas"][0].move(scr.right() - CAJON_COMPACTO[0] - 8, 90)
@@ -213,12 +214,14 @@ class ZeraiApp(QObject):
         chatp.config_api.connect(self._abrir_config_api)
         chatp.nuevo_chat.connect(self._nuevo_chat)
         chatp.regenerar.connect(
-            lambda tx: self._enviar_chat(tx, chatp.combo_modo.currentText() == "Código", []))
+            lambda tx: self._enviar_chat(tx, chatp.modo_actual() != "chat", [],
+                                         chatp.modo_actual()))
         chatp.revocar_permisos.connect(self._revocar_permisos)
         chatp.buscar_internet.connect(self._buscar_internet)
         chatp.enviar_imagen.connect(self._enviar_imagen)
         chatp.buscador_archivos.connect(self._buscador_archivos)
         chatp.depurador.connect(self._depurador)
+        chatp.proyecto_cambiado.connect(self._proyecto_chat)
 
         self._construir_quick()
         self._construir_personalizar()
@@ -400,7 +403,9 @@ class ZeraiApp(QObject):
         self._burbuja_pide_volumen = False
         self.burbuja_entrada.setPlaceholderText("Escríbele a Zerai…")
         codigo = modo == "Código"
-        self.burbuja_constructor.setVisible(codigo)
+        permitido = self._constructor_ui_permitido(
+            codigo, bool(self.config.get("modo_api_codigo")))
+        self.burbuja_constructor.setVisible(codigo and permitido)
         self.burbuja_volumen.setVisible(not codigo)
         self._ajustar_burbuja()
 
@@ -446,6 +451,12 @@ class ZeraiApp(QObject):
         self._plegar_burbuja()
 
     def _burbuja_ampliar(self, *, constructor=False):
+        if constructor and not self._constructor_ui_permitido(
+                True, bool(self.config.get("modo_api_codigo"))):
+            QMessageBox.information(
+                None, "Constructor local",
+                "El Constructor local está desactivado. Actívalo en Ajustes o usa API.")
+            constructor = False
         borrador = self.burbuja_entrada.toPlainText()
         if borrador:
             previo = self.quick_entrada.toPlainText()
@@ -601,11 +612,14 @@ class ZeraiApp(QObject):
     def _quick_modo(self, *_):
         codigo = self.quick_modo.currentText() == "Código"
         self.quick_submodo.setVisible(codigo)
-        constructor = codigo and self.quick_submodo.currentText() == "Constructor"
+        permitido = self._constructor_ui_permitido(
+            codigo, bool(self.config.get("modo_api_codigo")))
+        constructor = codigo and permitido and self.quick_submodo.currentText() == "Constructor"
         self.quick_proyecto.setVisible(constructor)
         if constructor:
             from utils.workspace import ruta_base
             self.quick_ruta.setText(Path(ruta_base()).name)
+        self._actualizar_gating_rapido()
         self._sync_api_labels()
 
     def _quick_enviar(self):
@@ -619,6 +633,10 @@ class ZeraiApp(QObject):
         es_codigo = self.quick_modo.currentText() == "Código"
         modo = ("constructor" if self.quick_submodo.currentText() == "Constructor"
                 else "simple") if es_codigo else "chat"
+        if modo == "constructor" and not self._constructor_ui_permitido(
+                True, bool(self.config.get("modo_api_codigo"))):
+            modo = "simple"
+            self._avisar_constructor_local()
         self.cajones["chat"][1].append_user(texto)
         self.quick_estado.setText("Generando")
         self.quick_estado.show()
@@ -657,6 +675,12 @@ class ZeraiApp(QObject):
         from services.tools import cache_proyecto
         sid = cache_proyecto.sesion_activa_id()
         if not sid:
+            return
+        if not self._constructor_ui_permitido(
+                True, bool(self.config.get("modo_api_codigo"))):
+            QMessageBox.information(
+                None, "Constructor local",
+                "Reanudar necesita Constructor. Actívalo en Ajustes o usa API.")
             return
         cache_proyecto.marcar_continuacion()
         self.quick_modo.setCurrentText("Código")
@@ -752,6 +776,12 @@ class ZeraiApp(QObject):
         self.slider_trans.setValue(int(float(self.config.get("transparencia", 0.5)) * 100))
         self.slider_trans.valueChanged.connect(self._trans)
         p.addWidget(self.slider_trans)
+        self.ck_constructor_local = QCheckBox("Constructor local (GPU potente)")
+        self.ck_constructor_local.setToolTip(
+            "Permite usar Constructor con el modelo local. Desactivado por defecto.")
+        self.ck_constructor_local.setChecked(self._constructor_local_activo())
+        self.ck_constructor_local.toggled.connect(self._set_constructor_local)
+        p.addWidget(self.ck_constructor_local)
         b = M.BotonGel("Cerrar", M.tok(self.nombre_tema)["tab"])
         b.clicked.connect(self.personalizar.hide)
         p.addWidget(b)
@@ -773,7 +803,7 @@ class ZeraiApp(QObject):
             v.hide()
             if nombre == "chat":
                 self._chat_separado = False
-                v.resize(*CAJON_COMPACTO)
+                v.resize(*CAJON_CHAT)
                 self._mover_cajon("chat", "abajo")
         else:
             v.show()
@@ -793,7 +823,8 @@ class ZeraiApp(QObject):
             m.addAction("Cerrar", lambda: self._cerrar_cajon(nombre))
         else:
             m.addAction("Abrir", lambda: self.toggle(nombre))
-        tamanos = [("Pequeña", (280, 325)), ("Mediana", CAJON_COMPACTO)]
+        tamanos = [("Pequeña", (280, 325)),
+                   ("Mediana", CAJON_CHAT if nombre == "chat" else CAJON_COMPACTO)]
         tamanos.append(("Grande", CHAT_AMPLIADO if nombre == "chat" else (460, 540)))
         sub = m.addMenu("Tamaño")
         for etiqueta, tam in tamanos:
@@ -834,6 +865,43 @@ class ZeraiApp(QObject):
             v, _ = self.cajones[nombre]
             v.show()
             v.raise_()
+
+    def _constructor_ui_permitido(self, codigo=True, api=None):
+        if not codigo:
+            return True
+        if api is None:
+            api = bool(self.config.get("modo_api_codigo"))
+        return bool(api) or self._constructor_local_activo()
+
+    def _set_constructor_local(self, activo):
+        agente = dict(self.config.get("agente") or {})
+        agente["constructor_local"] = bool(activo)
+        self.config["agente"] = agente
+        guardar_configuracion(self.config)
+        try:
+            self.cajones["chat"][1]._actualizar_submodo()
+        except Exception:
+            pass
+        self._actualizar_gating_rapido()
+
+    def _actualizar_gating_rapido(self):
+        if not hasattr(self, "quick"):
+            return
+        codigo = self.quick_modo.currentText() == "Código"
+        permitido = self._constructor_ui_permitido(
+            codigo, bool(self.config.get("modo_api_codigo")))
+        modelo = self.quick_submodo.model()
+        if modelo is not None and modelo.rowCount() > 1:
+            modelo.item(1).setEnabled(permitido)
+        if not permitido and self.quick_submodo.currentText() == "Constructor":
+            self.quick_submodo.setCurrentIndex(0)
+        self.quick_submodo.setToolTip(
+            "Simple o Constructor" if permitido
+            else "Constructor local desactivado en Ajustes")
+        codigo_b = self.burbuja_modo.currentText() == "Código"
+        permitido_b = self._constructor_ui_permitido(
+            codigo_b, bool(self.config.get("modo_api_codigo")))
+        self.burbuja_constructor.setVisible(codigo_b and permitido_b)
 
     def _poll_atajo(self):
         import ctypes
@@ -891,7 +959,7 @@ class ZeraiApp(QObject):
         codigo, ok = QInputDialog.getMultiLineText(None, "Depurador", "Pega el código:")
         if not ok or not codigo:
             return
-        self._enviar_chat("Revisa y corrige este código:\n" + codigo, True, [])
+        self._enviar_chat("Revisa y corrige este código:\n" + codigo, True, [], "simple")
 
     def _toggle_separar_chat(self):
         v, _ = self.cajones["chat"]
@@ -902,7 +970,7 @@ class ZeraiApp(QObject):
             v.move(max(scr.x(), scr.center().x() - v.width() // 2),
                    max(scr.y(), scr.center().y() - v.height() // 2))
         else:
-            v.resize(*CAJON_COMPACTO)
+            v.resize(*CAJON_CHAT)
             self._mover_cajon("chat", "abajo")
         v.raise_()
 
@@ -1051,7 +1119,9 @@ class ZeraiApp(QObject):
             self.toggle("chat")
         self.cajones["chat"][1].append_user(texto)
         es_codigo = self.quick_modo.currentText() == "Código"
-        self._enviar_chat(texto, es_codigo, [])
+        modo = ("constructor" if self.quick_submodo.currentText() == "Constructor"
+                else "simple") if es_codigo else "chat"
+        self._enviar_chat(texto, es_codigo, [], modo)
 
     def _ir_inicio(self):
         scr = self.avatar.screen().availableGeometry()
@@ -1257,6 +1327,7 @@ class ZeraiApp(QObject):
         self.config["modo_api_" + rol] = bool(activo)
         guardar_configuracion(self.config)
         self._sync_api_labels()
+        self._actualizar_gating_rapido()
 
     def _sync_api_labels(self):
         chatp = self.cajones["chat"][1]
@@ -1274,14 +1345,43 @@ class ZeraiApp(QObject):
         rol = self._rol_ui(self.quick_modo)
         self._set_api(rol, not self.config.get("modo_api_" + rol, False))
 
+    def _constructor_local_activo(self):
+        return bool((self.config.get("agente") or {}).get("constructor_local"))
+
+    def _proyecto_chat(self, ruta):
+        self.config["ruta_archivos"] = ruta
+        guardar_configuracion(self.config)
+        self.quick_ruta.setText(Path(ruta).name)
+        try:
+            self.cajones["chat"][1].set_proyecto(ruta)
+        except Exception:
+            pass
+
     def _enviar_chat(self, texto, es_codigo, adjuntos=None, modo=None):
         modo = modo or ("constructor" if es_codigo else "chat")
+        api = bool(self.config.get("modo_api_codigo" if modo != "chat" else "modo_api_chat"))
+        if modo == "constructor" and not api and not self._constructor_local_activo():
+            self._avisar_constructor_local()
+            modo, es_codigo = "simple", True
         self._buf = ""
         self._run_id = getattr(self, "_run_id", 0) + 1
         rid = self._run_id
+        try:
+            self.cajones["chat"][1].preparar_turno()
+        except Exception:
+            pass
         threading.Thread(target=self._worker_chat,
                          args=(texto, es_codigo, adjuntos or [], modo, rid),
                          daemon=True).start()
+
+    def _avisar_constructor_local(self):
+        try:
+            self.cajones["chat"][1].set_traza({
+                "tipo": "aviso",
+                "texto": "Constructor local desactivado; se usó Código simple. "
+                         "Actívalo en Ajustes o cambia a API."})
+        except Exception:
+            pass
 
     def _preparar_adjuntos(self, rutas, rol="chat"):
         from utils.file_reader import extraer_texto_archivo

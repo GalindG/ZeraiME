@@ -1,0 +1,10 @@
+simple: ```python
+# Ordenamiento en Python — ejemplos breves
+
+numeros = [5, 2, 9, 1, 7]
+
+# 1) sorted(): devuelve una NUEVA lista ordenada
+ordenados = sorted(numeros)
+print(ordenados)          # [1, 2, 5, 7, 9
+constructor: El trabajo quedó pendiente. La generación alcanzó el límite de tokens tras los reintentos. Archivos guardados: server.py, index.html, style.css. Usa Reanudar para continuar en la misma sesión.
+archivos: {"archivos": ["index.html", "server.py", "style.css"], "html": ["index.html"], "js": [], "py": ["server.py"], "sqlite": [], "capturas": [], "esquema": {}}

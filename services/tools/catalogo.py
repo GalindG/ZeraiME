@@ -35,8 +35,11 @@ def _ok(d: dict) -> str:
 # ----------------------------------------------------------------- archivos
 
 def _h_leer(p):
-    from utils.workspace import leer_archivo_ws
+    from utils.workspace import leer_archivo_ws, resolver_seguro
     nombre = p.get("nombre", "")
+    ruta, _base = resolver_seguro(nombre)
+    if ruta is None:
+        return _leer_externo(nombre, p)
     r = leer_archivo_ws(nombre)
     if not r.get("ok"):
         return f"ERROR: {r.get('error')}"
@@ -68,9 +71,81 @@ def _h_leer(p):
     return texto + "\n\n" + pie
 
 
+def _leer_externo(nombre, p):
+    from pathlib import Path
+    from services.confirmaciones import autorizar
+    from utils.file_reader import extraer_texto_archivo
+    ruta = Path(os.path.expandvars(os.path.expanduser(str(nombre)))).resolve()
+    if not ruta.is_file():
+        return f"ERROR: no existe el archivo {ruta}"
+    if not autorizar("leer_externo", {"ruta": str(ruta)}):
+        return "CANCELADO: el usuario no autorizó leer fuera del proyecto."
+    try:
+        texto = extraer_texto_archivo(str(ruta))
+    except Exception as exc:
+        return f"ERROR al leer {ruta}: {exc}"
+    total = texto.count("\n") + 1
+    rango = p.get("lineas")
+    inicio = fin = None
+    if rango:
+        try:
+            inicio, fin = (rango if isinstance(rango, tuple)
+                           else (int(rango), None))
+            lineas = texto.splitlines()
+            if fin is None:
+                fin = len(lineas)
+            texto = "\n".join(lineas[inicio - 1:fin])
+        except Exception:
+            inicio = fin = None
+    numerado = str(p.get("numerado", "")).strip().lower() in (
+        "1", "true", "si", "sí", "yes", "on")
+    if numerado:
+        base = inicio or 1
+        texto = "\n".join(f"{base + i:5d}| {l}"
+                          for i, l in enumerate(texto.splitlines()))
+    pie = f"[fin de {ruta} · {total} líneas"
+    if inicio and fin:
+        pie += f" · mostrando {inicio}-{fin}"
+    pie += "]"
+    return texto + "\n\n" + pie
+
+
 def _h_listar(p):
-    from utils.workspace import listar_ws, formatear_listado
-    return formatear_listado(listar_ws(p.get("subcarpeta", "") or ""))
+    from utils.workspace import listar_ws, formatear_listado, resolver_seguro
+    sub = p.get("subcarpeta", "") or ""
+    if sub:
+        ruta, _base = resolver_seguro(sub)
+        if ruta is None:
+            return _listar_externo(sub)
+    return formatear_listado(listar_ws(sub))
+
+
+def _listar_externo(sub):
+    from pathlib import Path
+    from services.confirmaciones import autorizar
+    ruta = Path(os.path.expandvars(os.path.expanduser(str(sub)))).resolve()
+    if not ruta.is_dir():
+        return f"ERROR: no existe la carpeta {ruta}"
+    if not autorizar("listar_externo", {"ruta": str(ruta)}):
+        return "CANCELADO: el usuario no autorizó listar fuera del proyecto."
+    try:
+        nombres = sorted(os.listdir(ruta), key=lambda s: s.lower())
+    except OSError as exc:
+        return f"ERROR al listar {ruta}: {exc}"
+    lineas = [f"Contenido de {ruta}:"]
+    for nombre in nombres[:40]:
+        item = ruta / nombre
+        if item.is_dir():
+            lineas.append(f"📁 {nombre}/")
+        else:
+            try:
+                kb = max(1, item.stat().st_size // 1024)
+            except OSError:
+                kb = 1
+            lineas.append(f"📄 {nombre} ({kb} KB)")
+    if len(nombres) > 40:
+        lineas.append(f"… y {len(nombres) - 40} más.")
+    return "\n".join(lineas)
 
 
 def _inferir_extension_contenido(contenido: str) -> str:
@@ -995,10 +1070,14 @@ def registrar_catalogo():
 
     registrar(Tool("leer", "Lee un archivo de la carpeta de trabajo. Con "
                            "'lineas: A-B' lee un rango; con 'numerado: true' "
-                           "devuelve números de línea (útil para editar).",
+                           "devuelve números de línea (útil para editar). "
+                           "También acepta rutas absolutas fuera del proyecto "
+                           "con autorización del usuario.",
                    _h_leer, {"nombre": E, "lineas": R, "numerado": B},
                    ("read", "ver"), riesgo="auto"))
-    registrar(Tool("listar", "Lista archivos/carpetas del workspace.",
+    registrar(Tool("listar", "Lista archivos/carpetas del workspace. "
+                             "También acepta una ruta absoluta fuera del proyecto "
+                             "con autorización del usuario.",
                    _h_listar, {"subcarpeta": O}, ("ls", "dir"), riesgo="auto"))
     registrar(Tool("crear", "Crea/guarda un archivo con su contenido completo "
                             "(código, md, txt, pdf). Sobrescribe si ya existe.",

@@ -312,7 +312,7 @@ Mantener una validación de parámetros común para herramientas textuales y nat
 
 ### Criterios de tamaño y animación añadidos tras la Fase 4
 
-- Mantener cristal y colores de Aero con dimensiones compactas en píxeles lógicos de Qt. Referencias de la implementación: burbuja inicial de 246 × 34; menú contextual de 246 × 84; Cuadro rápido vacío de 360 × 150; cajones de 308 × 370; pestañas laterales de 28 × 156 e inferior de 90 × 26. El contenido largo crece hasta el límite de su editor o se desplaza. Ampliar Chat queda como acción explícita.
+- Mantener cristal y colores de Aero con dimensiones compactas en píxeles lógicos de Qt. Referencias de la implementación: burbuja inicial de 246 × 34; menú contextual de 246 × 84; Cuadro rápido vacío de 360 × 150; cajones de 308 × 370; Chat de 600 × 450 con panel de agente; pestañas laterales de 28 × 156 e inferior de 90 × 26. El contenido largo crece hasta el límite de su editor o se desplaza. Ampliar Chat queda como acción explícita.
 - Ampliar Q02 y Q05 con el ciclo completo: hover → clic derecho → segundo clic derecho → salir. Comprobar que Cerrar, × y Esc pliegan y conservan el borrador. **Preguntar abre el Cuadro rápido** (ventana independiente); se pliega con Cerrar, × o Esc.
 - Verificar que el desplazamiento activo usa la secuencia caminar orientada hacia el destino y que pasa a abrir al llegar a Preguntar. Comprobar que las poses de izquierda/derecha mantienen su cuadro final, mientras la mirada central puede parpadear. Probar también hablar, saludo, molestia, búsqueda, código, orden, volumen, éxito y error.
 
@@ -423,4 +423,14 @@ La voz/wake no estaban cargados durante la medición. Con todos los paneles abie
 | Q15 | Orden reversible real en temporal | Captura/volumen | CMD y archivos del usuario |
 | Q16 | Cambio de tema en vivo | Personalizado/deshacer | Petición API de paleta |
 | Q17 | Constructor de escritorio con captura y cierre | Migración web manual | Migración automática al reanudar web |
+
+## 14. Chat con panel de agente y Constructor API (Fase 4+)
+
+- **Chat 600×450 con split derecho** (`QSplitter`): historial a la izquierda y `PanelAgenteQt` visible por defecto a la derecha, con tarjetas desplazables de **Etapas**, **Razonamiento** (colapsable), **Actividad**, **Archivos**, **Diffs** y **Capturas**. El botón de panel lo oculta/muestra; al plegar permanece el estado.
+- **Selector Simple/Constructor arriba-derecha** en la cabecera del Chat, con el mismo estilo compacto. `Simple` produce markdown copiable sin herramientas; `Constructor` entrega herramientas, proyecto y verificación. El selector se sincroniza con Chat/Código.
+- **Constructor local desactivado por defecto** (`config["agente"]["constructor_local"]=False`). En Local+Constructor se deshabilita la opción y, como salvaguarda, el envío cae a Simple con aviso. Existe un switch **Constructor local (GPU potente)** en Personalizar. API y Constructor no requieren el switch.
+- **Proyecto…** en Chat abre la carpeta de trabajo y actualiza `ruta_archivos`; el Constructor escribe ahí. `leer`/`listar` aceptan rutas absolutas fuera del proyecto **con autorización** (solo lectura); las escrituras siguen confinadas.
+- **Prueba API del juego**: primer turno con límite de tokens guardó `server.py`, `index.html`, `style.css`; la reanudación desde checkpoint (285 s) completó `game.js`, `records.db` y la verificación de navegador. HTTP independiente: `GET /` 200, `GET /api/records` 200, `POST /api/records` 201 persistido; SQLite `records(id, name, time_ms, laps, created_at)`. Capturas: `docs/capturas_qt/fase4_juego_captura.png` (TURBOKART con récords) y panel en vivo `fase4_juego_constructor_*.png`, `fase4_chat_panel.png`. El runner Playwright del agente devolvió un traceback de UI pese a generar capturas; queda corregirlo (no afecta al juego ni a la API).
+- **RAM en vivo**: reposo ~62 MB privada / ~99 MB RSS; Chat con panel abierto ~90 MB privada / ~172 MB RSS.
+- **Pruebas**: `tests.test_qt_agente`, `tests.test_qt_compacto` y `tests.test_lectura_externa` → 10/10 OK. La suite completa mantiene los 5 fallos previos de backend documentados en la sección 13.
 

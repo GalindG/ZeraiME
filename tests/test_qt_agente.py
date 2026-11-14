@@ -1,0 +1,105 @@
+"""Regresiones del panel de agente y del selector Simple/Constructor."""
+
+import importlib.util
+import os
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+
+@skipUnless(importlib.util.find_spec("PySide6"), "PySide6 no disponible")
+class QtAgenteTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        from view_qt.app_window_qt import ZeraiApp
+        self.cfg = {"modo_api_codigo": True, "modo_api_chat": True,
+                    "ruta_archivos": r"E:\Proyecto", "agente": {}}
+        with patch("view_qt.app_window_qt.cargar_configuracion", return_value=self.cfg), \
+                patch("view_qt.app_window_qt.guardar_configuracion"), \
+                patch("view_qt.tabs_qt.cargar_configuracion", return_value=self.cfg), \
+                patch("view_qt.tabs_qt.guardar_configuracion"), \
+                patch("services.voice.voice_output.suscribirse_a_habla"):
+            self.z = ZeraiApp()
+        self.z._atajo_timer.stop()
+        self.panel = self.z.cajones["chat"][1]
+
+    def tearDown(self):
+        self.z.quick.hide()
+        self.z.avatar.hide()
+        for ventana, _ in self.z.cajones.values():
+            ventana.close()
+        for ventana in (self.z.quick, self.z.burbuja, self.z.avatar, self.z.maestro,
+                        self.z.overlay, self.z.personalizar, self.z.avatar.globo):
+            ventana.close()
+            ventana.deleteLater()
+        self.z.deleteLater()
+        self.app.processEvents()
+
+    def test_panel_visible_and_selector_sincronizado(self):
+        self.assertFalse(self.panel.panel_agente.isHidden())
+        self.assertTrue(self.panel.combo_modo.currentText() == "Chat")
+        self.assertFalse(self.panel.combo_submodo.isEnabled())
+        self.panel.combo_modo.setCurrentText("Código")
+        self.assertTrue(self.panel.combo_submodo.isEnabled())
+        self.panel.combo_submodo.setCurrentText("Constructor")
+        self.assertEqual(self.panel.modo_actual(), "constructor")
+        self.panel.combo_submodo.setCurrentText("Simple")
+        self.assertEqual(self.panel.modo_actual(), "simple")
+        self.panel.combo_modo.setCurrentText("Chat")
+        self.assertEqual(self.panel.modo_actual(), "chat")
+
+    def test_chat_se_abre_ancho_para_el_panel(self):
+        self.z.toggle("chat")
+        self.app.processEvents()
+        v, _ = self.z.cajones["chat"]
+        self.assertGreaterEqual(v.width(), 560)
+        self.assertFalse(self.panel.panel_agente.isHidden())
+
+    def test_constructor_local_desactivado_por_defecto(self):
+        cfg = {"modo_api_codigo": False, "agente": {}}
+        with patch("view_qt.tabs_qt.cargar_configuracion", return_value=cfg):
+            self.panel.combo_modo.setCurrentText("Código")
+            self.panel.chk_api.setCurrentText("Local")
+            self.panel.combo_submodo.setCurrentIndex(1)
+            self.panel._actualizar_submodo()
+            self.assertEqual(self.panel.combo_submodo.currentText(), "Simple")
+            self.assertFalse(self.panel.combo_submodo.model().item(1).isEnabled())
+        cfg2 = {"modo_api_codigo": False, "agente": {"constructor_local": True}}
+        with patch("view_qt.tabs_qt.cargar_configuracion", return_value=cfg2):
+            self.panel._actualizar_submodo()
+            self.assertTrue(self.panel.combo_submodo.model().item(1).isEnabled())
+
+    def test_eventos_llenan_etapas_actividad_diffs_archivos_capturas(self):
+        p = self.panel.panel_agente
+        p.reiniciar()
+        p.evento({"tipo": "plan", "items": [
+            {"texto": "Crear index.html", "hecho": True},
+            {"texto": "Crear base SQLite", "hecho": False}]})
+        self.assertIn("Crear index.html", p.lbl_etapas.toPlainText())
+        p.evento({"tipo": "tool_inicio", "nombre": "crear",
+                  "params": {"nombre": "app.js"}})
+        p.evento({"tipo": "tool_fin", "nombre": "crear", "ok": True,
+                  "resultado": "OK", "segundos": 0.2})
+        self.assertIn("crear", p.txt_actividad.toPlainText())
+        p.evento({"tipo": "diff", "archivo": "app.js",
+                  "lineas": ["+const x = 1", "-viejo"]})
+        self.assertIn("app.js", p.txt_diffs.toPlainText())
+        p.evento({"tipo": "archivo", "accion": "crear", "nombre": "app.js",
+                  "agregadas": 10, "eliminadas": 0})
+        p.evento({"tipo": "archivo", "accion": "captura",
+                  "nombre": "cache/capturas/final.png"})
+        self.assertGreater(p.lst_archivos.count(), 1)
+        self.assertGreater(p.lst_capturas.count(), 1)
+
+    def test_proyecto_emite_y_actualiza(self):
+        from PySide6.QtWidgets import QFileDialog
+        capturado = []
+        self.panel.proyecto_cambiado.connect(capturado.append)
+        with patch.object(QFileDialog, "getExistingDirectory", return_value=r"E:\Nuevo"):
+            self.panel.btn_proyecto.click()
+        self.assertEqual(capturado, [r"E:\Nuevo"])
+        self.assertIn("Nuevo", self.panel.btn_proyecto.toolTip())

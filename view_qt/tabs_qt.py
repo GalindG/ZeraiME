@@ -7,10 +7,11 @@ from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
                                QComboBox, QSlider, QTextEdit, QTextBrowser,
                                QScrollArea, QFileDialog, QMenu, QApplication,
-                               QListWidget, QCheckBox, QMessageBox)
+                               QListWidget, QCheckBox, QMessageBox, QSplitter)
 
 from model.config_manager import cargar_configuracion, guardar_configuracion
 from view_qt import motor_aero as M
+from view_qt.panel_agente_qt import PanelAgenteQt
 
 
 def _titulo(texto):
@@ -622,7 +623,7 @@ class PanelProgramas(_PanelBase):
 
 
 class PanelChat(_PanelBase):
-    enviar = Signal(str, bool, object)   # texto, es_codigo, [rutas adjuntas]
+    enviar = Signal(str, bool, object, str)   # texto, es_codigo, [adjuntos], modo
     detener = Signal()
     separar = Signal()
     config_api = Signal()
@@ -633,6 +634,7 @@ class PanelChat(_PanelBase):
     enviar_imagen = Signal(str)
     buscador_archivos = Signal()
     depurador = Signal()
+    proyecto_cambiado = Signal(str)
 
     def __init__(self, nombre, parent=None):
         super().__init__(nombre, parent)
@@ -651,8 +653,13 @@ class PanelChat(_PanelBase):
         self.chk_api = QComboBox()
         self.chk_api.addItems(["Local", "API"])
         self.chk_api.setFixedWidth(55)
+        self.combo_submodo = QComboBox()
+        self.combo_submodo.addItems(["Simple", "Constructor"])
+        self.combo_submodo.setFixedWidth(92)
+        self.combo_submodo.setToolTip("Simple: markdown copiable. Constructor: proyecto, herramientas y verificación")
         hb.addWidget(self.combo_modo)
         hb.addWidget(self.chk_api)
+        hb.addWidget(self.combo_submodo)
         self.btn_voz = M.Orbe("speaker", t["orb"], 20)
         self.btn_voz.clicked.connect(self._toggle_voz)
         self.btn_detener = M.Orbe("stop", "#c0392b", 20)
@@ -678,6 +685,9 @@ class PanelChat(_PanelBase):
         self.combo_sesiones.setMinimumContentsLength(5)
         hb.addWidget(self.combo_sesiones, 1)
         self.combo_sesiones.activated.connect(self._seleccion_sesion)
+        self.combo_modo.currentTextChanged.connect(self._modo_cambiado)
+        self.combo_submodo.currentTextChanged.connect(self._submodo_elegido)
+        self.chk_api.currentTextChanged.connect(self._actualizar_submodo)
         self._historial_listo = False
         self.btn_menu_sup = M.BotonGel("⋯", t["tab"])
         self.btn_menu_sup.setFixedWidth(25)
@@ -691,15 +701,25 @@ class PanelChat(_PanelBase):
                   self.btn_adjuntar, self.btn_separar, self.btn_config):
             iconos.addWidget(w)
         iconos.addStretch()
+        self.btn_proyecto = M.BotonGel("Proyecto…", t["tab"], alto=20, size=10)
+        self.btn_proyecto.setToolTip("Carpeta del proyecto para Constructor")
+        self.btn_proyecto.clicked.connect(self._elegir_proyecto)
+        iconos.addWidget(self.btn_proyecto)
         lay.addLayout(iconos)
         self._refrescar_sesiones()
 
-        self._split = QHBoxLayout()
+        self._split = QSplitter(Qt.Horizontal)
+        self._split.setChildrenCollapsible(False)
         self.historial = QTextBrowser()
         self.historial.setOpenExternalLinks(False)
-        self._split.addWidget(self.historial, 3)
-        self.panel_agente = None
-        lay.addLayout(self._split, 1)
+        self._split.addWidget(self.historial)
+        self.panel_agente = PanelAgenteQt(nombre)
+        self.panel_agente.detener.connect(self.detener.emit)
+        self._split.addWidget(self.panel_agente)
+        self._split.setStretchFactor(0, 3)
+        self._split.setStretchFactor(1, 2)
+        self._split.setSizes([360, 220])
+        lay.addWidget(self._split, 1)
         self.lbl_stream = QLabel("")
         self.lbl_stream.setWordWrap(True)
         self.lbl_stream.setStyleSheet(
@@ -724,6 +744,10 @@ class PanelChat(_PanelBase):
         hb2.addWidget(self.entrada, 1)
         hb2.addWidget(b_send)
         lay.addLayout(hb2)
+        self._actualizar_submodo()
+        ruta = cargar_configuracion().get("ruta_archivos") or ""
+        if ruta:
+            self.set_proyecto(ruta)
 
     def _toggle_voz(self):
         cfg = cargar_configuracion()
@@ -738,17 +762,63 @@ class PanelChat(_PanelBase):
         self.btn_voz.set_color(M.tok(self._nombre)["orb"] if cfg["voz_activada"] else "#7a7a7a")
 
     def _asegurar_panel_agente(self):
-        if self.panel_agente is None:
-            self.panel_agente = QTextBrowser()
-            self.panel_agente.setMinimumWidth(80)
-            self.panel_agente.setMaximumWidth(175)
-            self.panel_agente.hide()
-            self._split.addWidget(self.panel_agente, 1)
         return self.panel_agente
 
     def _toggle_agente(self):
-        p = self._asegurar_panel_agente()
-        p.setVisible(not p.isVisible())
+        self.panel_agente.setVisible(not self.panel_agente.isVisible())
+        self._split.setSizes([420, 220] if self.panel_agente.isVisible() else [1, 0])
+
+    def _constructor_local_activo(self):
+        try:
+            return bool((cargar_configuracion().get("agente") or {}).get("constructor_local"))
+        except Exception:
+            return False
+
+    def _constructor_permitido(self):
+        return self.chk_api.currentText() == "API" or self._constructor_local_activo()
+
+    def _actualizar_submodo(self, *_):
+        codigo = self.combo_modo.currentText() == "Código"
+        self.combo_submodo.setEnabled(codigo)
+        permitido = self._constructor_permitido()
+        modelo = self.combo_submodo.model()
+        if modelo is not None and modelo.rowCount() > 1:
+            modelo.item(1).setEnabled(permitido)
+        if not permitido and self.combo_submodo.currentText() == "Constructor":
+            self.combo_submodo.setCurrentIndex(0)
+        self.combo_submodo.setToolTip(
+            "Simple: markdown copiable. Constructor: proyecto, herramientas y verificación"
+            if permitido else "Constructor local desactivado en Ajustes; usa API o actívalo")
+
+    def _modo_cambiado(self, *_):
+        self._actualizar_submodo()
+
+    def _submodo_elegido(self, texto):
+        if not self.combo_submodo.isEnabled():
+            return
+        if self.combo_modo.currentText() != "Código":
+            self.combo_modo.setCurrentText("Código")
+        self._actualizar_submodo()
+
+    def modo_actual(self):
+        if self.combo_modo.currentText() != "Código":
+            return "chat"
+        return "constructor" if self.combo_submodo.currentText() == "Constructor" else "simple"
+
+    def preparar_turno(self):
+        self.panel_agente.reiniciar()
+        self.panel_agente.estado("Generando")
+
+    def _elegir_proyecto(self):
+        actual = cargar_configuracion().get("ruta_archivos") or ""
+        ruta = QFileDialog.getExistingDirectory(self, "Carpeta del proyecto",
+                                                actual if Path(actual).is_dir() else "")
+        if ruta:
+            self.set_proyecto(ruta)
+            self.proyecto_cambiado.emit(ruta)
+
+    def set_proyecto(self, ruta):
+        self.btn_proyecto.setToolTip(f"Proyecto: {ruta}")
 
     def _adjuntar(self):
         rutas, _ = QFileDialog.getOpenFileNames(
@@ -814,8 +884,6 @@ class PanelChat(_PanelBase):
             return
         from services.tools import cache_proyecto
         self.historial.clear()
-        if self.panel_agente is not None:
-            self.panel_agente.clear()
         try:
             mensajes = cache_proyecto.cargar_mensajes_sesion(sid)[-200:]
         except Exception:
@@ -825,13 +893,17 @@ class PanelChat(_PanelBase):
                 self.append_user(m.get("texto", ""))
             elif m.get("rol") == "ia":
                 self.append_ia(m.get("texto", ""))
+        pensamiento = ""
+        plan_items = None
+        pendientes = None
         try:
             pensamiento = cache_proyecto.cargar_pensamiento_sesion(sid)
+            ses = cache_proyecto.cargar_sesion_por_id(sid) or {}
+            plan_items = (ses.get("plan") or {}).get("items")
+            pendientes = ses.get("pendientes")
         except Exception:
-            pensamiento = ""
-        if pensamiento:
-            self._asegurar_panel_agente().append(
-                "PENSAMIENTO: " + str(pensamiento)[:1000])
+            pass
+        self.panel_agente.cargar_contexto(plan_items, pensamiento, pendientes)
 
     def _cargar_sesion(self, sid):
         if not sid or not hasattr(self, "historial"):
@@ -847,20 +919,16 @@ class PanelChat(_PanelBase):
                 self.append_user(m.get("texto", ""))
             elif m.get("rol") == "ia":
                 self.append_ia(m.get("texto", ""))
-        extra = []
-        if d.get("plan"):
-            extra.append("PLAN: " + str(d["plan"])[:400])
-        if d.get("pendientes"):
-            extra.append("PENDIENTES: " + str(d["pendientes"])[:300])
-        if d.get("parcial"):
-            extra.append("PARCIAL: " + str(d["parcial"])[:300])
-        if extra:
-            p = self._asegurar_panel_agente()
-            p.clear()
-            p.append("\n".join(extra))
+        plan = d.get("plan") or {}
+        plan_items = plan.get("items") if isinstance(plan, dict) else plan
+        pensamiento = d.get("pensamiento") or d.get("parcial") or ""
+        self.panel_agente.cargar_contexto(plan_items, pensamiento, d.get("pendientes"))
 
     def set_traza(self, evento):
-        self._asegurar_panel_agente().append(str(evento))
+        if isinstance(evento, dict) and evento.get("tipo") == "pensamiento":
+            self.panel_agente.pensamiento_delta(evento.get("texto", ""))
+        else:
+            self.panel_agente.evento(evento)
 
     def _enviar(self):
         texto = self.entrada.text().strip()
@@ -873,7 +941,7 @@ class PanelChat(_PanelBase):
         self._ultimo_user = texto
         if texto:
             self.append_user(texto)
-        self.enviar.emit(texto, self.combo_modo.currentText() == "Código", adj)
+        self.enviar.emit(texto, self.modo_actual() != "chat", adj, self.modo_actual())
 
     def stream_delta(self, t):
         self.lbl_stream.setText("Zerai: " + t[-220:])
@@ -882,10 +950,13 @@ class PanelChat(_PanelBase):
         self.lbl_stream.setText("")
         self._ultima_respuesta = texto
         self.append_ia(texto)
+        self.panel_agente.fin("Listo")
 
     def _menu_sup(self):
         m = QMenu(self)
         m.addAction("Nuevo chat", self._nuevo)
+        m.addAction("Código simple", lambda: self._elegir_submodo("Simple"))
+        m.addAction("Constructor", lambda: self._elegir_submodo("Constructor"))
         m.addAction("Copiar chat completo", self._copiar_chat)
         m.addAction("Regenerar última respuesta", self._regenerar)
         m.addAction("Bloques de código…", self._bloques)
@@ -894,16 +965,25 @@ class PanelChat(_PanelBase):
 
     def _menu_ent(self):
         m = QMenu(self)
-        m.addAction("Modo código (Simple)", lambda: self.combo_modo.setCurrentText("Código"))
-        m.addAction("Constructor", self._constructor)
+        m.addAction("Código simple", lambda: self._elegir_submodo("Simple"))
+        m.addAction("Constructor", lambda: self._elegir_submodo("Constructor"))
         m.addAction("Buscar en internet", lambda: self.buscar_internet.emit(self.entrada.text()))
         m.addAction("Enviar imagen…", self._imagen)
         m.addAction("Buscador de archivos…", lambda: self.buscador_archivos.emit())
         m.addAction("Depurador de código…", lambda: self.depurador.emit())
         m.exec(QCursor.pos())
 
-    def _constructor(self):
+    def _elegir_submodo(self, submodo):
+        if submodo == "Constructor" and not self._constructor_permitido():
+            QMessageBox.information(
+                self, "Constructor local",
+                "El Constructor local está desactivado. Actívalo en Ajustes o usa API.")
+            return
+        self.combo_submodo.setCurrentText(submodo)
         self.combo_modo.setCurrentText("Código")
+
+    def _constructor(self):
+        self._elegir_submodo("Constructor")
         self.entrada.setFocus()
 
     def _imagen(self):
@@ -914,6 +994,7 @@ class PanelChat(_PanelBase):
 
     def _nuevo(self):
         self.historial.clear()
+        self.panel_agente.reiniciar()
         self.nuevo_chat.emit()
 
     def _copiar_chat(self):
@@ -921,8 +1002,8 @@ class PanelChat(_PanelBase):
 
     def _regenerar(self):
         if self._ultimo_user:
-            self.enviar.emit(self._ultimo_user,
-                             self.combo_modo.currentText() == "Código", [])
+            self.enviar.emit(self._ultimo_user, self.modo_actual() != "chat", [],
+                             self.modo_actual())
 
     def _bloques(self):
         import re
