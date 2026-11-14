@@ -15,12 +15,12 @@ from view_qt import acrilico_qt, motor_aero
 class VentanaAero(QWidget):
     movida = Signal()
 
-    def __init__(self, nombre_tema="Frutiger Aero", parent=None, stays_on_top=True):
+    def __init__(self, nombre_tema="Frutiger Aero", parent=None, stays_on_top=True, tool=True):
         super().__init__(parent)
         self._nombre_tema = nombre_tema
         self._vidrio = None
         self._drag_pos = None
-        flags = Qt.FramelessWindowHint | Qt.Tool
+        flags = Qt.FramelessWindowHint | (Qt.Tool if tool else Qt.Window)
         if stays_on_top:
             flags |= Qt.WindowStaysOnTopHint
         self.setWindowFlags(flags)

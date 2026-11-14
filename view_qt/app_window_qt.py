@@ -132,13 +132,13 @@ class ZeraiApp(QObject):
         self.avatar.geometria.connect(self._recolocar_quick)
         self.avatar.hover.connect(self._hover_avatar)
         self._construir_burbuja()
-        self.avatar.doble_clic.connect(lambda: self.quick_show(anclado=True))
         self.avatar.clic_derecho.connect(self._alternar_menu_burbuja)
         self._quick_move_timer = QTimer(self)
         self._quick_move_timer.setSingleShot(True)
         self._quick_move_timer.setInterval(160)
         self._quick_move_timer.timeout.connect(self._zerai_junto_quick)
-        self.maestro = VentanaAero(self.nombre_tema)
+        self.maestro = VentanaAero(self.nombre_tema, tool=False)
+        self.maestro.setWindowTitle("ZeraiME")
         m = self.maestro.raiz
         m.setContentsMargins(6, 6, 6, 6)
         m.setSpacing(3)
@@ -184,8 +184,8 @@ class ZeraiApp(QObject):
         hb3.addWidget(self.b_inicio)
         m.addLayout(hb3)
         self.o_close.clicked.connect(QApplication.instance().quit)
-        self.o_min.clicked.connect(self.maestro.hide)
-        self.o_min_action = self.maestro.hide
+        self.o_min.clicked.connect(self.maestro.showMinimized)
+        self.o_min_action = self.maestro.showMinimized
         self.b_preguntar.clicked.connect(self.abrir_cuadro_rapido)
         self.b_inicio.clicked.connect(self._ir_inicio)
         self.o_mic.clicked.connect(self._toggle_escucha)
@@ -929,7 +929,7 @@ class ZeraiApp(QObject):
         QMessageBox.information(self.quick, "ZeraiME", str(texto)[:1800])
 
     def _mostrar_maestro(self):
-        self.maestro.show()
+        self.maestro.showNormal()
         self.maestro.raise_()
         self.maestro.activateWindow()
 
