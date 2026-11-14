@@ -1010,6 +1010,7 @@ class ZeraiApp(QObject):
         if v.isVisible():
             if self.config.get(f"cajon_fijado_{nombre}", False):
                 return
+            self._restablecer_cajon(nombre)
             v.hide()
             if nombre == "chat":
                 self._chat_separado = False
@@ -1102,8 +1103,22 @@ class ZeraiApp(QObject):
     def _cerrar_cajon(self, nombre):
         self.config[f"cajon_fijado_{nombre}"] = False
         guardar_configuracion(self.config)
+        self._restablecer_cajon(nombre)
         v, _ = self.cajones[nombre]
         v.hide()
+
+    def _restablecer_cajon(self, nombre):
+        v, _ = self.cajones[nombre]
+        if not getattr(v, "_agrandado", False):
+            return
+        geo = getattr(v, "_geo_anterior", None)
+        if geo:
+            v.setGeometry(geo)
+        v._agrandado = False
+        v._geo_anterior = None
+        boton = getattr(v, "_boton_max", None)
+        if boton:
+            boton.setText("□")
 
     def _menu_cajon(self, nombre):
         v, _ = self.cajones[nombre]
