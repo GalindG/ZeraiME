@@ -738,6 +738,12 @@ class PanelChat(_PanelBase):
                   self.btn_adjuntar, self.btn_separar, self.btn_config):
             iconos.addWidget(w)
         iconos.addStretch()
+        self.lbl_proyecto = QLabel("Proyecto: sin carpeta")
+        self.lbl_proyecto.setStyleSheet(
+            f"color:{t['texto']};font-size:10px;background:transparent;")
+        self.lbl_proyecto.setMaximumWidth(190)
+        self.lbl_proyecto.setToolTip("Carpeta de proyecto seleccionada")
+        iconos.addWidget(self.lbl_proyecto)
         self.btn_proyecto = M.BotonGel("Proyecto…", t["tab"], alto=20, size=10)
         self.btn_proyecto.setToolTip("Carpeta del proyecto para Constructor")
         self.btn_proyecto.clicked.connect(self._elegir_proyecto)
@@ -855,7 +861,14 @@ class PanelChat(_PanelBase):
             self.proyecto_cambiado.emit(ruta)
 
     def set_proyecto(self, ruta):
-        self.btn_proyecto.setToolTip(f"Proyecto: {ruta}")
+        ruta = str(ruta or "").strip()
+        nombre = Path(ruta).name if ruta else "sin carpeta"
+        if hasattr(self, "lbl_proyecto"):
+            self.lbl_proyecto.setText("Proyecto: " + nombre)
+            self.lbl_proyecto.setToolTip(
+                f"Carpeta del proyecto:\n{ruta}" if ruta
+                else "No hay carpeta de proyecto seleccionada.")
+        self.btn_proyecto.setToolTip(f"Proyecto: {ruta or 'sin carpeta'}")
 
     def _adjuntar(self):
         rutas, _ = QFileDialog.getOpenFileNames(

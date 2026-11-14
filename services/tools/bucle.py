@@ -2655,9 +2655,13 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     if recovery:
         scratch.append({"role": "system", "content": recovery})
 
+    es_construccion = (bool(es_codigo) if es_codigo is not None
+                       else _es_tarea_construccion(objetivo))
+
     # Modo API: reconocer el entorno ANTES de escribir. La receta evita que el
-    # modelo invente comandos o entregue sin compilar/probar.
-    if es_api:
+    # modelo invente comandos o entregue sin compilar/probar. No se inyecta en
+    # un saludo o chat: eso hacía que mencionara archivos del workspace.
+    if es_api and es_construccion:
         try:
             from services.tools import entorno as _entorno_mod
             _datos_entorno = _entorno_mod.detectar("", detallado=True)
@@ -2676,8 +2680,6 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                                 + " · UI " + str(_datos_entorno.get("ui")), 0)
         except Exception as e:
             print(f"[ENTORNO] no pude detectar el proyecto: {e}")
-
-    es_construccion = bool(es_codigo) if es_codigo is not None else _es_tarea_construccion(objetivo)
 
     # Follow-up sobre el proyecto existente: se inyecta el contenido ACTUAL de
     # sus archivos para que el modelo edite sin ir a ciegas (menos pasos, menos

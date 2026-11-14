@@ -708,6 +708,10 @@ class ZeraiApp(QObject):
             self.config["ruta_archivos"] = d
             guardar_configuracion(self.config)
             self.quick_ruta.setText(Path(d).name)
+            try:
+                self.cajones["chat"][1].set_proyecto(d)
+            except Exception:
+                pass
 
     def _quick_sesiones(self):
         self.toggle("chat")
