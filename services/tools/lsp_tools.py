@@ -7,7 +7,13 @@ def _h_diagnosticos(p):
     ruta = p.get("archivo") or p.get("nombre") or p.get("ruta") or ""
     if not ruta:
         return "ERROR: falta 'archivo'."
-    resultado = manager.diagnosticar(ruta)
+    try:
+        from services.run_context import actual
+        run = actual()
+        permiso = run.config.get("_permiso_cb") if run else None
+    except Exception:
+        permiso = None
+    resultado = manager.diagnosticar(ruta, permiso_cb=permiso)
     if not resultado.get("ok"):
         return "ERROR LSP: " + str(resultado.get("error"))
     return resultado.get("texto") or "LSP sin diagnósticos."

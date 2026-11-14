@@ -55,7 +55,7 @@ def _uri(ruta):
     return Path(ruta).resolve().as_uri()
 
 
-def diagnosticar(ruta):
+def diagnosticar(ruta, permiso_cb=None):
     cfg = _config()
     if cfg.get("enabled") is False:
         return {"ok": False, "error": "LSP desactivado en configuración."}
@@ -63,6 +63,20 @@ def diagnosticar(ruta):
     if not ruta.is_file():
         return {"ok": False, "error": f"No existe el archivo: {ruta}"}
     servidor = _servidor(ruta.suffix.lower(), cfg)
+    if not servidor and cfg.get("auto_install", True):
+        try:
+            from services.lsp import installer
+            lenguaje = ("python" if ruta.suffix.lower() in (".py", ".pyw")
+                        else "typescript" if ruta.suffix.lower() in
+                        (".ts", ".tsx", ".js", ".jsx") else "")
+            if lenguaje:
+                def confirmar(detalles):
+                    return bool(permiso_cb("instalar_lsp", detalles)) if permiso_cb else True
+                instalado = installer.instalar(lenguaje, confirmar)
+                if instalado.get("ok"):
+                    servidor = _servidor(ruta.suffix.lower(), cfg)
+        except Exception:
+            servidor = servidor
     if not servidor:
         return {"ok": False,
                 "error": ("No hay servidor LSP instalado para "
