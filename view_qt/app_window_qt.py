@@ -222,6 +222,7 @@ class ZeraiApp(QObject):
         chatp.buscador_archivos.connect(self._buscador_archivos)
         chatp.depurador.connect(self._depurador)
         chatp.proyecto_cambiado.connect(self._proyecto_chat)
+        chatp.acciones.connect(lambda: self._menu_acciones(chatp.btn_menu_sup))
 
         self._construir_quick()
         self._construir_personalizar()
@@ -543,21 +544,7 @@ class ZeraiApp(QObject):
         hb.addWidget(self.quick_accion)
         hb.addStretch(1)
         q.addLayout(hb)
-        self._acciones = QMenu(self.quick)
-        for texto, fn in (
-            ("Ajustes de sonido", lambda: self._accion("volumen")),
-            ("Mirar pantalla", self._captura),
-            ("Configuración de pantalla", lambda: self._accion("pantalla")),
-            ("Archivos", lambda: self._accion("archivos")),
-            ("Ordenar carpeta…", self._orden),
-            ("Sistema", lambda: self._accion("sistema")),
-            ("Internet", lambda: self._accion("internet")),
-            ("Herramientas", lambda: self._accion("herramientas")),
-            ("Hablar ahora (mic)", self._hablar_ahora),
-            ("Ajustes", self.personalizar_show),
-        ):
-            self._acciones.addAction(texto, fn)
-        self._acciones.aboutToHide.connect(lambda: self._burbuja_out.start())
+        self._construir_menu_acciones()
         self.quick_resultado = QWidget()
         lr = QVBoxLayout(self.quick_resultado)
         lr.setContentsMargins(0, 0, 0, 0)
@@ -754,9 +741,166 @@ class ZeraiApp(QObject):
         if self._acciones.isVisible():
             self._acciones.hide()
             return
+        self._actualizar_gating_menu()
         if self._acciones.parentWidget() is not boton.window():
             self._acciones.setParent(boton.window(), Qt.Popup)
         self._acciones.popup(boton.mapToGlobal(boton.rect().bottomLeft()))
+
+    def _avanzado_permitido(self):
+        from services.tools import avanzado
+        return avanzado.permitido(self.config)
+
+    def _construir_menu_acciones(self):
+        self._acciones = QMenu(self.quick)
+        self._menus_avanzados = []
+
+        def sub(titulo):
+            menu = self._acciones.addMenu(titulo)
+            self._menus_avanzados.append(menu)
+            return menu
+
+        internet = sub("Internet…")
+        for texto, modo in (
+                ("Buscar en internet…", "Buscar"),
+                ("Investigar con fuentes…", "Investigar"),
+                ("Leer / resumir página…", "Leer URL"),
+                ("Buscar imágenes…", "Buscar imágenes"),
+                ("Descargar URL / archivo…", "Descargar URL"),
+                ("Abrir URL…", "Abrir URL")):
+            internet.addAction(texto, lambda m=modo: self._abrir_dialogo_internet(m))
+
+        docs = sub("Documentos…")
+        for texto, tipo in (
+                ("Crear Word…", "Word"), ("Crear Excel…", "Excel"),
+                ("Crear PowerPoint…", "PowerPoint"), ("Crear PDF simple…", "PDF simple"),
+                ("Crear PDF con LaTeX…", "PDF con LaTeX")):
+            docs.addAction(texto, lambda t=tipo: self._abrir_dialogo_documento(t))
+        docs.addAction("Editar PDF LaTeX (márgenes/autor)…", self._abrir_dialogo_latex)
+
+        conv = sub("Convertir…")
+        conv.addAction("Convertir archivos…", self._abrir_dialogo_convertir)
+        conv.addAction("Operar PDF (unir/dividir/rotar/comprimir)…",
+                       self._abrir_dialogo_pdf)
+
+        archivos = sub("Archivos…")
+        for texto, accion in (
+                ("Renombrar en lote…", "Renombrar lote"),
+                ("Buscar duplicados…", "Duplicados"),
+                ("Comprimir ZIP…", "Comprimir ZIP"),
+                ("Extraer ZIP…", "Extraer ZIP"),
+                ("Hash SHA-256…", "Hash"),
+                ("Uso de disco…", "Uso de disco")):
+            archivos.addAction(texto, lambda a=accion: self._abrir_dialogo_archivos(a))
+
+        office = sub("Office en vivo…")
+        office.addAction("Editar PowerPoint/Word/Excel…",
+                         lambda: self._abrir_dialogo_office())
+        office.addAction("Estado de Office abierto…", self._estado_office)
+
+        sistema = self._acciones.addMenu("Sistema…")
+        sistema.addAction("Captura de pantalla", self._captura)
+        sistema.addAction("Ajustes de sonido", lambda: self._accion("volumen"))
+        sistema.addAction("Configuración de pantalla", lambda: self._accion("pantalla"))
+        sistema.addAction("Administrador de tareas", lambda: self._accion("herramientas"))
+        sistema.addAction("Ordenar carpeta…", self._orden)
+        sistema.addAction("Abrir Descargas", lambda: self._accion("archivos"))
+
+        self._acciones.addSeparator()
+        self._acciones.addAction("Hablar ahora (mic)", self._hablar_ahora)
+        self._acciones.addAction("Ajustes", self.personalizar_show)
+        self._acciones.aboutToHide.connect(lambda: self._burbuja_out.start())
+
+    def _actualizar_gating_menu(self):
+        activo = self._avanzado_permitido()
+        for menu in getattr(self, "_menus_avanzados", []):
+            menu.setEnabled(activo)
+            menu.setToolTip("" if activo else
+                            "Activa Herramientas avanzadas en Ajustes o usa API")
+
+    def _abrir_dialogo_internet(self, modo):
+        from view_qt.acciones_qt import DialogoInternet
+        if not self._avanzado_permitido():
+            self._avisar_avanzado()
+            return
+        DialogoInternet(modo, self.quick).exec()
+
+    def _abrir_dialogo_documento(self, tipo):
+        from view_qt.acciones_qt import DialogoDocumento
+        if not self._avanzado_permitido():
+            self._avisar_avanzado()
+            return
+        DialogoDocumento(tipo, self.quick).exec()
+
+    def _abrir_dialogo_convertir(self):
+        from view_qt.acciones_qt import DialogoConvertir
+        if not self._avanzado_permitido():
+            self._avisar_avanzado()
+            return
+        DialogoConvertir(self.quick).exec()
+
+    def _abrir_dialogo_archivos(self, accion):
+        from view_qt.acciones_qt import DialogoArchivos
+        if not self._avanzado_permitido():
+            self._avisar_avanzado()
+            return
+        DialogoArchivos(accion, self.quick).exec()
+
+    def _abrir_dialogo_pdf(self):
+        from view_qt.acciones_qt import DialogoPDF
+        if not self._avanzado_permitido():
+            self._avisar_avanzado()
+            return
+        DialogoPDF(self.quick).exec()
+
+    def _abrir_dialogo_latex(self):
+        from view_qt.acciones_qt import DialogoEditarLatex
+        if not self._avanzado_permitido():
+            self._avisar_avanzado()
+            return
+        DialogoEditarLatex(self.quick).exec()
+
+    def _abrir_dialogo_office(self):
+        from view_qt.acciones_qt import DialogoOffice
+        if not self._avanzado_permitido():
+            self._avisar_avanzado()
+            return
+        DialogoOffice(self.quick, self._prompt_constructor).exec()
+
+    def _estado_office(self):
+        from services.tools import office_live
+        try:
+            estado = office_live.estado_office()
+            texto = "\n".join(f"{k}: {', '.join(v) if v else 'sin documentos'}"
+                              for k, v in estado.items())
+        except Exception as exc:
+            texto = f"Office no disponible: {exc}"
+        self._mostrar_resultado_accion(texto)
+
+    def _prompt_constructor(self, prompt):
+        if not self._constructor_ui_permitido(
+                True, bool(self.config.get("modo_api_codigo"))):
+            self._avisar_avanzado()
+            return
+        chat = self.cajones["chat"][1]
+        if not self.cajones["chat"][0].isVisible():
+            self.toggle("chat")
+        chat.combo_modo.setCurrentText("Código")
+        chat.combo_submodo.setCurrentText("Constructor")
+        chat.append_user(prompt)
+        self._enviar_chat(prompt, True, [], "constructor")
+
+    def _mostrar_resultado_accion(self, texto):
+        try:
+            self.cajones["chat"][1].append_ia(str(texto))
+        except Exception:
+            pass
+        QMessageBox.information(self.quick, "ZeraiME", str(texto)[:1800])
+
+    def _avisar_avanzado(self):
+        QMessageBox.information(
+            self.quick, "Herramientas avanzadas",
+            "Estas funciones están desactivadas en modo Local.\n"
+            "Actívalas en Ajustes o cambia a API.")
 
     def _construir_personalizar(self):
         self.personalizar = VentanaAero(self.nombre_tema)
@@ -782,6 +926,14 @@ class ZeraiApp(QObject):
         self.ck_constructor_local.setChecked(self._constructor_local_activo())
         self.ck_constructor_local.toggled.connect(self._set_constructor_local)
         p.addWidget(self.ck_constructor_local)
+        self.ck_avanzadas_local = QCheckBox("Herramientas avanzadas en modo local")
+        self.ck_avanzadas_local.setToolTip(
+            "Internet, documentos, conversión y Office con modelo local. "
+            "Desactivado por defecto; requiere un equipo potente.")
+        self.ck_avanzadas_local.setChecked(
+            bool((self.config.get("agente") or {}).get("herramientas_avanzadas_local")))
+        self.ck_avanzadas_local.toggled.connect(self._set_avanzadas_local)
+        p.addWidget(self.ck_avanzadas_local)
         b = M.BotonGel("Cerrar", M.tok(self.nombre_tema)["tab"])
         b.clicked.connect(self.personalizar.hide)
         p.addWidget(b)
@@ -883,6 +1035,13 @@ class ZeraiApp(QObject):
         except Exception:
             pass
         self._actualizar_gating_rapido()
+
+    def _set_avanzadas_local(self, activo):
+        agente = dict(self.config.get("agente") or {})
+        agente["herramientas_avanzadas_local"] = bool(activo)
+        self.config["agente"] = agente
+        guardar_configuracion(self.config)
+        self._actualizar_gating_menu()
 
     def _actualizar_gating_rapido(self):
         if not hasattr(self, "quick"):

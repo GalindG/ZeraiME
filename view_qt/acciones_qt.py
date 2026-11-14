@@ -1,0 +1,664 @@
+﻿"""DiÃ¡logos de acciones: internet, documentos, conversiÃ³n, archivos y Office."""
+import os
+import threading
+import webbrowser
+from pathlib import Path
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QComboBox, QTextEdit, QCheckBox, QSpinBox, QFileDialog,
+                               QMessageBox, QPushButton)
+
+from model.config_manager import cargar_configuracion
+from view_qt import motor_aero as M
+from services.tools import avanzado, conversor, documentos, office_live
+
+
+def _base():
+    cfg = cargar_configuracion()
+    ruta = cfg.get("ruta_archivos") or ""
+    if Path(ruta).is_dir():
+        return Path(ruta)
+    return Path.home() / "Downloads"
+
+
+def _tema():
+    return M.tok(cargar_configuracion().get("tema_interfaz", "Frutiger Aero"))
+
+
+def _secciones(texto):
+    secciones = []
+    actual = None
+    for linea in str(texto or "").splitlines():
+        limpia = linea.rstrip()
+        if limpia.startswith("#"):
+            actual = {"titulo": limpia.lstrip("#").strip(), "texto": "", "bullets": []}
+            secciones.append(actual)
+        elif limpia.startswith(("- ", "* ")):
+            if actual is None:
+                actual = {"titulo": "Contenido", "texto": "", "bullets": []}
+                secciones.append(actual)
+            actual["bullets"].append(limpia[2:].strip())
+        else:
+            if actual is None:
+                actual = {"titulo": "Contenido", "texto": "", "bullets": []}
+                secciones.append(actual)
+            actual["texto"] += limpia + "\n"
+    if not secciones:
+        secciones = [{"titulo": "Contenido", "texto": str(texto or "")}]
+    for sec in secciones:
+        sec["texto"] = sec["texto"].strip()
+    return secciones
+
+
+def _filas_excel(texto):
+    filas = []
+    for linea in str(texto or "").splitlines():
+        if not linea.strip():
+            continue
+        if "\t" in linea:
+            filas.append([c.strip() for c in linea.split("\t")])
+        else:
+            filas.append([c.strip() for c in linea.split(",")])
+    return filas
+
+
+class _DialogoBase(QDialog):
+    resultado = Signal(str)
+
+    def __init__(self, titulo, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(titulo)
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        self.t = _tema()
+        self.setStyleSheet(
+            f"QDialog{{background:{self.t['master_b']};color:{self.t['texto']};}}"
+            f"QLabel{{color:{self.t['texto']};background:transparent;}}"
+            f"QLineEdit,QTextEdit,QComboBox,QSpinBox{{background:{self.t['master_a']};"
+            f"color:{self.t['texto']};border:1px solid {self.t['borde_ext']};"
+            f"border-radius:4px;padding:3px;}}"
+            f"QCheckBox{{color:{self.t['texto']};background:transparent;}}"
+            f"QToolTip{{background:{self.t['master_a']};color:{self.t['texto']};}}")
+        self._layout = QVBoxLayout(self)
+        self._layout.setSpacing(6)
+        self.resultado.connect(self._mostrar_resultado)
+
+    def _titulo(self, texto):
+        self._layout.addWidget(M.titulo_glow(texto, 11))
+
+    def _entrada(self, texto="", placeholder=""):
+        e = QLineEdit(texto)
+        e.setPlaceholderText(placeholder)
+        self._layout.addWidget(e)
+        return e
+
+    def _boton(self, texto, color=None, fn=None, peligro=False):
+        b = M.BotonGel(texto, color or self.t["tab"], alto=24, peligro=peligro)
+        if fn:
+            b.clicked.connect(fn)
+        return b
+
+    def _resultado_box(self):
+        self.salida = QTextEdit()
+        self.salida.setReadOnly(True)
+        self.salida.setMinimumHeight(120)
+        self._layout.addWidget(self.salida)
+        return self.salida
+
+    def _mostrar_resultado(self, texto):
+        self.salida.setPlainText(str(texto))
+        self.salida.verticalScrollBar().setValue(self.salida.verticalScrollBar().maximum())
+
+    def _hilo(self, fn):
+        def trabajo():
+            try:
+                self.resultado.emit(str(fn()))
+            except Exception as exc:
+                self.resultado.emit(f"ERROR: {type(exc).__name__}: {exc}")
+        threading.Thread(target=trabajo, daemon=True).start()
+
+
+class DialogoInternet(_DialogoBase):
+    def __init__(self, modo="Buscar", parent=None):
+        super().__init__("Internet", parent)
+        self._titulo("Internet")
+        self.modo = QComboBox()
+        self.modo.addItems(["Buscar", "Investigar", "Leer URL", "Descargar URL", "Descargar vídeo/audio",
+                            "Buscar imÃ¡genes", "Abrir URL"])
+        self.modo.setCurrentText(modo)
+        self._layout.addWidget(self.modo)
+        self.entrada = self._entrada(placeholder="Consulta o URL")
+        self._layout.addWidget(QLabel("Destino de descarga (opcional)"))
+        fila = QHBoxLayout()
+        self.destino = QLineEdit()
+        self.destino.setPlaceholderText("VacÃ­o = Downloads/proyecto")
+        b = self._boton("Elegirâ€¦", fn=self._elegir_destino)
+        fila.addWidget(self.destino, 1)
+        fila.addWidget(b)
+        self._layout.addLayout(fila)
+        self._resultado_box()
+        acciones = QHBoxLayout()
+        self.btn = self._boton("Ejecutar", fn=self._ejecutar)
+        cerrar = self._boton("Cerrar", fn=self.close)
+        acciones.addWidget(self.btn)
+        acciones.addStretch(1)
+        acciones.addWidget(cerrar)
+        self._layout.addLayout(acciones)
+        self.resize(520, 380)
+
+    def _elegir_destino(self):
+        ruta, _ = QFileDialog.getSaveFileName(self, "Guardar como", str(_base()))
+        if ruta:
+            self.destino.setText(ruta)
+
+    def _ejecutar(self):
+        consulta = self.entrada.text().strip()
+        if not consulta and self.modo.currentText() != "Abrir URL":
+            QMessageBox.information(self, "Internet", "Escribe una consulta o URL.")
+            return
+        modo = self.modo.currentText()
+        destino = self.destino.text().strip()
+        self.btn.setEnabled(False)
+        self.resultado.emit("Trabajandoâ€¦")
+
+        def trabajo():
+            if modo == "Abrir URL":
+                webbrowser.open(consulta)
+                return f"Abierta en el navegador: {consulta}"
+            if modo == "Investigar":
+                from services.investigacion import investigar
+                return investigar(consulta, profundidad="completa")
+            if modo == "Buscar":
+                from services.tools.catalogo import _h_buscar_web
+                return _h_buscar_web({"consulta": consulta})
+            if modo == "Leer URL":
+                from services.tools.catalogo import _h_leer_web
+                return _h_leer_web({"url": consulta})
+            if modo == "Buscar imÃ¡genes":
+                from services.tools.catalogo import _h_buscar_imagenes
+                return _h_buscar_imagenes({"consulta": consulta, "cantidad": 8})
+            if modo == "Descargar vídeo/audio":
+                from services.tools.media import descargar_media
+                carpeta = destino or str(_base())
+                if Path(carpeta).suffix:
+                    carpeta = str(Path(carpeta).parent)
+                return "OK descargado: " + descargar_media(consulta, carpeta, solo_audio=True)
+            if modo == "Descargar URL":
+                from services.tools.descargas import _h_descargar
+                if not destino:
+                    from urllib.parse import urlsplit
+                    nombre = Path(urlsplit(consulta).path).name or "descarga.bin"
+                    destino = str(_base() / nombre)
+                r = _h_descargar({"url": consulta, "destino": destino, "reemplazar": True})
+                return getattr(r, "mensaje", str(r))
+            return "Modo desconocido."
+
+        self._hilo(trabajo)
+
+    def _mostrar_resultado(self, texto):
+        super()._mostrar_resultado(texto)
+        self.btn.setEnabled(True)
+
+
+class DialogoConvertir(_DialogoBase):
+    def __init__(self, parent=None):
+        super().__init__("Convertir archivos", parent)
+        self._titulo("Convertir archivos")
+        self.origenes = []
+        fila = QHBoxLayout()
+        self.lbl_origenes = QLabel("Sin archivos")
+        self.lbl_origenes.setWordWrap(True)
+        b = self._boton("Elegir archivosâ€¦", fn=self._elegir)
+        fila.addWidget(self.lbl_origenes, 1)
+        fila.addWidget(b)
+        self._layout.addLayout(fila)
+        self._layout.addWidget(QLabel("Formato de destino"))
+        self.formato = QComboBox()
+        formatos = conversor.formatos()
+        todos = sorted({f for grupo in formatos.values() for f in grupo})
+        self.formato.addItems(todos)
+        self.formato.setCurrentText("jpg")
+        self._layout.addWidget(self.formato)
+        self._layout.addWidget(QLabel("Carpeta de salida"))
+        fila2 = QHBoxLayout()
+        self.salida_dir = QLineEdit(str(_base()))
+        b2 = self._boton("Elegirâ€¦", fn=self._elegir_dir)
+        fila2.addWidget(self.salida_dir, 1)
+        fila2.addWidget(b2)
+        self._layout.addLayout(fila2)
+        fila3 = QHBoxLayout()
+        fila3.addWidget(QLabel("Calidad"))
+        self.calidad = QSpinBox()
+        self.calidad.setRange(10, 100)
+        self.calidad.setValue(90)
+        fila3.addWidget(self.calidad)
+        fila3.addWidget(QLabel("Ancho (opcional)"))
+        self.ancho = QLineEdit()
+        self.ancho.setPlaceholderText("px")
+        fila3.addWidget(self.ancho)
+        self._layout.addLayout(fila3)
+        self._resultado_box()
+        acciones = QHBoxLayout()
+        self.btn = self._boton("Convertir", fn=self._convertir)
+        cerrar = self._boton("Cerrar", fn=self.close)
+        acciones.addWidget(self.btn)
+        acciones.addStretch(1)
+        acciones.addWidget(cerrar)
+        self._layout.addLayout(acciones)
+        self.resize(560, 430)
+
+    def _elegir(self):
+        rutas, _ = QFileDialog.getOpenFileNames(self, "Archivos a convertir", str(_base()))
+        if rutas:
+            self.origenes = rutas
+            self.lbl_origenes.setText(f"{len(rutas)} archivo(s): " +
+                                      ", ".join(Path(r).name for r in rutas[:5]))
+
+    def _elegir_dir(self):
+        ruta = QFileDialog.getExistingDirectory(self, "Carpeta de salida", self.salida_dir.text())
+        if ruta:
+            self.salida_dir.setText(ruta)
+
+    def _convertir(self):
+        if not self.origenes:
+            QMessageBox.information(self, "Convertir", "Elige al menos un archivo.")
+            return
+        formato = self.formato.currentText()
+        calidad = self.calidad.value()
+        ancho = int(self.ancho.text()) if self.ancho.text().strip().isdigit() else None
+        self.btn.setEnabled(False)
+        self.resultado.emit("Convirtiendoâ€¦")
+
+        def trabajo():
+            from services.confirmaciones import confirmaciones
+            with confirmaciones(lambda n, d: True):
+                resultados = conversor.convertir_lote(
+                    self.origenes, self.salida_dir.text().strip() or str(_base()),
+                    formato, calidad, ancho)
+            lineas = []
+            for r in resultados:
+                if r.get("ok"):
+                    lineas.append("OK " + ", ".join(r.get("salidas") or []))
+                else:
+                    lineas.append("ERROR " + str(r.get("error")))
+            return "\n".join(lineas)
+        self._hilo(trabajo)
+
+    def _mostrar_resultado(self, texto):
+        super()._mostrar_resultado(texto)
+        self.btn.setEnabled(True)
+
+
+class DialogoDocumento(_DialogoBase):
+    TIPOS = {
+        "Word": ("docx", "documento.docx"),
+        "Excel": ("xlsx", "libro.xlsx"),
+        "PowerPoint": ("pptx", "presentacion.pptx"),
+        "PDF simple": ("pdf", "documento.pdf"),
+        "PDF con LaTeX": ("latex", "documento.pdf"),
+    }
+
+    def __init__(self, tipo="PDF con LaTeX", parent=None):
+        super().__init__("Crear documento", parent)
+        self._titulo("Crear documento")
+        self.tipo = QComboBox()
+        self.tipo.addItems(list(self.TIPOS))
+        for nombre, (_, archivo) in self.TIPOS.items():
+            if nombre.lower().startswith(tipo.lower()):
+                self.tipo.setCurrentText(nombre)
+                break
+        else:
+            self.tipo.setCurrentText(tipo if tipo in self.TIPOS else "PDF con LaTeX")
+        self.tipo.currentTextChanged.connect(self._cambiar_tipo)
+        self._layout.addWidget(self.tipo)
+        self.titulo_doc = self._entrada("", "TÃ­tulo")
+        self.autor = self._entrada("", "Autor")
+        self._layout.addWidget(QLabel("Contenido (# tÃ­tulos, - viÃ±etas)"))
+        self.contenido = QTextEdit()
+        self.contenido.setMinimumHeight(130)
+        self.contenido.setPlainText("# IntroducciÃ³n\nEscribe aquÃ­ el contenido.\n\n- Primera idea\n- Segunda idea")
+        self._layout.addWidget(self.contenido)
+        self.margenes = QLineEdit("2.5cm")
+        self.interlineado = QLineEdit("1.15")
+        self.consultar = QCheckBox("Investigar en internet (LaTeX)")
+        self.portada = QCheckBox("Incluir portada")
+        self.portada.setChecked(True)
+        fila = QHBoxLayout()
+        fila.addWidget(QLabel("MÃ¡rgenes"))
+        fila.addWidget(self.margenes)
+        fila.addWidget(QLabel("Interlineado"))
+        fila.addWidget(self.interlineado)
+        self._layout.addLayout(fila)
+        self._layout.addWidget(self.consultar)
+        self._layout.addWidget(self.portada)
+        fila2 = QHBoxLayout()
+        self.ruta = QLineEdit(str(_base() / "documento.pdf"))
+        b = self._boton("Guardar comoâ€¦", fn=self._elegir)
+        fila2.addWidget(self.ruta, 1)
+        fila2.addWidget(b)
+        self._layout.addLayout(fila2)
+        self._resultado_box()
+        acciones = QHBoxLayout()
+        self.btn = self._boton("Crear", fn=self._crear)
+        abrir = self._boton("Abrir", fn=self._abrir)
+        cerrar = self._boton("Cerrar", fn=self.close)
+        acciones.addWidget(self.btn)
+        acciones.addWidget(abrir)
+        acciones.addStretch(1)
+        acciones.addWidget(cerrar)
+        self._layout.addLayout(acciones)
+        self.resize(600, 560)
+        self._cambiar_tipo()
+
+    def _cambiar_tipo(self, *_):
+        _, archivo = self.TIPOS.get(self.tipo.currentText(), ("pdf", "documento.pdf"))
+        actual = Path(self.ruta.text())
+        self.ruta.setText(str(actual.with_name(archivo)))
+
+    def _elegir(self):
+        ruta, _ = QFileDialog.getSaveFileName(self, "Guardar documento", self.ruta.text())
+        if ruta:
+            self.ruta.setText(ruta)
+
+    def _crear(self):
+        tipo = self.tipo.currentText()
+        ruta = self.ruta.text().strip()
+        titulo = self.titulo_doc.text().strip() or "Documento"
+        autor = self.autor.text().strip()
+        texto = self.contenido.toPlainText()
+        self.btn.setEnabled(False)
+        self.resultado.emit("Creando documentoâ€¦")
+
+        def trabajo():
+            if tipo == "Excel":
+                return documentos.crear_xlsx(ruta, {"Datos": _filas_excel(texto)})
+            if tipo == "PowerPoint":
+                return documentos.crear_pptx(ruta, titulo, _secciones(texto), autor)
+            if tipo == "Word":
+                return documentos.crear_word(ruta, titulo, _secciones(texto), autor)
+            if tipo == "PDF simple":
+                return documentos.crear_pdf(ruta, titulo, _secciones(texto), autor,
+                                            self.portada.isChecked())
+            from services.tools.latex_pdf import crear_pdf_latex
+            r = crear_pdf_latex(ruta, titulo, autor, _secciones(texto),
+                                self.margenes.text().strip() or "2.5cm",
+                                self.interlineado.text().strip() or "1.15",
+                                self.portada.isChecked(), self.consultar.isChecked(), titulo)
+            if not r.get("ok"):
+                return "ERROR LaTeX:\n" + (r.get("error") or "")[-4000:]
+            return r.get("pdf")
+        self._hilo(trabajo)
+
+    def _abrir(self):
+        ruta = Path(self.ruta.text())
+        if ruta.exists():
+            os.startfile(str(ruta))
+
+    def _mostrar_resultado(self, texto):
+        super()._mostrar_resultado(texto)
+        self.btn.setEnabled(True)
+
+
+class DialogoArchivos(_DialogoBase):
+    ACCIONES = ["Renombrar lote", "Duplicados", "Comprimir ZIP", "Extraer ZIP",
+                "Hash", "Uso de disco"]
+
+    def __init__(self, accion="Renombrar lote", parent=None):
+        super().__init__("Archivos", parent)
+        self._titulo("Utilidades de archivos")
+        self.accion = QComboBox()
+        self.accion.addItems(self.ACCIONES)
+        self.accion.setCurrentText(accion)
+        self._layout.addWidget(self.accion)
+        self.carpeta = self._entrada(str(_base()), "Carpeta o archivo")
+        self.buscar = self._entrada("", "Buscar texto (renombrar)")
+        self.reemplazar = self._entrada("", "Reemplazar por")
+        self.destino = self._entrada("", "Destino ZIP / extracciÃ³n")
+        self._resultado_box()
+        acciones = QHBoxLayout()
+        self.btn = self._boton("Ejecutar", fn=self._ejecutar)
+        cerrar = self._boton("Cerrar", fn=self.close)
+        acciones.addWidget(self.btn)
+        acciones.addStretch(1)
+        acciones.addWidget(cerrar)
+        self._layout.addLayout(acciones)
+        self.resize(540, 400)
+
+    def _ejecutar(self):
+        from services.tools import archivos_util as au
+        accion = self.accion.currentText()
+        carpeta = self.carpeta.text().strip()
+        self.btn.setEnabled(False)
+        self.resultado.emit("Trabajandoâ€¦")
+
+        def trabajo():
+            if accion == "Renombrar lote":
+                cambios = au.renombrar_lote(carpeta, self.buscar.text(), self.reemplazar.text())
+                return f"Renombrados: {len(cambios)}\n" + "\n".join(
+                    f"{a} -> {b}" for a, b in cambios[:40])
+            if accion == "Duplicados":
+                grupos = au.duplicados(carpeta)
+                return (f"Grupos duplicados: {len(grupos)}\n" +
+                        "\n".join(" | ".join(str(x) for x in g) for g in grupos[:30]))
+            if accion == "Comprimir ZIP":
+                return str(au.comprimir_zip([carpeta], self.destino.text() or "salida.zip"))
+            if accion == "Extraer ZIP":
+                return str(au.descomprimir(carpeta, self.destino.text() or "."))
+            if accion == "Hash":
+                return str(au.hash_archivo(au.resolver_entrada(carpeta)))
+            return str(au.uso_disco(carpeta))
+        self._hilo(trabajo)
+
+    def _mostrar_resultado(self, texto):
+        super()._mostrar_resultado(texto)
+        self.btn.setEnabled(True)
+
+
+class DialogoOffice(_DialogoBase):
+    def __init__(self, parent=None, enviar=None):
+        super().__init__("Office en vivo", parent)
+        self.enviar = enviar
+        self._titulo("Office en vivo")
+        fila = QHBoxLayout()
+        self.archivo = QLineEdit()
+        self.archivo.setPlaceholderText("PowerPoint, Word o Excel del proyecto")
+        b = self._boton("Elegirâ€¦", fn=self._elegir)
+        fila.addWidget(self.archivo, 1)
+        fila.addWidget(b)
+        self._layout.addLayout(fila)
+        self._layout.addWidget(QLabel("InstrucciÃ³n para modificar el documento"))
+        self.instruccion = QTextEdit()
+        self.instruccion.setMinimumHeight(100)
+        self.instruccion.setPlainText("Cambia el tÃ­tulo de la diapositiva 1 y aÃ±ade una diapositiva con ideas.")
+        self._layout.addWidget(self.instruccion)
+        self._resultado_box()
+        acciones = QHBoxLayout()
+        b_enviar = self._boton("Enviar a Zerai", fn=self._enviar)
+        b_pdf = self._boton("Exportar PDF", fn=self._pdf)
+        cerrar = self._boton("Cerrar", fn=self.close)
+        acciones.addWidget(b_enviar)
+        acciones.addWidget(b_pdf)
+        acciones.addStretch(1)
+        acciones.addWidget(cerrar)
+        self._layout.addLayout(acciones)
+        self.resize(560, 420)
+
+    def _elegir(self):
+        ruta, _ = QFileDialog.getOpenFileName(
+            self, "Documento de Office", str(_base()),
+            "Office (*.pptx *.docx *.xlsx *.xlsm *.ppt *.doc *.xls)")
+        if ruta:
+            self.archivo.setText(ruta)
+
+    def _enviar(self):
+        if not self.enviar:
+            return
+        archivo = self.archivo.text().strip()
+        if not archivo:
+            QMessageBox.information(self, "Office", "Elige un archivo.")
+            return
+        texto = self.instruccion.toPlainText().strip()
+        prompt = (f"Trabaja sobre el documento existente {archivo} con la herramienta "
+                  f"office_editar. InstrucciÃ³n: {texto}. Verifica el resultado y exporta "
+                  f"a PDF si tiene sentido.")
+        self.enviar(prompt)
+        self.close()
+
+    def _pdf(self):
+        if not self.archivo.text().strip():
+            return
+        self.resultado.emit("Exportandoâ€¦")
+
+        def trabajo():
+            from services.tools.archivos_util import resolver_salida
+            from services.confirmaciones import confirmaciones
+            destino = resolver_salida(Path(self.archivo.text()).with_suffix(".pdf"))
+            with confirmaciones(lambda n, d: True):
+                return str(office_live.exportar_pdf(self.archivo.text().strip(), destino))
+        self._hilo(trabajo)
+
+
+class DialogoPDF(_DialogoBase):
+    ACCIONES = ["Unir PDFs", "Dividir PDF", "Rotar PDF", "Comprimir PDF",
+                "Imágenes a PDF"]
+
+    def __init__(self, parent=None):
+        super().__init__("Operar PDF", parent)
+        self._titulo("Operar PDF")
+        self.accion = QComboBox()
+        self.accion.addItems(self.ACCIONES)
+        self._layout.addWidget(self.accion)
+        fila = QHBoxLayout()
+        self.origenes = []
+        self.lbl = QLabel("Sin archivos")
+        b = self._boton("Elegir archivos…", fn=self._elegir)
+        fila.addWidget(self.lbl, 1)
+        fila.addWidget(b)
+        self._layout.addLayout(fila)
+        fila2 = QHBoxLayout()
+        self.destino = QLineEdit(str(_base() / "resultado.pdf"))
+        b2 = self._boton("Destino…", fn=self._elegir_destino)
+        fila2.addWidget(self.destino, 1)
+        fila2.addWidget(b2)
+        self._layout.addLayout(fila2)
+        fila3 = QHBoxLayout()
+        fila3.addWidget(QLabel("Ángulo (rotar)"))
+        self.angulo = QSpinBox()
+        self.angulo.setRange(-360, 360)
+        self.angulo.setValue(90)
+        fila3.addWidget(self.angulo)
+        fila3.addStretch(1)
+        self._layout.addLayout(fila3)
+        self._resultado_box()
+        acciones = QHBoxLayout()
+        self.btn = self._boton("Ejecutar", fn=self._ejecutar)
+        cerrar = self._boton("Cerrar", fn=self.close)
+        acciones.addWidget(self.btn)
+        acciones.addStretch(1)
+        acciones.addWidget(cerrar)
+        self._layout.addLayout(acciones)
+        self.resize(540, 400)
+
+    def _elegir(self):
+        rutas, _ = QFileDialog.getOpenFileNames(self, "Archivos", str(_base()),
+                                                "PDF (*.pdf);;Imágenes (*.png *.jpg *.jpeg *.webp *.bmp)")
+        if rutas:
+            self.origenes = rutas
+            self.lbl.setText(f"{len(rutas)} archivo(s): " + ", ".join(Path(r).name for r in rutas[:5]))
+
+    def _elegir_destino(self):
+        ruta, _ = QFileDialog.getSaveFileName(self, "Destino", self.destino.text(), "PDF (*.pdf)")
+        if ruta:
+            self.destino.setText(ruta)
+
+    def _ejecutar(self):
+        if not self.origenes:
+            QMessageBox.information(self, "PDF", "Elige archivos.")
+            return
+        accion = self.accion.currentText()
+        self.btn.setEnabled(False)
+        self.resultado.emit("Procesando PDF…")
+
+        def trabajo():
+            destino = self.destino.text().strip() or str(_base() / "resultado.pdf")
+            if accion == "Unir PDFs":
+                return str(conversor.unir_pdfs(self.origenes, destino))
+            if accion == "Imágenes a PDF":
+                return str(conversor.imagenes_a_pdf(self.origenes, destino))
+            if accion == "Dividir PDF":
+                return "OK " + ", ".join(str(x) for x in conversor.pdf_operar("dividir", self.origenes[0], destino))
+            if accion == "Rotar PDF":
+                return str(conversor.pdf_operar("rotar", self.origenes[0], destino,
+                                                angulo=self.angulo.value()))
+            return str(conversor.pdf_operar("comprimir", self.origenes[0], destino))
+        self._hilo(trabajo)
+
+    def _mostrar_resultado(self, texto):
+        super()._mostrar_resultado(texto)
+        self.btn.setEnabled(True)
+
+
+class DialogoEditarLatex(_DialogoBase):
+    def __init__(self, parent=None):
+        super().__init__("Editar PDF LaTeX", parent)
+        self._titulo("Editar PDF LaTeX")
+        fila = QHBoxLayout()
+        self.archivo = QLineEdit()
+        self.archivo.setPlaceholderText("documento.tex o documento.pdf")
+        b = self._boton("Elegir…", fn=self._elegir)
+        fila.addWidget(self.archivo, 1)
+        fila.addWidget(b)
+        self._layout.addLayout(fila)
+        self.titulo_doc = self._entrada("", "Nuevo título (opcional)")
+        self.autor = self._entrada("", "Nuevo autor (opcional)")
+        fila2 = QHBoxLayout()
+        fila2.addWidget(QLabel("Márgenes"))
+        self.margenes = QLineEdit()
+        self.margenes.setPlaceholderText("3cm")
+        fila2.addWidget(self.margenes)
+        fila2.addWidget(QLabel("Interlineado"))
+        self.interlineado = QLineEdit()
+        self.interlineado.setPlaceholderText("1.25")
+        fila2.addWidget(self.interlineado)
+        self._layout.addLayout(fila2)
+        self._resultado_box()
+        acciones = QHBoxLayout()
+        self.btn = self._boton("Aplicar y recompilar", fn=self._aplicar)
+        cerrar = self._boton("Cerrar", fn=self.close)
+        acciones.addWidget(self.btn)
+        acciones.addStretch(1)
+        acciones.addWidget(cerrar)
+        self._layout.addLayout(acciones)
+        self.resize(520, 360)
+
+    def _elegir(self):
+        ruta, _ = QFileDialog.getOpenFileName(self, "PDF LaTeX", str(_base()),
+                                              "LaTeX/PDF (*.tex *.pdf)")
+        if ruta:
+            self.archivo.setText(ruta)
+
+    def _aplicar(self):
+        ruta = self.archivo.text().strip()
+        if not ruta:
+            QMessageBox.information(self, "LaTeX", "Elige el .tex o .pdf.")
+            return
+        self.btn.setEnabled(False)
+        self.resultado.emit("Recompilando…")
+
+        def trabajo():
+            from services.tools.latex_pdf import editar_pdf_latex
+            r = editar_pdf_latex(
+                ruta, self.titulo_doc.text().strip() or None,
+                self.autor.text().strip() or None,
+                self.margenes.text().strip() or None,
+                self.interlineado.text().strip() or None, {})
+            if not r.get("ok"):
+                return "ERROR LaTeX:\n" + (r.get("error") or "")[-4000:]
+            return "OK PDF: " + str(r.get("pdf"))
+        self._hilo(trabajo)
+
+    def _mostrar_resultado(self, texto):
+        super()._mostrar_resultado(texto)
+        self.btn.setEnabled(True)
+
+

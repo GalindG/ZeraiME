@@ -1,8 +1,8 @@
-"""Catálogo de tools de ZeraiME. Handlers que REUTILIZAN lo ya existente.
+﻿"""CatÃ¡logo de tools de ZeraiME. Handlers que REUTILIZAN lo ya existente.
 
-Registrar aquí es suficiente: el prompt (registro.catalogo_texto), el
-autocorrector (nombres + params) y el bucle agéntico lo consumen solos.
-Todos los handlers devuelven str (lo que verá el modelo como resultado).
+Registrar aquÃ­ es suficiente: el prompt (registro.catalogo_texto), el
+autocorrector (nombres + params) y el bucle agÃ©ntico lo consumen solos.
+Todos los handlers devuelven str (lo que verÃ¡ el modelo como resultado).
 """
 
 import os
@@ -12,21 +12,21 @@ from services.tools.registro import Tool, registrar
 
 def _ok(d: dict) -> str:
     if not d.get("ok"):
-        return f"ERROR: {d.get('error', 'operación fallida')}"
+        return f"ERROR: {d.get('error', 'operaciÃ³n fallida')}"
     rel = d.get("rel") or d.get("ruta") or ""
     extra = ""
     if d.get("sobrescrito"):
         extra = " (sobrescrito)"
     linea1 = f"OK {rel}{extra}".strip()
-    # El conteo va en OTRA línea para no contaminar la extracción del nombre
-    # real del archivo (primera línea "OK <archivo>").
+    # El conteo va en OTRA lÃ­nea para no contaminar la extracciÃ³n del nombre
+    # real del archivo (primera lÃ­nea "OK <archivo>").
     pie = ""
     try:
         from utils.workspace import leer_archivo_ws
         r = leer_archivo_ws(rel)
         if r.get("ok") and isinstance(r.get("texto"), str):
             n = r["texto"].count("\n") + 1
-            pie = f"\n[líneas: {n}]"
+            pie = f"\n[lÃ­neas: {n}]"
     except Exception:
         pass
     return linea1 + pie
@@ -59,14 +59,14 @@ def _h_leer(p):
             inicio = fin = None
     # Numerado opcional: ayuda a editar con `lineas: A-B`.
     numerado = str(p.get("numerado", "")).strip().lower() in (
-        "1", "true", "si", "sí", "yes", "on")
+        "1", "true", "si", "sÃ­", "yes", "on")
     if numerado:
         base = inicio or 1
         texto = "\n".join(f"{base + i:5d}| {l}"
                           for i, l in enumerate(texto.splitlines()))
-    pie = f"[fin de {nombre} · {total} líneas"
+    pie = f"[fin de {nombre} Â· {total} lÃ­neas"
     if inicio and fin:
-        pie += f" · mostrando {inicio}-{fin}"
+        pie += f" Â· mostrando {inicio}-{fin}"
     pie += "]"
     return texto + "\n\n" + pie
 
@@ -79,7 +79,7 @@ def _leer_externo(nombre, p):
     if not ruta.is_file():
         return f"ERROR: no existe el archivo {ruta}"
     if not autorizar("leer_externo", {"ruta": str(ruta)}):
-        return "CANCELADO: el usuario no autorizó leer fuera del proyecto."
+        return "CANCELADO: el usuario no autorizÃ³ leer fuera del proyecto."
     try:
         texto = extraer_texto_archivo(str(ruta))
     except Exception as exc:
@@ -98,14 +98,14 @@ def _leer_externo(nombre, p):
         except Exception:
             inicio = fin = None
     numerado = str(p.get("numerado", "")).strip().lower() in (
-        "1", "true", "si", "sí", "yes", "on")
+        "1", "true", "si", "sÃ­", "yes", "on")
     if numerado:
         base = inicio or 1
         texto = "\n".join(f"{base + i:5d}| {l}"
                           for i, l in enumerate(texto.splitlines()))
-    pie = f"[fin de {ruta} · {total} líneas"
+    pie = f"[fin de {ruta} Â· {total} lÃ­neas"
     if inicio and fin:
-        pie += f" · mostrando {inicio}-{fin}"
+        pie += f" Â· mostrando {inicio}-{fin}"
     pie += "]"
     return texto + "\n\n" + pie
 
@@ -127,7 +127,7 @@ def _listar_externo(sub):
     if not ruta.is_dir():
         return f"ERROR: no existe la carpeta {ruta}"
     if not autorizar("listar_externo", {"ruta": str(ruta)}):
-        return "CANCELADO: el usuario no autorizó listar fuera del proyecto."
+        return "CANCELADO: el usuario no autorizÃ³ listar fuera del proyecto."
     try:
         nombres = sorted(os.listdir(ruta), key=lambda s: s.lower())
     except OSError as exc:
@@ -136,20 +136,20 @@ def _listar_externo(sub):
     for nombre in nombres[:40]:
         item = ruta / nombre
         if item.is_dir():
-            lineas.append(f"📁 {nombre}/")
+            lineas.append(f"ðŸ“ {nombre}/")
         else:
             try:
                 kb = max(1, item.stat().st_size // 1024)
             except OSError:
                 kb = 1
-            lineas.append(f"📄 {nombre} ({kb} KB)")
+            lineas.append(f"ðŸ“„ {nombre} ({kb} KB)")
     if len(nombres) > 40:
-        lineas.append(f"… y {len(nombres) - 40} más.")
+        lineas.append(f"â€¦ y {len(nombres) - 40} mÃ¡s.")
     return "\n".join(lineas)
 
 
 def _inferir_extension_contenido(contenido: str) -> str:
-    """Extensión por el tipo real del contenido (no por palabras sueltas)."""
+    """ExtensiÃ³n por el tipo real del contenido (no por palabras sueltas)."""
     import re
     c = (contenido or "")[:2500]
     bajo = c.lower()
@@ -183,8 +183,8 @@ def nombre_unico(sugerido: str) -> str:
     return sugerido
 
 
-# Tokens universales de programación/markup: no distinguen un proyecto de
-# otro, así que se excluyen de la similitud (evita que DOS juegos distintos
+# Tokens universales de programaciÃ³n/markup: no distinguen un proyecto de
+# otro, asÃ­ que se excluyen de la similitud (evita que DOS juegos distintos
 # en JS "se parezcan" solo por compartir document/function/canvas...).
 _TOKENS_BOILERPLATE = frozenset((
     "function", "return", "document", "window", "const", "let", "var",
@@ -218,16 +218,16 @@ def _similitud_contenido(nuevo: str, viejo: str) -> float:
 # "juego", "javascript"...): al filtrarlas, "hazme un tetris" produce
 # tetris.js en vez de codigo_javascript_jugar.js.
 _GENERICAS_NOMBRE = frozenset((
-    "codigo", "código", "javascript", "python", "java", "html", "css",
-    "programa", "script", "juego", "jugar", "pagina", "página", "web",
+    "codigo", "cÃ³digo", "javascript", "python", "java", "html", "css",
+    "programa", "script", "juego", "jugar", "pagina", "pÃ¡gina", "web",
     "hazme", "hacer", "haz", "crear", "crea", "dame", "quiero", "necesito",
     "archivo", "archivos", "completo", "completa", "favor", "puedes",
-    "nuevo", "nueva", "simple", "sencillo", "basico", "básico", "funcional",
-    "pequeno", "pequeño", "grande", "bueno", "bonito", "ahora", "aqui",
-    "aquí", "puedo", "quieres", "vamos", "vuelve", "pide", "usando",
+    "nuevo", "nueva", "simple", "sencillo", "basico", "bÃ¡sico", "funcional",
+    "pequeno", "pequeÃ±o", "grande", "bueno", "bonito", "ahora", "aqui",
+    "aquÃ­", "puedo", "quieres", "vamos", "vuelve", "pide", "usando",
     "sobre", "hacerlo", "hazmelo", "construir", "desarrollar", "implementar",
     "generar", "escribir", "poner", "ponle", "agregar", "agrega", "editar",
-    "modifica", "cambia", "boton", "botón", "tecla", "sistema", "haga",
+    "modifica", "cambia", "boton", "botÃ³n", "tecla", "sistema", "haga",
     "guarda", "guardar", "mis", "tus", "mismo", "llamado", "llamada",
     "cosa", "cosas", "pueda", "hagas", "tenga", "tener", "este", "esta",
 ))
@@ -243,18 +243,18 @@ def _archivo_existente_incompleto(texto: str) -> bool:
 
 def nombre_desde_objetivo(objetivo: str, ext: str = "",
                           contenido_nuevo: str = "") -> str:
-    """Nombre de archivo a partir de las palabras ESPECÍFICAS del objetivo.
+    """Nombre de archivo a partir de las palabras ESPECÃFICAS del objetivo.
 
     Si el nombre ya existe, decide entre SOBRESCRIBIR (es un reintento del
     mismo archivo: contenido parecido o archivo existente incompleto) o crear
-    uno nuevo único (es otro proyecto: no se pisa nada).
+    uno nuevo Ãºnico (es otro proyecto: no se pisa nada).
     """
     import re as _re
     base = ""
     try:
         from utils.workspace import sugerir_nombre_archivo
         palabras = [w for w in _re.findall(
-            r"[A-Za-zÁÉÍÓÚÑáéíóúñ0-9]{3,}", objetivo or "")
+            r"[A-Za-zÃÃ‰ÃÃ“ÃšÃ‘Ã¡Ã©Ã­Ã³ÃºÃ±0-9]{3,}", objetivo or "")
             if w.lower() not in _GENERICAS_NOMBRE]
         if palabras:
             base = sugerir_nombre_archivo(" ".join(palabras[:4]))
@@ -275,8 +275,8 @@ def nombre_desde_objetivo(objetivo: str, ext: str = "",
                                                  texto_viejo)
                 if (similitud >= 0.25
                         or _archivo_existente_incompleto(texto_viejo)):
-                    # Reintento del mismo archivo (o el guardado está roto):
-                    # se sobrescribe en vez de multiplicar huérfanos _2/_3.
+                    # Reintento del mismo archivo (o el guardado estÃ¡ roto):
+                    # se sobrescribe en vez de multiplicar huÃ©rfanos _2/_3.
                     return base
         return nombre_unico(base)
     except Exception:
@@ -285,28 +285,28 @@ def nombre_desde_objetivo(objetivo: str, ext: str = "",
 
 def _reparar_nombre_archivo(nombre: str, contenido: str,
                             objetivo: str = "") -> str:
-    """El modelo pequeño a veces manda el contenido como 'nombre'.
+    """El modelo pequeÃ±o a veces manda el contenido como 'nombre'.
 
-    Repara el nombre: 1) token con extensión en la primera línea, 2) NOMBRE DE
-    LA SESIÓN ANTERIOR si el contenido nuevo se parece al del archivo (>=25%
-    de líneas compartidas: continuidad real del proyecto, sin pisar proyectos
-    distintos), 3) nombre nuevo derivado del objetivo ACTUAL, único.
+    Repara el nombre: 1) token con extensiÃ³n en la primera lÃ­nea, 2) NOMBRE DE
+    LA SESIÃ“N ANTERIOR si el contenido nuevo se parece al del archivo (>=25%
+    de lÃ­neas compartidas: continuidad real del proyecto, sin pisar proyectos
+    distintos), 3) nombre nuevo derivado del objetivo ACTUAL, Ãºnico.
     """
     import re
     nombre = (nombre or "").strip().strip("\"'`")
     largo_raro = len(nombre) > 120 or "\n" in nombre
     sin_extension = not re.search(r"\.[A-Za-z0-9]{1,8}\s*$", nombre.split("\n")[0])
     contaminado = (nombre.lower().startswith(("contenido", "content", "codigo",
-                                              "código"))
+                                              "cÃ³digo"))
                    or "<" in nombre[:80] or ":" in nombre[:80])
     if nombre and not (largo_raro or contaminado or (sin_extension and len(nombre) > 40)):
         return nombre
 
-    # El código puede venir en 'contenido' o fusionado dentro de 'nombre'.
+    # El cÃ³digo puede venir en 'contenido' o fusionado dentro de 'nombre'.
     texto_nuevo = (contenido or "").strip() or nombre
     ext = _inferir_extension_contenido(texto_nuevo)
 
-    # 1) token con extensión al final de la primera línea del valor malformado
+    # 1) token con extensiÃ³n al final de la primera lÃ­nea del valor malformado
     primera = nombre.split("\n")[0][:120]
     m = re.search(r"([\w\-.]{1,80}\.[A-Za-z0-9]{1,6})\s*$", primera)
     if m and "<" not in m.group(1) and ":" not in m.group(1):
@@ -315,7 +315,7 @@ def _reparar_nombre_archivo(nombre: str, contenido: str,
             if not ext or cand.lower().endswith(ext):
                 return cand
 
-    # 2) continuidad del proyecto: reutilizar nombre de la sesión anterior,
+    # 2) continuidad del proyecto: reutilizar nombre de la sesiÃ³n anterior,
     #    pero SOLO si el contenido nuevo se parece al del archivo existente.
     sesion = {}
     try:
@@ -348,9 +348,9 @@ def _reparar_nombre_archivo(nombre: str, contenido: str,
             except Exception:
                 continue
 
-    # 3) nombre nuevo: palabras ESPECÍFICAS del objetivo ACTUAL (no del de la
-    #    sesión vieja, que causaba colisiones) + extensión inferida; sobrescribe
-    #    si es un reintento del mismo archivo, único si es otro proyecto.
+    # 3) nombre nuevo: palabras ESPECÃFICAS del objetivo ACTUAL (no del de la
+    #    sesiÃ³n vieja, que causaba colisiones) + extensiÃ³n inferida; sobrescribe
+    #    si es un reintento del mismo archivo, Ãºnico si es otro proyecto.
     return nombre_desde_objetivo(objetivo, ext, contenido_nuevo=texto_nuevo)
 
 
@@ -359,17 +359,17 @@ def _h_crear(p):
     nombre = p.get("nombre", "") or ""
     contenido = p.get("contenido", "") or ""
     objetivo = str(p.get("_objetivo") or "")
-    # El modelo pequeño a veces mete el contenido en 'nombre': se rescata.
+    # El modelo pequeÃ±o a veces mete el contenido en 'nombre': se rescata.
     if not contenido.strip() and ("\n" in nombre or len(nombre) > 200):
         contenido = nombre
         bajo = contenido.lstrip().lower()
-        for prefijo in ("contenido:", "content:", "codigo:", "código:"):
+        for prefijo in ("contenido:", "content:", "codigo:", "cÃ³digo:"):
             if bajo.startswith(prefijo):
                 contenido = contenido.lstrip()[len(prefijo):]
                 break
         contenido = contenido.lstrip("\n")
         nombre = ""
-    # El modelo copia a veces el código NUMERADO de la inyección de proyecto
+    # El modelo copia a veces el cÃ³digo NUMERADO de la inyecciÃ³n de proyecto
     # ("1| const canvas..."): se pelan los prefijos antes de guardar.
     from services.tools import protocolo as _proto
     contenido = _proto.quitar_numeros_de_linea(contenido)
@@ -377,7 +377,7 @@ def _h_crear(p):
     nombre = _reparar_nombre_archivo(nombre, contenido, objetivo)
     reparado = nombre != nombre_original.split("\n")[0].strip()
     # crear == guardar: sobrescribe por defecto (salvo sobrescribir: false
-    # explícito). El modelo pequeño casi nunca manda el flag y perdía archivos.
+    # explÃ­cito). El modelo pequeÃ±o casi nunca manda el flag y perdÃ­a archivos.
     sobrescribir = p.get("sobrescribir")
     if isinstance(sobrescribir, str):
         sobrescribir = sobrescribir.strip().lower() not in ("false", "no", "0", "")
@@ -389,20 +389,20 @@ def _h_crear(p):
         res = crear_archivo_ws(nombre, contenido, sobrescribir=sobrescribir)
     salida = _ok(res)
     if res.get("ok") and reparado:
-        # AVISO en línea aparte: la primera línea "OK <rel>" queda parseable
+        # AVISO en lÃ­nea aparte: la primera lÃ­nea "OK <rel>" queda parseable
         # por el bucle para registrar el nombre REAL guardado.
-        salida += (f"\n(AVISO: el 'nombre' que enviaste era inválido; lo guardé "
-                   f"como {res.get('rel')}. La próxima manda solo el nombre, "
+        salida += (f"\n(AVISO: el 'nombre' que enviaste era invÃ¡lido; lo guardÃ© "
+                   f"como {res.get('rel')}. La prÃ³xima manda solo el nombre, "
                    f"ej: archivo: juego.html)")
     return salida
 
 
 def _editar_aproximado(nombre: str, anterior: str, nuevo: str):
-    """Fallback fuzzy: aplica el cambio sobre la región más parecida.
+    """Fallback fuzzy: aplica el cambio sobre la regiÃ³n mÃ¡s parecida.
 
-    El modelo pequeño rara vez cita el texto EXACTO del archivo; en vez de
-    fallar el paso (y gastar otra generación), Python busca la ventana de
-    líneas más similar y la reemplaza. Devuelve dict resultado o None.
+    El modelo pequeÃ±o rara vez cita el texto EXACTO del archivo; en vez de
+    fallar el paso (y gastar otra generaciÃ³n), Python busca la ventana de
+    lÃ­neas mÃ¡s similar y la reemplaza. Devuelve dict resultado o None.
     """
     import difflib
     from utils.workspace import crear_archivo_ws, leer_archivo_ws
@@ -440,14 +440,14 @@ def _editar_aproximado(nombre: str, anterior: str, nuevo: str):
         return None
     rel = res.get("rel") or nombre
     return {"ok": True, "rel": rel,
-            "aviso": (f"«anterior» no coincidía exactamente; Python aplicó el "
-                      f"cambio sobre la región más parecida (similitud "
-                      f"{int(mejor_ratio * 100)}%). Para la próxima, cita el "
+            "aviso": (f"Â«anteriorÂ» no coincidÃ­a exactamente; Python aplicÃ³ el "
+                      f"cambio sobre la regiÃ³n mÃ¡s parecida (similitud "
+                      f"{int(mejor_ratio * 100)}%). Para la prÃ³xima, cita el "
                       f"texto exacto del archivo (lee antes de editar).")}
 
 
 def _editar_por_lineas(nombre: str, rango, nuevo: str):
-    """Reemplaza un rango de líneas [ini, fin] (1-based, inclusivo)."""
+    """Reemplaza un rango de lÃ­neas [ini, fin] (1-based, inclusivo)."""
     from utils.workspace import crear_archivo_ws, leer_archivo_ws
     if isinstance(rango, tuple) and len(rango) == 2:
         ini, fin = rango
@@ -462,14 +462,14 @@ def _editar_por_lineas(nombre: str, rango, nuevo: str):
     texto_original = lec.get("texto", "")
     todas = texto_original.splitlines()
     if not todas:
-        return "ERROR: el archivo está vacío."
+        return "ERROR: el archivo estÃ¡ vacÃ­o."
     try:
         ini, fin = int(ini), int(fin)
     except (TypeError, ValueError):
-        return "ERROR: rango de líneas inválido."
+        return "ERROR: rango de lÃ­neas invÃ¡lido."
     if ini < 1 or ini > len(todas) or fin < ini or fin > len(todas):
         return (f"ERROR: rango {ini}-{fin} fuera del archivo "
-                f"(tiene {len(todas)} líneas).")
+                f"(tiene {len(todas)} lÃ­neas).")
     resultado = todas[:ini - 1] + str(nuevo).splitlines() + todas[fin:]
     texto = "\n".join(resultado)
     if texto_original.endswith("\n"):
@@ -477,15 +477,15 @@ def _editar_por_lineas(nombre: str, rango, nuevo: str):
     res = crear_archivo_ws(nombre, texto, sobrescribir=True)
     if not res.get("ok"):
         return _ok(res)
-    # Nota en línea aparte: la primera línea "OK <rel>" queda limpia para el
+    # Nota en lÃ­nea aparte: la primera lÃ­nea "OK <rel>" queda limpia para el
     # parseo del bucle.
-    return f"OK {res.get('rel')}\n(reemplazadas líneas {ini}-{fin})"
+    return f"OK {res.get('rel')}\n(reemplazadas lÃ­neas {ini}-{fin})"
 
 
 def _es_placeholder(texto: str) -> bool:
-    """True si el valor es un marcador de posición copiado del ejemplo
-    ("<la línea corregida>", "<texto exacto>"...): el modelo pequeño copia
-    las plantillas literalmente y hay que rechazárselas con claridad."""
+    """True si el valor es un marcador de posiciÃ³n copiado del ejemplo
+    ("<la lÃ­nea corregida>", "<texto exacto>"...): el modelo pequeÃ±o copia
+    las plantillas literalmente y hay que rechazÃ¡rselas con claridad."""
     import re as _re
     t = (texto or "").strip()
     return bool(_re.fullmatch(r"<[^>]{0,80}>", t))
@@ -498,19 +498,19 @@ def _h_editar(p):
     anterior = p.get("anterior", "")
     nuevo = p.get("nuevo", "")
     lineas = p.get("lineas")
-    # El modelo copia a veces los números de línea de la inyección/feedback.
+    # El modelo copia a veces los nÃºmeros de lÃ­nea de la inyecciÃ³n/feedback.
     anterior = _proto.quitar_numeros_de_linea(anterior)
     nuevo = _proto.quitar_numeros_de_linea(nuevo)
     if _es_placeholder(nuevo) or _es_placeholder(anterior):
-        return ("ERROR: enviaste un marcador de posición (<...>) copiado del "
-                "ejemplo en vez de código real. Escribe el código REAL que "
-                "sustituye a esas líneas (sin <> ni explicaciones).")
-    # Modo 1: por rango de líneas (el más fácil para el modelo pequeño;
-    # la inyección de archivos del proyecto muestra los números de línea).
+        return ("ERROR: enviaste un marcador de posiciÃ³n (<...>) copiado del "
+                "ejemplo en vez de cÃ³digo real. Escribe el cÃ³digo REAL que "
+                "sustituye a esas lÃ­neas (sin <> ni explicaciones).")
+    # Modo 1: por rango de lÃ­neas (el mÃ¡s fÃ¡cil para el modelo pequeÃ±o;
+    # la inyecciÃ³n de archivos del proyecto muestra los nÃºmeros de lÃ­nea).
     if lineas:
         if nuevo is None or str(nuevo) == "":
-            return ("ERROR: con 'lineas' también hace falta 'nuevo' "
-                    "(el texto que sustituye a esas líneas).")
+            return ("ERROR: con 'lineas' tambiÃ©n hace falta 'nuevo' "
+                    "(el texto que sustituye a esas lÃ­neas).")
         return _editar_por_lineas(nombre, lineas, nuevo)
     if not anterior:
         return ("ERROR: falta 'anterior' (texto exacto a reemplazar) o "
@@ -518,13 +518,13 @@ def _h_editar(p):
     res = editar_archivo_ws(nombre, anterior, nuevo)
     if res.get("ok"):
         return _ok(res)
-    if "No encontré" in str(res.get("error", "")) and anterior:
+    if "No encontr" in str(res.get("error", "")) and anterior:
         aproximado = _editar_aproximado(nombre, anterior, nuevo)
         if aproximado:
             return f"OK {aproximado['rel']}\n(AVISO: {aproximado['aviso']})"
         return (f"ERROR: {res.get('error')} Consejo: usa "
                 f"[TOOL: leer | archivo: {nombre}] y copia el texto EXACTO "
-                f"(espacios y saltos de línea incluidos), o edita por líneas "
+                f"(espacios y saltos de lÃ­nea incluidos), o edita por lÃ­neas "
                 f"con [TOOL: editar | archivo: {nombre} | lineas: 10-20 | "
                 f"nuevo: ...].")
     return _ok(res)
@@ -550,7 +550,7 @@ def _h_eliminar(p):
     return _ok(eliminar_archivo_ws(p.get("nombre", "")))
 
 
-# ---------------------------------------------------------------- búsqueda
+# ---------------------------------------------------------------- bÃºsqueda
 
 def _h_buscar(p):
     from utils.workspace import buscar_regex_ws
@@ -580,7 +580,7 @@ def _h_simbolos(p):
                         p.get("extensiones", ""))
     if not r.get("ok"):
         return f"ERROR: {r.get('error')}"
-    return "\n".join(r["resultados"]) or "Sin símbolos."
+    return "\n".join(r["resultados"]) or "Sin sÃ­mbolos."
 
 
 def _h_buscar_archivos(p):
@@ -591,7 +591,7 @@ def _h_buscar_archivos(p):
         )
         from utils.workspace import ruta_base
         idx = FileIndexer()
-        # El índice del buscador de escritorio puede contener otras ubicaciones.
+        # El Ã­ndice del buscador de escritorio puede contener otras ubicaciones.
         idx.reindexar([ruta_base()], persistir=False)
         filtro = interpretar_consulta(p.get("consulta", ""))
         coincidencias = ejecutar_filtro(idx.archivos, filtro)
@@ -601,7 +601,7 @@ def _h_buscar_archivos(p):
         return f"ERROR: {e}"
 
 
-# --------------------------------------------------------------- ejecución
+# --------------------------------------------------------------- ejecuciÃ³n
 
 def _h_verificar(p):
     from model.code_verifier import verificar_codigo
@@ -609,7 +609,7 @@ def _h_verificar(p):
     codigo = p.get("codigo", "")
     md = f"```{lenguaje}\n{codigo}\n```"
     resultado = verificar_codigo(md)
-    return resultado or "Sin salida del verificador (¿Piston apagado?)."
+    return resultado or "Sin salida del verificador (Â¿Piston apagado?)."
 
 
 def _h_ejecutar_python(p):
@@ -625,14 +625,14 @@ def _h_memoria_leer(p):
     if clave:
         return f"{clave}: {mem.get(clave, '(no guardado)')}"
     if not mem:
-        return "Memoria vacía."
+        return "Memoria vacÃ­a."
     return "\n".join(f"- {k}: {v}" for k, v in mem.items())
 
 
 def _h_memoria_guardar(p):
     from model.memory_manager import agregar_nota
     agregar_nota(p.get("clave", ""), p.get("valor", ""))
-    return f"OK guardé {p.get('clave')}."
+    return f"OK guardÃ© {p.get('clave')}."
 
 
 def _h_tarea_crear(p):
@@ -690,28 +690,28 @@ def _h_leer_web(p):
 
 
 def _h_buscar_imagenes(p):
-    """Busca imágenes de referencia en internet y las analiza con visión.
+    """Busca imÃ¡genes de referencia en internet y las analiza con visiÃ³n.
 
     Sirve para que el agente tenga una REFERENCIA visual real (estilo, paleta,
-    composición) antes de diseñar algo bonito. Descarga a cache/referencias/.
+    composiciÃ³n) antes de diseÃ±ar algo bonito. Descarga a cache/referencias/.
     """
     from services import image_search
     consulta = (p.get("consulta") or p.get("query")
                 or p.get("busqueda") or "").strip()
     if not consulta:
-        return ("ERROR: falta 'consulta' (qué quieres buscar, ej. 'chica "
-                "anime corriendo neón').")
+        return ("ERROR: falta 'consulta' (quÃ© quieres buscar, ej. 'chica "
+                "anime corriendo neÃ³n').")
     try:
         cantidad = int(p.get("cantidad") or 6)
     except (TypeError, ValueError):
         cantidad = 6
     resultados = image_search.buscar_imagenes(consulta, cantidad)
     if not resultados:
-        return ("No pude descargar imágenes de referencia (sin internet o "
+        return ("No pude descargar imÃ¡genes de referencia (sin internet o "
                 "proveedor bloqueado). Sigue con tu conocimiento y la "
-                "biblioteca de técnicas.")
-    lineas = [f"Imágenes de referencia descargadas en cache/referencias/ "
-              f"(búscalas por nombre):"]
+                "biblioteca de tÃ©cnicas.")
+    lineas = [f"ImÃ¡genes de referencia descargadas en cache/referencias/ "
+              f"(bÃºscalas por nombre):"]
     analizar = min(3, len(resultados))
     for i, it in enumerate(resultados):
         lineas.append(f"- {it['rel']}")
@@ -723,9 +723,9 @@ def _h_buscar_imagenes(p):
                 if desc:
                     lineas.append("  estilo: " + str(desc)[:400])
             except Exception as e:
-                print(f"[IMG] análisis de referencia falló: {e}")
-    lineas.append("Úsalas como GUÍA de arte (paleta, formas, composición, "
-                  "iluminación) para lo que construyas.")
+                print(f"[IMG] anÃ¡lisis de referencia fallÃ³: {e}")
+    lineas.append("Ãšsalas como GUÃA de arte (paleta, formas, composiciÃ³n, "
+                  "iluminaciÃ³n) para lo que construyas.")
     return "\n".join(lineas)
 
 
@@ -752,7 +752,7 @@ def _h_plan_leer(p):
     from services.tools import cache_proyecto
     plan = cache_proyecto.cargar_plan_dict()
     if not plan or not plan.get("items"):
-        return "No hay ningún plan guardado en cache/plan.json."
+        return "No hay ningÃºn plan guardado en cache/plan.json."
     lineas = [f"[{'x' if it.get('hecho') else ' '}] {it.get('texto', '')}"
               for it in plan["items"]]
     return "Plan guardado:\n" + "\n".join(lineas)
@@ -781,7 +781,7 @@ def _h_notas_leer(p):
         return f"{clave}: {entrada.get('valor', '')}"
     notas = cache_proyecto.cargar_notas()
     if not notas:
-        return "No hay notas del proyecto todavía (cache/notas.json vacío)."
+        return "No hay notas del proyecto todavÃ­a (cache/notas.json vacÃ­o)."
     lineas = [f"- {k}: {str(v.get('valor', ''))[:200]}" for k, v in notas.items()]
     return "\n".join(lineas)
 
@@ -800,7 +800,7 @@ def _h_sql_ejecutar(p):
                or "datos.db").strip()
     sql = str(p.get("sql") or p.get("sentencia") or p.get("consulta") or "")
     if not sql.strip():
-        return "ERROR: falta el parámetro 'sql' con las sentencias."
+        return "ERROR: falta el parÃ¡metro 'sql' con las sentencias."
     if not base.lower().endswith((".db", ".sqlite", ".sqlite3")):
         base += ".db"
     ruta, _base_ws = resolver_seguro(base)
@@ -865,7 +865,7 @@ def _h_procesos(p):
                 psutil.ZombieProcess):
             continue
     if not filas:
-        return ("No encontré procesos abiertos"
+        return ("No encontrÃ© procesos abiertos"
                 + (f" que coincidan con '{filtro}'." if filtro else "."))
     filas.sort(reverse=True)
     lineas = [f"{pid:>7} | {mem:>6} MB | {cpu:>5.1f}% | {nom}"
@@ -877,7 +877,7 @@ def _h_procesos(p):
 
 
 def _h_info_sistema(p):
-    """Estado del equipo: SO, CPU, RAM, disco, batería (solo lectura)."""
+    """Estado del equipo: SO, CPU, RAM, disco, baterÃ­a (solo lectura)."""
     import platform
     import psutil
     try:
@@ -897,7 +897,7 @@ def _h_info_sistema(p):
         b = psutil.sensors_battery()
         if b is not None:
             estado = "cargando" if b.power_plugged else "en uso"
-            bateria = f"\nBatería: {b.percent:.0f}% ({estado})"
+            bateria = f"\nBaterÃ­a: {b.percent:.0f}% ({estado})"
     except Exception:
         pass
     return (f"SO: {platform.system()} {platform.release()} "
@@ -908,7 +908,7 @@ def _h_info_sistema(p):
 
 
 def _h_finalizar_proceso(p):
-    """Cierra un proceso por PID o nombre (destructivo → confirma la UI)."""
+    """Cierra un proceso por PID o nombre (destructivo â†’ confirma la UI)."""
     import psutil
     pid = p.get("pid")
     nombre = str(p.get("nombre") or "").strip()
@@ -929,11 +929,11 @@ def _h_finalizar_proceso(p):
                 if len(objetivos) >= 10:
                     break
     except (ValueError, TypeError):
-        return "ERROR: 'pid' debe ser un número."
+        return "ERROR: 'pid' debe ser un nÃºmero."
     except psutil.NoSuchProcess:
         return f"ERROR: no existe el proceso {pid}."
     if not objetivos:
-        return ("ERROR: indícame el 'pid' o el 'nombre' exacto del proceso "
+        return ("ERROR: indÃ­came el 'pid' o el 'nombre' exacto del proceso "
                 "(usa primero la tool procesos para verlo).")
     try:
         propio = psutil.Process()
@@ -959,10 +959,10 @@ def _h_finalizar_proceso(p):
 
 
 def _h_capturar_pagina(p):
-    """Captura REAL de un HTML del workspace (navegador headless) + visión.
+    """Captura REAL de un HTML del workspace (navegador headless) + visiÃ³n.
 
-    El modelo puede verse a sí mismo: reproducir un flujo con acciones
-    genéricas del DOM (click/fill/wait) y recibir qué se ve en la captura.
+    El modelo puede verse a sÃ­ mismo: reproducir un flujo con acciones
+    genÃ©ricas del DOM (click/fill/wait) y recibir quÃ© se ve en la captura.
     """
     from services.tools import verificador_visual as vv
     from services.tools.protocolo import parsear_acciones
@@ -978,11 +978,11 @@ def _h_capturar_pagina(p):
         acciones = [acciones]
     pregunta = str(p.get("pregunta") or "").strip()
     if not pregunta:
-        pregunta = ("Describe qué se ve en esta captura de pantalla de la "
-                    "página: contenido, estado de la UI y cualquier error o "
+        pregunta = ("Describe quÃ© se ve en esta captura de pantalla de la "
+                    "pÃ¡gina: contenido, estado de la UI y cualquier error o "
                     "aviso visible.")
     # Playwright primero: el motor viejo depende de Chrome/Edge y falla con
-    # Edge. Si Playwright no está, se usa el driver antiguo como fallback.
+    # Edge. Si Playwright no estÃ¡, se usa el driver antiguo como fallback.
     try:
         from services.tools.navegador import _h_ui_web
         salida = _h_ui_web({
@@ -1003,7 +1003,7 @@ def _h_capturar_pagina(p):
                                   pregunta=pregunta)
     if not capturas:
         return ("ERROR: no pude tomar la captura (revisa que el archivo "
-                "exista y tenga HTML válido).")
+                "exista y tenga HTML vÃ¡lido).")
     lineas = []
     for cap in capturas:
         analisis = cap.get("analisis") or {}
@@ -1021,13 +1021,13 @@ def _h_capturar_pagina(p):
                 lineas.append("  mejoras de aspecto: "
                               + "; ".join(analisis["criticas"][:3]))
             if analisis.get("zonas_vacias"):
-                lineas.append("  zonas vacías: "
+                lineas.append("  zonas vacÃ­as: "
                               + "; ".join(analisis["zonas_vacias"][:3]))
             if analisis.get("errores_visibles"):
                 lineas.append("  errores visibles: "
                               + "; ".join(analisis["errores_visibles"][:3]))
         else:
-            lineas.append(f"- {etiqueta}: captura guardada (sin visión "
+            lineas.append(f"- {etiqueta}: captura guardada (sin visiÃ³n "
                           f"disponible para analizarla)")
     return ("Capturas reales tomadas (guardadas en cache/capturas/):\n"
             + "\n".join(lineas))
@@ -1042,7 +1042,7 @@ def _h_capturar_pantalla(p):
         detalle = getattr(vv, "_ULTIMO_ERROR_CAPTURA", "") or "motivo desconocido"
         return f"ERROR: no pude capturar la pantalla: {detalle}"
     if not pregunta:
-        pregunta = ("Describe qué se ve en esta captura de pantalla del "
+        pregunta = ("Describe quÃ© se ve en esta captura de pantalla del "
                     "equipo: ventanas y programas abiertos, contenido, y "
                     "cualquier error o aviso visible.")
     try:
@@ -1050,7 +1050,7 @@ def _h_capturar_pantalla(p):
         analisis = analizar_con_pregunta(ruta, pregunta)
     except Exception as e:
         analisis = f""
-        print(f"[VISUAL] análisis de pantalla falló: {e}")
+        print(f"[VISUAL] anÃ¡lisis de pantalla fallÃ³: {e}")
     ubicacion = ruta
     try:
         from utils.workspace import ruta_base
@@ -1058,8 +1058,8 @@ def _h_capturar_pantalla(p):
     except Exception:
         pass
     return (f"Captura de pantalla guardada en {ubicacion}\n"
-            f"Análisis: "
-            + (analisis[:700] if analisis else "sin visión disponible"))
+            f"AnÃ¡lisis: "
+            + (analisis[:700] if analisis else "sin visiÃ³n disponible"))
 
 
 from services.tools.registro import catalogo_atomico
@@ -1079,21 +1079,21 @@ def registrar_catalogo():
 
     registrar(Tool("leer", "Lee un archivo de la carpeta de trabajo. Con "
                            "'lineas: A-B' lee un rango; con 'numerado: true' "
-                           "devuelve números de línea (útil para editar). "
-                           "También acepta rutas absolutas fuera del proyecto "
-                           "con autorización del usuario.",
+                           "devuelve nÃºmeros de lÃ­nea (Ãºtil para editar). "
+                           "TambiÃ©n acepta rutas absolutas fuera del proyecto "
+                           "con autorizaciÃ³n del usuario.",
                    _h_leer, {"nombre": E, "lineas": R, "numerado": B},
                    ("read", "ver"), riesgo="auto"))
     registrar(Tool("listar", "Lista archivos/carpetas del workspace. "
-                             "También acepta una ruta absoluta fuera del proyecto "
-                             "con autorización del usuario.",
+                             "TambiÃ©n acepta una ruta absoluta fuera del proyecto "
+                             "con autorizaciÃ³n del usuario.",
                    _h_listar, {"subcarpeta": O}, ("ls", "dir"), riesgo="auto"))
     registrar(Tool("crear", "Crea/guarda un archivo con su contenido completo "
-                            "(código, md, txt, pdf). Sobrescribe si ya existe.",
+                            "(cÃ³digo, md, txt, pdf). Sobrescribe si ya existe.",
                    _h_crear, {"nombre": E, "contenido": {**E, "permitir_vacio": True}, "sobrescribir": B},
                    ("write", "escribir", "guardar", "save"), riesgo="auto"))
     registrar(Tool("editar", "Reemplaza texto exacto (anterior/nuevo) o un "
-                             "rango real de líneas (lineas: inicio-fin + nuevo) en un "
+                             "rango real de lÃ­neas (lineas: inicio-fin + nuevo) en un "
                              "archivo.",
                    _h_editar, {"nombre": E, "lineas": R, "anterior": O,
                                "nuevo": E},
@@ -1110,19 +1110,19 @@ def registrar_catalogo():
                    _h_eliminar, {"nombre": E}, ("borrar", "delete"),
                    riesgo="confirmar"))
 
-    registrar(Tool("buscar", "Busca un patrón regex en los archivos.",
+    registrar(Tool("buscar", "Busca un patrÃ³n regex en los archivos.",
                    _h_buscar, {"patron": E, "subcarpeta": O, "extensiones": O},
                    ("grep",), riesgo="auto"))
-    registrar(Tool("localizar", "Busca archivos por patrón glob.",
+    registrar(Tool("localizar", "Busca archivos por patrÃ³n glob.",
                    _h_localizar, {"patron": E, "subcarpeta": O},
                    ("glob", "find"), riesgo="auto"))
-    registrar(Tool("simbolos", "Lista def/class/funciones del código.",
+    registrar(Tool("simbolos", "Lista def/class/funciones del cÃ³digo.",
                    _h_simbolos, {"subcarpeta": O, "extensiones": O},
-                   ("símbolos", "symbols"), riesgo="auto"))
-    registrar(Tool("buscar_archivos", "Búsqueda semántica de archivos por nombre/tipo/fecha.",
+                   ("sÃ­mbolos", "symbols"), riesgo="auto"))
+    registrar(Tool("buscar_archivos", "BÃºsqueda semÃ¡ntica de archivos por nombre/tipo/fecha.",
                    _h_buscar_archivos, {"consulta": E}, (), riesgo="auto"))
 
-    registrar(Tool("verificar", "Compila/ejecuta código con el verificador Piston.",
+    registrar(Tool("verificar", "Compila/ejecuta cÃ³digo con el verificador Piston.",
                    _h_verificar, {"lenguaje": E, "codigo": E}, ("verify",),
                    riesgo="auto"))
     registrar(Tool("ejecutar_python", "Ejecuta un snippet de Python en Piston.",
@@ -1135,8 +1135,8 @@ def registrar_catalogo():
                    "dentro del workspace. Usa 'segundo_plano: true' para "
                    "servidores; 'puerto: auto' elige uno libre y 'reusar' "
                    "(por defecto) reutiliza el servidor del mismo proyecto si "
-                   "ya está escuchando. 'reiniciar: true' lo reinicia para "
-                   "cargar código nuevo. Los procesos se cierran al terminar el turno "
+                   "ya estÃ¡ escuchando. 'reiniciar: true' lo reinicia para "
+                   "cargar cÃ³digo nuevo. Los procesos se cierran al terminar el turno "
                    "salvo que solicites persistente: true. Usa interprete cmd o powershell. "
                    "La interfaz puede solicitar permiso para la orden exacta.",
                    _h_ejecutar,
@@ -1146,7 +1146,7 @@ def registrar_catalogo():
                    ("run", "terminal", "shell", "cmd", "consola", "exec"),
                    riesgo="auto"))
     registrar(Tool("procesos_agente",
-                   "Lista los procesos/servidores que el agente dejó en "
+                   "Lista los procesos/servidores que el agente dejÃ³ en "
                    "segundo plano (PID, comando y log).",
                    _h_procesos_agente, {},
                    ("servidores", "background", "procesos_fondo"),
@@ -1155,15 +1155,15 @@ def registrar_catalogo():
     registrar(Tool("entorno",
                    "Detecta el lenguaje, manifiestos, runtimes instalados y "
                    "devuelve la RECETA del proyecto: instalar, compilar, "
-                   "probar, ejecutar y si la UI es web/escritorio/CLI. Úsala "
+                   "probar, ejecutar y si la UI es web/escritorio/CLI. Ãšsala "
                    "antes de construir o verificar.",
                    _h_entorno, {"proyecto": O, "detallado": B},
                    ("detectar", "receta", "proyecto", "entorno_proyecto"),
                    riesgo="auto"))
     registrar(Tool("instalar",
                    "Instala una dependencia de Python con 'paquete' (por ejemplo pygame) "
-                   "en el entorno virtual de 'proyecto'. También acepta 'lenguajes' "
-                   "(toolchains) o 'comando' explícito para gestores y manifiestos.",
+                   "en el entorno virtual de 'proyecto'. TambiÃ©n acepta 'lenguajes' "
+                   "(toolchains) o 'comando' explÃ­cito para gestores y manifiestos.",
                    _h_instalar, {"lenguajes": O, "paquete": O, "comando": O, "proyecto": O},
                    ("install", "instalar_toolchain", "dependencias"),
                    riesgo="confirmar"))
@@ -1180,7 +1180,7 @@ def registrar_catalogo():
                    "Ejecuta los tests REALES del proyecto (detecta pytest, "
                    "unittest, npm test, dotnet test, go test, cargo test, "
                    "etc.) y devuelve passed/failed y los fallos con su "
-                   "archivo. Úsala antes de entregar.",
+                   "archivo. Ãšsala antes de entregar.",
                    _h_probar, {"comando": O, "cwd": O, "timeout": O},
                    ("test", "tests", "pytest", "run_tests",
                     "verificar_tests"), riesgo="auto"))
@@ -1194,30 +1194,30 @@ def registrar_catalogo():
     registrar(Tool("procesos",
                    "Lista los procesos/programas ABIERTOS del equipo (PID, "
                    "RAM, CPU). filtro: texto para buscar por nombre; "
-                   "limite: cuántos mostrar (25 por defecto).",
+                   "limite: cuÃ¡ntos mostrar (25 por defecto).",
                    _h_procesos, {"filtro": O, "limite": O},
                    ("tasks", "tasklist", "procesos_abiertos", "ps"),
                    riesgo="auto"))
     registrar(Tool("info_sistema",
                    "Estado del equipo: sistema operativo, CPU, RAM, disco y "
-                   "batería.",
+                   "baterÃ­a.",
                    _h_info_sistema, {}, ("sistema", "sysinfo", "recursos"),
                    riesgo="auto"))
     registrar(Tool("finalizar_proceso",
                    "Cierra un programa/proceso por pid o por nombre exacto "
-                   "(pide confirmación al usuario).",
+                   "(pide confirmaciÃ³n al usuario).",
                    _h_finalizar_proceso, {"pid": O, "nombre": O},
                    ("matar_proceso", "kill", "cerrar_proceso"),
                    riesgo="confirmar"))
 
     registrar(Tool("capturar_pagina",
-                   "Toma una CAPTURA REAL de una página del workspace en un "
-                   "navegador (headless) y la analiza con visión: detecta "
-                   "canvas vacíos, páginas en blanco y errores visibles. "
+                   "Toma una CAPTURA REAL de una pÃ¡gina del workspace en un "
+                   "navegador (headless) y la analiza con visiÃ³n: detecta "
+                   "canvas vacÃ­os, pÃ¡ginas en blanco y errores visibles. "
                    "archivo: HTML; acciones: lista JSON para reproducir un "
                    "flujo, ej: [{\"click\": \"#pestana\"}, {\"fill\": "
                    "{\"selector\": \"#campo\", \"valor\": \"2\"}}, "
-                   "{\"click\": \"#boton\"}, {\"wait\": 300}]; pregunta: qué "
+                   "{\"click\": \"#boton\"}, {\"wait\": 300}]; pregunta: quÃ© "
                    "quieres comprobar.",
                    _h_capturar_pagina,
                    {"archivo": E, "acciones": O, "pregunta": O},
@@ -1225,20 +1225,20 @@ def registrar_catalogo():
                     "capturar_web"), riesgo="auto"))
     registrar(Tool("capturar_pantalla",
                    "Toma una captura de la PANTALLA completa del equipo y la "
-                   "analiza con visión (ver qué programas hay abiertos, "
+                   "analiza con visiÃ³n (ver quÃ© programas hay abiertos, "
                    "errores visibles, etc.).",
                    _h_capturar_pantalla, {"pregunta": O},
                    ("screenshot", "captura_pantalla", "ver_pantalla"),
                    riesgo="auto"))
     from services.tools.navegador import _h_ui_web
     registrar(Tool("ui_web",
-                   "Prueba una UI web REAL con Playwright: abre la página, "
+                   "Prueba una UI web REAL con Playwright: abre la pÃ¡gina, "
                    "hace click/rellena/teclea, ejecuta asserts, captura "
                    "errores de consola/red y guarda screenshots. 'acciones' "
                    "es una lista JSON: click, fill, type, press, wait, "
                    "assert_text, assert_visible, assert_value, assert_url, "
                    "assert_no_console_errors. Sin 'acciones' hace un smoke "
-                   "test automático de botones y campos.",
+                   "test automÃ¡tico de botones y campos.",
                    _h_ui_web,
                    {"archivo": O, "url": O, "acciones": O, "pregunta": O,
                     "navegador": O, "headless": B, "analizar": B},
@@ -1250,7 +1250,7 @@ def registrar_catalogo():
                    "captura y cierra. Para probar el flujo usa acciones JSON: "
                    "abrir, click (x/y de la captura), press (key/segundos), type, "
                    "wait (segundos), assert_title, assert_text, screenshot, close. "
-                   "pregunta analiza la última captura con visión. Requiere permiso.",
+                   "pregunta analiza la Ãºltima captura con visiÃ³n. Requiere permiso.",
                    ejecutar_ui,
                    {"comando": O, "cwd": O, "titulo": O, "sesion": O,
                     "acciones": O, "pregunta": O, "mantener_abierta": B},
@@ -1272,14 +1272,14 @@ def registrar_catalogo():
                    riesgo="auto"))
     registrar(Tool("clima", "Devuelve el clima actual.", _h_clima, {}, (),
                    riesgo="auto"))
-    registrar(Tool("buscar_web", "Busca información en internet.",
+    registrar(Tool("buscar_web", "Busca informaciÃ³n en internet.",
                    _h_buscar_web, {"consulta": E}, ("web",), riesgo="auto"))
     registrar(Tool("leer_web", "Lee y extrae el contenido de una URL.",
                    _h_leer_web, {"url": E}, ("web_fetch",), riesgo="auto"))
     registrar(Tool("buscar_imagenes",
-                   "Busca imágenes de REFERENCIA en internet y las analiza "
-                   "(estilo, paleta, composición). Úsala para ver cómo debe "
-                   "verse algo bonito antes de diseñarlo.",
+                   "Busca imÃ¡genes de REFERENCIA en internet y las analiza "
+                   "(estilo, paleta, composiciÃ³n). Ãšsala para ver cÃ³mo debe "
+                   "verse algo bonito antes de diseÃ±arlo.",
                    _h_buscar_imagenes, {"consulta": E, "cantidad": O},
                    ("imagenes", "referencias", "image_search"),
                    riesgo="auto"))
@@ -1287,7 +1287,7 @@ def registrar_catalogo():
     registrar(Tool("plan", "Crea/actualiza el plan (checklist). Por defecto "
                            "FUSIONA con el plan existente; usa accion: "
                            "reemplazar para uno nuevo o accion: eliminar para "
-                           "borrarlo. Úsala antes de construir y al cambiar "
+                           "borrarlo. Ãšsala antes de construir y al cambiar "
                            "el plan pedido por el usuario.",
                    _h_plan, {"items": E, "accion": O}, ("todo",),
                    riesgo="auto"))
@@ -1315,8 +1315,8 @@ def registrar_catalogo():
     N = {"tipo": "integer", "requerido": False}
     registrar(Tool("volumen",
                    "Controla el volumen del equipo. nivel: 0-100 absoluto; "
-                   "delta: cambio (+/-); texto: orden natural ('súbelo un "
-                   "poquito', 'ponlo en 20', 'máximo', 'silencia'); "
+                   "delta: cambio (+/-); texto: orden natural ('sÃºbelo un "
+                   "poquito', 'ponlo en 20', 'mÃ¡ximo', 'silencia'); "
                    "silenciar: true/false; dispositivo: salida de audio.",
                    ce._h_volumen,
                    {"nivel": N, "delta": N, "texto": O, "silenciar": B,
@@ -1327,12 +1327,12 @@ def registrar_catalogo():
                    ce._h_abrir_carpeta, {"ruta": E},
                    ("explorador", "open_folder"), riesgo="auto"))
     registrar(Tool("abrir_programa", "Abre un programa instalado por su "
-                   "nombre/alias (config o menú Inicio).",
+                   "nombre/alias (config o menÃº Inicio).",
                    ce._h_abrir_programa, {"nombre": E},
                    ("launch", "ejecutar_programa", "app"), riesgo="auto"))
     registrar(Tool("abrir", "Abre una ruta, archivo, carpeta, programa o URL. "
                    "Si es http(s) lo abre en el navegador; si es ms-settings "
-                   "abre esa configuración; si es ruta existente la abre.",
+                   "abre esa configuraciÃ³n; si es ruta existente la abre.",
                    ce._h_abrir, {"ruta": O, "url": O, "nombre": O},
                    ("open", "abrir_archivo"), riesgo="auto",
                    requiere_uno=("ruta", "url", "nombre")))
@@ -1341,7 +1341,7 @@ def registrar_catalogo():
                    "(adaptador + habilitar, pide permiso).",
                    ce._h_red, {"accion": O, "adaptador": O, "habilitar": B},
                    ("network", "wifi", "internet"), riesgo="auto"))
-    registrar(Tool("diagnosticar", "Diagnóstico de solo lectura del equipo. "
+    registrar(Tool("diagnosticar", "DiagnÃ³stico de solo lectura del equipo. "
                    "tema: ram, disco, procesos, puertos o red.",
                    ce._h_diagnosticar, {"tema": O},
                    ("diagnostico", "diag"), riesgo="auto"))
@@ -1362,7 +1362,7 @@ def registrar_catalogo():
                    "Organiza archivos de una carpeta con reglas reversibles "
                    "(diario WAL + deshacer). carpeta: objetivo; reglas: JSON "
                    "[{extensiones, contiene, destino}] (por defecto por "
-                   "extensión); accion: deshacer revierte la última. Pide permiso.",
+                   "extensiÃ³n); accion: deshacer revierte la Ãºltima. Pide permiso.",
                    ce._h_organizar_archivos,
                    {"carpeta": O, "ruta": O, "reglas": O, "recursivo": B,
                     "accion": O, "diario": O},
@@ -1379,16 +1379,131 @@ def registrar_catalogo():
                    riesgo="auto"))
     registrar(Tool("investigar",
                    "Investiga un tema en internet con navegador real: busca en "
-                   "Google/Bing, lee páginas completas y sintetiza con citas. "
-                   "consulta: qué investigar; profundidad: completa o rapida.",
+                   "Google/Bing, lee pÃ¡ginas completas y sintetiza con citas. "
+                   "consulta: quÃ© investigar; profundidad: completa o rapida.",
                    ce._h_investigar, {"consulta": E, "profundidad": O},
                    ("investigacion", "research", "investiga"), riesgo="auto"))
     registrar(Tool("buscar_archivo",
-                   "Busca archivos REALES del equipo por nombre (índice SQLite "
+                   "Busca archivos REALES del equipo por nombre (Ã­ndice SQLite "
                    "con fallback). consulta: nombre o frase (limpia verbos); "
-                   "carpeta: limitar a una carpeta; limite: cuántos; "
+                   "carpeta: limitar a una carpeta; limite: cuÃ¡ntos; "
                    "refrescar: true reindexa. Reporta rutas encontradas.",
                    ce._h_buscar_archivo,
                    {"consulta": E, "carpeta": O, "limite": N, "refrescar": B},
                    ("buscar_fichero", "find_file", "localizar_archivo",
                     "buscar_archivo_equipo"), riesgo="auto"))
+
+    from services.tools import archivos_util as au
+    from services.tools import conversor as cv
+    from services.tools import documentos as dc
+    from services.tools import latex_pdf as ltx
+    from services.tools import office_live as ol
+    from services.tools import media as md
+    from services.tools import http_api as ha
+
+    registrar(Tool("convertir_archivo",
+                   "Convierte imÃ¡genes, audio/vÃ­deo, documentos, PDF, CSV/XLSX y ZIP. "
+                   "origen/destino: rutas; formato: extensiÃ³n destino (png, jpg, ico, "
+                   "mp3, mp4, pdf, docx, pptx, etc.); accion_pdf: unir/dividir/rotar/"
+                   "comprimir cuando origen y destino son PDF.",
+                   cv._h_convertir,
+                   {"origen": E, "destino": E, "formato": O, "calidad": N,
+                    "ancho": O, "alto": O, "accion_pdf": O, "paginas": O},
+                   ("convertir", "convert", "transformar"), riesgo="auto"))
+    registrar(Tool("convertir_lote",
+                   "Convierte muchos archivos a un formato y carpeta. origenes: lista "
+                   "separada por ';' o JSON; carpeta: destino; formato: extensiÃ³n.",
+                   cv._h_convertir_lote,
+                   {"origenes": E, "carpeta": E, "formato": E, "calidad": O, "ancho": O},
+                   ("convertir_lote", "batch_convert"), riesgo="auto"))
+    registrar(Tool("pdf_operar",
+                   "Opera PDFs: unir (origenes), dividir, rotar (angulo), comprimir, "
+                   "imagenes_a_pdf (origenes). origen/destino: rutas.",
+                   cv._h_pdf_operar,
+                   {"accion": E, "origen": O, "destino": E, "origenes": O,
+                    "paginas": O, "angulo": N},
+                   ("unir_pdf", "dividir_pdf", "comprimir_pdf"), riesgo="auto"))
+    registrar(Tool("documento_crear",
+                   "Crea Word, Excel, PowerPoint, PDF o PDF LaTeX. tipo: word/excel/"
+                   "powerpoint/pdf/latex; ruta; titulo; contenido: secciones JSON "
+                   "[{titulo,texto,bullets,tabla,imagen}]; autor; portada.",
+                   dc._h_documento_crear,
+                   {"tipo": E, "ruta": E, "titulo": O, "contenido": O,
+                    "autor": O, "portada": B},
+                   ("documento_word", "documento_excel", "documento_powerpoint",
+                    "documento_pdf", "documento_latex"), riesgo="auto"))
+    registrar(Tool("documento_editar",
+                   "Edita Word/Excel/PowerPoint: reemplazos {viejo: nuevo} y/o "
+                   "agregar_texto. ruta: archivo real.",
+                   dc._h_documento_editar,
+                   {"ruta": E, "reemplazos": O, "agregar_texto": O},
+                   ("documento_word_editar", "documento_pptx_editar", "documento_excel_editar"), riesgo="auto"))
+    registrar(Tool("documento_leer",
+                   "Extrae texto de Word, PowerPoint, Excel o PDF.",
+                   dc._h_documento_leer, {"ruta": E},
+                   ("documento_leer_texto",), riesgo="auto"))
+    registrar(Tool("pdf_latex_crear",
+                   "Crea un PDF real con LaTeX, portada, Ã­ndice y secciones. Puede "
+                   "investigar en internet con investigar=true. ParÃ¡metros: ruta, "
+                   "titulo, autor, secciones, margenes, interlineado, portada, "
+                   "investigar, consulta, imagen_portada.",
+                   ltx._h_pdf_latex_crear,
+                   {"ruta": E, "titulo": O, "autor": O, "secciones": O,
+                    "margenes": O, "interlineado": O, "portada": B,
+                    "investigar": B, "consulta": O, "imagen_portada": O},
+                   ("latex", "pdf_latex", "crear_pdf_latex"), riesgo="auto"))
+    registrar(Tool("pdf_latex_editar",
+                   "Edita y recompila un PDF LaTeX: titulo, autor, margenes, "
+                   "interlineado o reemplazos JSON. Ejemplo: margenes 2.5cm y autor.",
+                   ltx._h_pdf_latex_editar,
+                   {"ruta": E, "titulo": O, "autor": O, "margenes": O,
+                    "interlineado": O, "reemplazos": O},
+                   ("editar_pdf_latex", "recompilar_latex"), riesgo="auto"))
+    registrar(Tool("latex_estado", "Comprueba si pdflatex/MiKTeX estÃ¡ disponible.",
+                   ltx._h_latex_estado, {},
+                   ("estado_latex", "comprobar_latex"), riesgo="auto"))
+    registrar(Tool("office_estado", "Muestra documentos abiertos en Word, Excel y PowerPoint.",
+                   ol._h_office_estado, {},
+                   ("estado_office", "office_abierto"), riesgo="auto"))
+    registrar(Tool("office_editar",
+                   "Edita en vivo Word/Excel/PowerPoint abierto o abre el archivo. "
+                   "operaciones: JSON con acciones (titulo, reemplazar, agregar_"
+                   "diapositiva, eliminar, mover, imagen, celda, hoja, pdf, guardar).",
+                   ol._h_office_editar,
+                   {"archivo": E, "operaciones": O},
+                   ("office_powerpoint", "office_word", "office_excel"), riesgo="confirmar"))
+    registrar(Tool("office_pdf", "Exporta Word/Excel/PowerPoint a PDF con Office COM.",
+                   ol._h_office_pdf, {"archivo": E, "destino": O},
+                   ("office_a_pdf", "exportar_pdf"), riesgo="auto"))
+    registrar(Tool("archivos_duplicados", "Encuentra archivos duplicados por hash.",
+                   au._h_duplicados, {"carpeta": O, "minimo": N},
+                   ("duplicados",), riesgo="auto"))
+    registrar(Tool("archivos_renombrar", "Renombra archivos en lote.",
+                   au._h_renombrar_lote,
+                   {"carpeta": O, "buscar": O, "reemplazar": O, "prefijo": O,
+                    "sufijo": O, "desde": N}, ("renombrar_lote",), riesgo="confirmar"))
+    registrar(Tool("archivos_zip", "Comprime archivos/carpetas en ZIP.",
+                   au._h_zip, {"origenes": E, "destino": E},
+                   ("comprimir", "zip"), riesgo="auto"))
+    registrar(Tool("archivos_unzip", "Extrae un ZIP.",
+                   au._h_unzip, {"archivo": E, "destino": O},
+                   ("descomprimir", "unzip"), riesgo="auto"))
+    registrar(Tool("archivo_hash", "Calcula SHA-256/SHA-1 de un archivo.",
+                   au._h_hash, {"archivo": E, "algoritmo": O},
+                   ("hash", "sha256"), riesgo="auto"))
+    registrar(Tool("uso_disco", "TamaÃ±o y nÃºmero de archivos de una carpeta.",
+                   au._h_uso_disco, {"carpeta": O},
+                   ("tamano_carpeta", "disk_usage"), riesgo="auto"))
+    registrar(Tool("http_request",
+                   "Petición HTTP/API genérica con permisos. url, metodo, cabeceras JSON, "
+                   "cuerpo JSON; devuelve estado y texto acotado.",
+                   ha._h_http, {"url": E, "metodo": O, "cabeceras": O, "cuerpo": O,
+                                "timeout": N},
+                   ("http", "api", "webhook"), riesgo="auto"))
+    registrar(Tool("descargar_media",
+                   "Descarga vÃ­deo/audio de una URL con yt-dlp dentro del proyecto. "
+                   "solo_audio=true extrae MP3.",
+                   md._h_descargar_media,
+                   {"url": E, "destino": O, "solo_audio": B, "calidad": O},
+                   ("media_video", "media_audio", "ytdlp"), riesgo="auto"))
+

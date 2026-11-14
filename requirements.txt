@@ -29,3 +29,7 @@ fastembed
 playwright
 windnd
 PySide6-Essentials
+python-pptx
+pywin32
+yt-dlp
+reportlab

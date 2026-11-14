@@ -1,0 +1,290 @@
+"""PDF con LaTeX: portada, investigación, compilación y edición iterativa."""
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+from services.tools.archivos_util import resolver_entrada, resolver_salida
+
+_BIN_CANDIDATOS = (
+    Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/MiKTeX/miktex/bin/x64",
+    Path(os.environ.get("ProgramFiles", "")) / "MiKTeX/miktex/bin/x64",
+    Path(os.environ.get("ProgramFiles", "")) / "MiKTeX/miktex/bin",
+)
+
+
+def _bin():
+    for base in _BIN_CANDIDATOS:
+        exe = base / "pdflatex.exe"
+        if exe.is_file():
+            return base, exe
+    exe = shutil.which("pdflatex")
+    if exe:
+        return Path(exe).parent, Path(exe)
+    return None, None
+
+
+def estado_latex():
+    base, exe = _bin()
+    return {"disponible": bool(exe), "pdflatex": str(exe or ""),
+            "bin": str(base or "")}
+
+
+def _tex(texto):
+    texto = str(texto or "")
+    reemplazos = {
+        "\\": r"\textbackslash{}", "&": r"\&", "%": r"\%", "$": r"\$",
+        "#": r"\#", "_": r"\_", "{": r"\{", "}": r"\}", "~": r"\textasciitilde{}",
+        "^": r"\textasciicircum{}",
+    }
+    for viejo, nuevo in reemplazos.items():
+        texto = texto.replace(viejo, nuevo)
+    return texto
+
+
+def _parrafos(texto):
+    return [p.strip() for p in str(texto or "").split("\n\n") if p.strip()]
+
+
+def _normalizar_contenido(secciones):
+    if not secciones:
+        return []
+    if isinstance(secciones, str):
+        texto = secciones.strip()
+        if texto.startswith(("[", "{")):
+            try:
+                import json
+                datos = json.loads(texto)
+                return _normalizar_contenido(datos)
+            except ValueError:
+                pass
+        return [{"titulo": "Contenido", "texto": texto}]
+    if isinstance(secciones, dict):
+        if "secciones" in secciones:
+            return _normalizar_contenido(secciones.get("secciones"))
+        return [secciones]
+    if isinstance(secciones, (list, tuple)):
+        normalizadas = []
+        for item in secciones:
+            if isinstance(item, dict):
+                normalizadas.append(item)
+            elif isinstance(item, str):
+                normalizadas.append({"titulo": "Contenido", "texto": item})
+        return normalizadas
+    return [{"titulo": "Contenido", "texto": str(secciones)}]
+
+
+def _urls(texto):
+    vistos = []
+    for url in re.findall(r"https?://[^\s\)\]\}]+", str(texto or "")):
+        if url not in vistos:
+            vistos.append(url)
+    return vistos[:30]
+
+
+def _plantilla(titulo, autor, margenes, interlineado, portada, contenido,
+               fuentes, imagen_portada=None):
+    lineas = [
+        r"\documentclass[12pt]{article}",
+        r"\usepackage[utf8]{inputenc}",
+        r"\usepackage[T1]{fontenc}",
+        r"\usepackage[spanish]{babel}",
+        r"\usepackage{lmodern}",
+        r"\usepackage{geometry}",
+        r"\geometry{margin=" + _tex(margenes) + "}",
+        r"\usepackage{graphicx}",
+        r"\usepackage{hyperref}",
+        r"\usepackage{enumitem}",
+        r"\usepackage{booktabs}",
+        r"\usepackage{array}",
+        r"\usepackage{xcolor}",
+        r"\usepackage{titlesec}",
+        r"\usepackage{fancyhdr}",
+        r"\linespread{" + _tex(interlineado) + r"}",
+        r"\newcommand{\MiTitulo}{" + _tex(titulo) + "}",
+        r"\newcommand{\MiAutor}{" + _tex(autor) + "}",
+        r"\newcommand{\MiFecha}{" + r"\today" + "}",
+        r"\newcommand{\MiMargen}{" + _tex(margenes) + "}",
+        r"\newcommand{\MiInterlineado}{" + _tex(interlineado) + "}",
+        r"\pagestyle{fancy}\fancyhf{}\cfoot{\thepage}",
+        r"\begin{document}",
+    ]
+    if portada:
+        lineas += [
+            r"\begin{titlepage}", r"\centering", r"\vspace*{3cm}",
+            r"{\Huge\bfseries \MiTitulo\par}", r"\vspace{1.5cm}",
+        ]
+        if imagen_portada:
+            lineas += [r"\includegraphics[width=0.55\textwidth]{" +
+                       _tex(Path(imagen_portada).name) + r"}\par", r"\vspace{1cm}"]
+        lineas += [
+            r"{\Large \MiAutor\par}", r"\vfill",
+            r"{\large \MiFecha\par}", r"\end{titlepage}",
+            r"\tableofcontents", r"\newpage",
+        ]
+    else:
+        lineas += [r"\maketitle", r"\tableofcontents", r"\newpage"]
+    for sec in contenido or []:
+        if isinstance(sec, dict):
+            titulo_sec = sec.get("titulo") or "Sección"
+            lineas.append(r"\section{" + _tex(titulo_sec) + "}")
+            for parrafo in _parrafos(sec.get("texto")):
+                lineas.append(_tex(parrafo) + r"\par")
+            for item in sec.get("bullets") or []:
+                lineas.append(r"\begin{itemize}\item " + _tex(item) + r"\end{itemize}")
+            if sec.get("tabla"):
+                filas = sec["tabla"]
+                if filas:
+                    lineas += [r"\begin{center}\begin{tabular}{" + "l" * len(filas[0]) + "}",
+                               r"\toprule"]
+                    lineas.append(" & ".join(_tex(c) for c in filas[0]) + r" \\")
+                    lineas.append(r"\midrule")
+                    for fila in filas[1:]:
+                        lineas.append(" & ".join(_tex(c) for c in fila) + r" \\")
+                    lineas += [r"\bottomrule", r"\end{tabular}\end{center}"]
+        else:
+            lineas.append(r"\section{Contenido}")
+            for parrafo in _parrafos(sec):
+                lineas.append(_tex(parrafo) + r"\par")
+    if fuentes:
+        lineas.append(r"\section*{Fuentes}")
+        lineas.append(r"\begin{itemize}")
+        for fuente in fuentes:
+            if fuente.startswith("http"):
+                lineas.append(r"\item \url{" + fuente.replace("}", "%7D") + "}")
+            else:
+                lineas.append(r"\item " + _tex(fuente))
+        lineas.append(r"\end{itemize}")
+    lineas.append(r"\end{document}")
+    return "\n".join(lineas)
+
+
+def _compilar(tex_path, timeout=240):
+    base, exe = _bin()
+    if not exe:
+        return {"ok": False, "error": "LaTeX no está instalado. Instala MiKTeX."}
+    env = dict(os.environ)
+    env["PATH"] = str(base) + os.pathsep + env.get("PATH", "")
+    resultados = []
+    for _ in range(2):
+        try:
+            proc = subprocess.run(
+                [str(exe), "-interaction=nonstopmode", "-halt-on-error",
+                 "-enable-installer", tex_path.name],
+                cwd=str(tex_path.parent), capture_output=True, text=True,
+                timeout=timeout, env=env,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "LaTeX excedió el tiempo de compilación."}
+        resultados.append(proc)
+        if proc.returncode != 0:
+            log = tex_path.with_suffix(".log")
+            detalle = ""
+            if log.exists():
+                detalle = log.read_text(encoding="utf-8", errors="ignore")[-4000:]
+            detalle += "\n" + (proc.stdout or "")[-1500:]
+            return {"ok": False, "error": detalle.strip(),
+                    "tex": str(tex_path)}
+    pdf = tex_path.with_suffix(".pdf")
+    if not pdf.exists():
+        return {"ok": False, "error": "LaTeX no generó el PDF.", "tex": str(tex_path)}
+    return {"ok": True, "pdf": str(pdf), "tex": str(tex_path),
+            "log": str(tex_path.with_suffix(".log"))}
+
+
+def crear_pdf_latex(ruta, titulo="Documento", autor="", secciones=None,
+                    margenes="2.5cm", interlineado="1.15", portada=True,
+                    investigar=False, consulta="", imagen_portada=None):
+    destino = resolver_salida(ruta)
+    if destino.suffix.lower() != ".pdf":
+        destino = destino.with_suffix(".pdf")
+    contenido = _normalizar_contenido(secciones)
+    fuentes = []
+    investigacion = ""
+    if investigar:
+        from services.investigacion import investigar as _investigar
+        investigacion = _investigar(consulta or titulo, profundidad="completa")
+        fuentes = _urls(investigacion)
+        contenido = list(contenido) + [{"titulo": "Investigación",
+                                        "texto": investigacion[:14000]}]
+    tex_path = destino.with_suffix(".tex")
+    imagen = None
+    if imagen_portada:
+        try:
+            imagen = resolver_entrada(imagen_portada)
+        except Exception:
+            imagen = None
+    texto_tex = _plantilla(titulo, autor, margenes, interlineado, portada,
+                           contenido, fuentes, imagen)
+    tex_path.write_text(texto_tex, encoding="utf-8")
+    resultado = _compilar(tex_path)
+    resultado["pdf"] = str(destino)
+    return resultado
+
+
+def _editar_campo(texto, campo, valor):
+    patron = re.compile(r"(\\newcommand\{\\" + campo + r"\}\{)(.*?)(\})", re.DOTALL)
+    return patron.sub(lambda m: m.group(1) + _tex(valor) + m.group(3), texto)
+
+
+def editar_pdf_latex(ruta, titulo=None, autor=None, margenes=None,
+                     interlineado=None, reemplazos=None):
+    origen = resolver_entrada(ruta)
+    tex = origen.with_suffix(".tex") if origen.suffix.lower() == ".pdf" else origen
+    if not tex.exists():
+        raise FileNotFoundError(f"No encontré el .tex de {origen}")
+    texto = tex.read_text(encoding="utf-8")
+    if titulo:
+        texto = _editar_campo(texto, "MiTitulo", titulo)
+    if autor:
+        texto = _editar_campo(texto, "MiAutor", autor)
+    if margenes:
+        texto = _editar_campo(texto, "MiMargen", margenes)
+        texto = re.sub(r"\\geometry\{margin=[^}]*\}", r"\\geometry{margin=" + _tex(margenes) + "}", texto)
+    if interlineado:
+        texto = _editar_campo(texto, "MiInterlineado", interlineado)
+        texto = re.sub(r"\\linespread\{[^}]*\}", r"\\linespread{" + _tex(interlineado) + "}", texto)
+    for viejo, nuevo in (reemplazos or {}).items():
+        texto = texto.replace(viejo, nuevo)
+    tex.write_text(texto, encoding="utf-8")
+    return _compilar(tex)
+
+
+def _h_latex_estado(p):
+    estado = estado_latex()
+    return ("LaTeX disponible: " + estado["pdflatex"] if estado["disponible"]
+            else "LaTeX no disponible. Instala MiKTeX o usa PDF simple.")
+
+
+def _h_pdf_latex_crear(p):
+    from services.tools.avanzado import exigir
+    exigir()
+    try:
+        r = crear_pdf_latex(
+            p.get("ruta") or p.get("archivo") or "documento.pdf",
+            p.get("titulo") or "Documento", p.get("autor") or "",
+            p.get("secciones") or p.get("contenido") or [],
+            p.get("margenes") or "2.5cm", str(p.get("interlineado") or "1.15"),
+            bool(p.get("portada", True)), bool(p.get("investigar")),
+            p.get("consulta") or "", p.get("imagen_portada"))
+        if r.get("ok"):
+            return f"OK PDF LaTeX: {r.get('pdf')} (fuente {r.get('tex')})"
+        return "ERROR LaTeX:\n" + (r.get("error") or "")[-3000:]
+    except Exception as exc:
+        return f"ERROR PDF LaTeX: {exc}"
+
+
+def _h_pdf_latex_editar(p):
+    from services.tools.avanzado import exigir
+    exigir()
+    try:
+        r = editar_pdf_latex(
+            p.get("ruta") or p.get("archivo") or p.get("nombre"),
+            p.get("titulo"), p.get("autor"), p.get("margenes"),
+            p.get("interlineado"), p.get("reemplazos") or {})
+        if r.get("ok"):
+            return f"OK PDF actualizado: {r.get('pdf')}"
+        return "ERROR LaTeX:\n" + (r.get("error") or "")[-3000:]
+    except Exception as exc:
+        return f"ERROR al editar PDF LaTeX: {exc}"

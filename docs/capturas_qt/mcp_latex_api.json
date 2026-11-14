@@ -1,0 +1,57 @@
+{
+  "proyecto": "C:\\Users\\galin\\AppData\\Local\\Temp\\zeraime_mcp_latex_f4jlhmkx",
+  "sid": "20261113_200326",
+  "creacion": {
+    "respuesta": "**Entrega**\n\n| Archivo | Descripción |\n|---|---|\n| `informe_mcp.pdf` | PDF real de LaTeX, 3 páginas, 81.564 bytes, compilado con `pdflatex` (MiKTeX) |\n| `informe_mcp.tex` | Fuente: `article` 12pt, `geometry margin=2.5cm`, portada con `titlepage` nativa, índice y secciones *Introducción* y *Conclusión* |\n| `build.py` | Punto de entrada: recompila, valida el log y verifica el PDF en disco |\n| `test_informe_mcp.py` | 9 pruebas unittest sobre la fuente y el PDF |\n\nEl PDF se generó con `pdf_latex_crear` (título **Informe MCP**, autor **Ana**, `portada=true`, `margenes=2.5cm`); la portada procede del entorno `titlepage` del `.tex`, sin ninguna otra herramienta.\n\n**Comprobaciones ejecutadas**\n- `python build.py` → exit 0: `pdflatex` [0, 0], «Output written on informe_mcp.pdf (3 pages, 81564 bytes)», log sin `!`/`LaTeX Error`/`Undefined control`, cabecera `%PDF-` y tamaño > 0.\n- `probar` (unittest) → exit 0: **8 passed, 0 failed, 1 skipped** (se omite la extracción de texto porque `pypdf`/`PyPDF2` no están en el entorno; el texto ya se validó antes con `documento_leer`: portada, índice y las dos secciones).\n\n**Pendientes**\n- El ítem del plan «Generar el PDF con pdf_latex_crear…» sigue sin marcar por un falso negativo del marcador (exige una escritura con `crear`, no un PDF compilado); la generación está hecha y verificada.\n- El test de texto interno se ejecutará automáticamente si se instala `pypdf`.",
+    "segundos": 135.6,
+    "cancelado": false,
+    "tools": [
+      "build.py",
+      "crear",
+      "documento_leer",
+      "editar",
+      "ejecutar",
+      "entorno",
+      "informe_mcp.tex",
+      "latex_estado",
+      "leer",
+      "listar",
+      "pdf_latex_crear",
+      "plan",
+      "plan_marcar",
+      "probar",
+      "test_informe_mcp.py"
+    ]
+  },
+  "pdf_creado": true,
+  "tex_creado": true,
+  "edicion": {
+    "respuesta": "Trabajo completado.\n\n**Acción solicitada**\n- `pdf_latex_editar` aplicado sobre `informe_mcp.pdf`: autor → `Beatriz`, márgenes → `3cm`. Recompilado con pdflatex (MiKTeX), 2 pasadas.\n\n**Archivos**\n- `informe_mcp.tex` — regenerado por la herramienta: `\\geometry{margin=3cm}` (línea 7), `\\newcommand{\\MiAutor}{Beatriz}` (línea 18), `\\newcommand{\\MiMargen}{3cm}` (línea 20).\n- `informe_mcp.pdf` — regenerado: 84.887 bytes, 3 páginas (antes 81.564 bytes), mtime 2026-11-13 20:06:44.\n- `build.py` — contratos actualizados: `PATRONES_FUENTE` ahora exige `Beatriz` y `\\geometry{margin=3cm}`; validación de texto del PDF usa `Beatriz`.\n- `test_informe_mcp.py` — `test_titulo_y_autor` y `test_texto_contiene_portada_y_secciones` esperan `Beatriz`; `test_margenes_2_5cm` renombrado a `test_margenes_3cm` y verifica `\\geometry{margin=3cm}` y `\\newcommand{\\MiMargen}{3cm}`.\n\n**Comprobaciones ejecutadas (reales)**\n- `python build.py` → exit 0: 6 patrones de fuente OK, códigos pdflatex `[0, 0]`, 3 páginas, 84.887 bytes, log sin errores.\n- `unittest discover -v` → 9 tests, `OK`.\n- `python -m compileall -q .` → exit 0.\n- Extracción de texto con pypdf (instalado): portada contiene `Informe MCP` / `Beatriz`, sin rastro de `Ana`; secciones `Introducción` y `Conclusión` presentes.\n- Verificación geométrica del margen: coordenada x mínima del texto = 85,04 pt = **3,00 cm**, coherente con `margin=3cm` (no queda el 2,5 cm anterior).\n\n**Pendientes / limitaciones**\n- Ninguno de la petición actual. Nota: la validación previa de texto interno dependía de pypdf y no estaba instalado; se instaló en `.venv` para confirmar el contenido del PDF, por lo que ese test ya no se omite.",
+    "segundos": 86.8,
+    "cancelado": false,
+    "tools": [
+      "build.py",
+      "editar",
+      "ejecutar",
+      "instalar",
+      "leer",
+      "listar",
+      "pdf_latex_editar",
+      "plan",
+      "plan_marcar",
+      "test_informe_mcp.py"
+    ]
+  },
+  "texto_pdf": "Informe MCP\nBeatriz\n13 de noviembre de 2026\n",
+  "paginas": 3,
+  "archivos": [
+    "build.py",
+    "informe_mcp.aux",
+    "informe_mcp.log",
+    "informe_mcp.out",
+    "informe_mcp.pdf",
+    "informe_mcp.tex",
+    "informe_mcp.toc",
+    "test_informe_mcp.py"
+  ]
+}

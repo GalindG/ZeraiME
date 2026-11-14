@@ -635,6 +635,7 @@ class PanelChat(_PanelBase):
     buscador_archivos = Signal()
     depurador = Signal()
     proyecto_cambiado = Signal(str)
+    acciones = Signal()
 
     def __init__(self, nombre, parent=None):
         super().__init__(nombre, parent)
@@ -954,6 +955,8 @@ class PanelChat(_PanelBase):
 
     def _menu_sup(self):
         m = QMenu(self)
+        m.addAction("Acciones avanzadas…", lambda: self.acciones.emit())
+        m.addSeparator()
         m.addAction("Nuevo chat", self._nuevo)
         m.addAction("Código simple", lambda: self._elegir_submodo("Simple"))
         m.addAction("Constructor", lambda: self._elegir_submodo("Constructor"))

@@ -1,0 +1,49 @@
+\documentclass[12pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{lmodern}
+\usepackage{geometry}
+\geometry{margin=3cm}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\linespread{1.15}
+\newcommand{\MiTitulo}{Informe MCP}
+\newcommand{\MiAutor}{Beatriz}
+\newcommand{\MiFecha}{\today}
+\newcommand{\MiMargen}{3cm}
+\newcommand{\MiInterlineado}{1.15}
+\pagestyle{fancy}\fancyhf{}\cfoot{\thepage}
+\begin{document}
+\begin{titlepage}
+\hypersetup{pageanchor=false}
+\centering
+\vspace*{3cm}
+{\Huge\bfseries \MiTitulo\par}
+\vspace{1.5cm}
+{\Large \MiAutor\par}
+\vfill
+{\large \MiFecha\par}
+\end{titlepage}
+\hypersetup{pageanchor=true}
+\tableofcontents
+\newpage
+\section{Introducción}
+Este informe describe el propósito y el alcance del protocolo MCP (Model Context Protocol), un estándar abierto que permite a los modelos de lenguaje acceder de forma controlada a herramientas y fuentes de datos externas.\par
+El documento presenta los objetivos del trabajo, el contexto de uso y los criterios generales que se han seguido para su elaboración.\par
+\begin{itemize}\item Objetivo: describir el protocolo MCP y su utilidad práctica.\end{itemize}
+\begin{itemize}\item Alcance: integración de modelos de lenguaje con herramientas externas.\end{itemize}
+\begin{itemize}\item Método: revisión del estándar y de casos de uso representativos.\end{itemize}
+\section{Conclusión}
+MCP simplifica la integración entre modelos de lenguaje y sistemas externos mediante un contrato común y verificable.\par
+El uso de este protocolo reduce el trabajo de adaptación por cada herramienta y facilita el mantenimiento, siempre que se apliquen controles de seguridad y trazabilidad adecuados.\par
+\begin{itemize}\item Un único contrato de comunicación entre modelo y herramientas.\end{itemize}
+\begin{itemize}\item Menor coste de integración y mantenimiento.\end{itemize}
+\begin{itemize}\item Necesidad de validar permisos y registro de operaciones.\end{itemize}
+\end{document}

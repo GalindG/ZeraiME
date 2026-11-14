@@ -22,8 +22,15 @@ def _h_descargar(params):
         return ResultadoHerramienta(False, "ERROR: indica una URL HTTP o HTTPS sin credenciales incrustadas.", "invalido")
 
     ruta, base = resolver_seguro(params["destino"])
+    if not ruta:
+        from services.tools.archivos_util import resolver_salida
+        try:
+            ruta = resolver_salida(params["destino"])
+        except PermissionError as exc:
+            return ResultadoHerramienta(False, f"ERROR: {exc}", "invalido")
+        base = ruta.parent
     if not ruta or ruta == base:
-        return ResultadoHerramienta(False, "ERROR: el destino debe ser un archivo dentro del proyecto.", "invalido")
+        return ResultadoHerramienta(False, "ERROR: el destino debe ser un archivo.", "invalido")
     base = Path(base).resolve()
     destino = Path(ruta).resolve()
     if not destino.is_relative_to(base):
