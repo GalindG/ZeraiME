@@ -292,6 +292,8 @@ class AvatarQt(QWidget):
             self._globo_timer.start(5500)
 
     def hablar_iniciar(self):
+        if self._gesto == "pensando":
+            self._gesto = None
         self._hablando = True
         if not self._walk.isActive() and not self._gesto:
             self._inicio = time.monotonic()
@@ -326,10 +328,13 @@ class AvatarQt(QWidget):
         cuadros = self._cuadros(accion, self._lado)
         idx = int((ahora - self._inicio) / self._fps_interval)
         if self._gesto == accion and idx >= len(cuadros):
-            self._gesto = None
-            self._inicio = ahora
-            self._tick()
-            return
+            if accion == "pensando":
+                idx = 0
+            else:
+                self._gesto = None
+                self._inicio = ahora
+                self._tick()
+                return
         if self._reducido:
             idx = min(1, len(cuadros) - 1)
         elif accion == "reposo" and self._datos.get("mirada") and len(cuadros) >= 4:

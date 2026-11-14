@@ -124,7 +124,8 @@ def importar_avatar(origen, base):
             grupos += [(p.name, p) for p in sorted(origen.iterdir()) if p.is_dir()
                        and not p.is_symlink() and p.name in
                        ("reposo", "caminar", "abrir", "hablar", "codigo", "saludar",
-                        "exito", "buscar", "ordenar", "volumen", "molesta", "error")]
+                        "exito", "buscar", "ordenar", "volumen", "molesta", "error",
+                        "pensando")]
             for accion, directorio in grupos:
                 nombres = []
                 for i, imagen in enumerate(sorted(directorio.glob("*.png"))[:MAX_CUADROS]):

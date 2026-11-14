@@ -113,6 +113,20 @@ class QtCompactoTests(TestCase):
             a._tick()
             self.assertEqual(a.label.pixmap().cacheKey(), derecha)
 
+    def test_pensando_mantiene_su_cuadro_hasta_cambiar_de_gesto(self):
+        a = self.z.avatar
+        with patch("view_qt.avatar_qt.time.monotonic", return_value=0):
+            a.gesto("pensando")
+            a._tick()
+            self.assertEqual(a._gesto, "pensando")
+            self.assertEqual(a._indice[0], "pensando")
+        with patch("view_qt.avatar_qt.time.monotonic", return_value=30):
+            a._tick()
+            self.assertEqual(a._gesto, "pensando")
+            self.assertEqual(a._indice[0], "pensando")
+        a.gesto("reposo")
+        self.assertEqual(a._gesto, "reposo")
+
     def test_ventana_maestra_usa_el_icono_de_zeraime(self):
         self.assertFalse(self.z.maestro.windowIcon().isNull())
 

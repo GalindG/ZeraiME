@@ -1983,6 +1983,11 @@ class ZeraiApp(QObject):
         self._buf = ""
         self._run_id = getattr(self, "_run_id", 0) + 1
         rid = self._run_id
+        if es_codigo:
+            try:
+                self.avatar.gesto("pensando")
+            except Exception:
+                pass
         try:
             self.cajones["chat"][1].preparar_turno()
         except Exception:
@@ -2095,6 +2100,8 @@ class ZeraiApp(QObject):
         if ev.get("tipo") == "gesto":
             self.avatar.gesto(ev.get("nombre"))
             return
+        if ev.get("tipo") in ("iteracion", "pensamiento"):
+            self.avatar.gesto("pensando")
         if ev.get("tipo") == "tool_inicio":
             herramienta = ev.get("nombre")
             gesto = {
@@ -2105,6 +2112,8 @@ class ZeraiApp(QObject):
             }.get(herramienta)
             if gesto:
                 self.avatar.gesto(gesto)
+        elif ev.get("tipo") == "tool_fin":
+            self.avatar.gesto("pensando")
         elif ev.get("tipo") == "verificacion":
             self.avatar.gesto("exito" if ev.get("ok") else "error")
         try:
@@ -2217,3 +2226,8 @@ class ZeraiApp(QObject):
         except Exception:
             pass
         self._hablar_respuesta(texto)
+        try:
+            if not cargar_configuracion().get("voz_activada", True):
+                self.avatar.gesto("reposo")
+        except Exception:
+            pass
