@@ -1,4 +1,4 @@
-"""Selección léxica y por símbolos; no necesita embeddings ni otro modelo."""
+"""SelecciÃ³n lÃ©xica y por sÃ­mbolos; no necesita embeddings ni otro modelo."""
 from __future__ import annotations
 
 import ast
@@ -17,7 +17,7 @@ def _estimar_contenido(content):
             if not isinstance(parte, dict):
                 total += _estimar_texto(parte)
             elif parte.get("type") in ("image_url", "input_image"):
-                total += 900
+                total += 1024
             else:
                 total += _estimar_texto(parte.get("text") or parte)
         return total

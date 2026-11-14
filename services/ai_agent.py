@@ -1,5 +1,6 @@
 import os
 import re
+import unicodedata
 import threading
 import difflib
 import time
@@ -598,6 +599,13 @@ def reiniciar_memoria() -> None:
     with _memoria_prefill_lock:
         _memoria_prefill_reciente.clear()
     _ultimo_turno_tecnico = False
+    try:
+        if actual() is not None:
+            from services.context_manager import GestorContexto
+            GestorContexto(workspace=None,
+                           session_id=actual().session_id).reset()
+    except Exception:
+        pass
 
 def restaurar_historial_sesion(mensajes) -> None:
     """Reconstruye el historial del modelo al retomar una sesión guardada."""
@@ -1069,8 +1077,8 @@ _PALABRAS_NO_CONTENIDO = frozenset(
 
 
 def _sin_acentos(texto: str) -> str:
-    mapa = str.maketrans("áéíóúüñÁÉÍÓÚÜÑ", "aeiouunAEIOUUN")
-    return (texto or "").translate(mapa).lower()
+    s = unicodedata.normalize("NFKD", str(texto or ""))
+    return "".join(c for c in s if not unicodedata.combining(c)).lower()
 
 
 _PALABRAS_SIN_TEMA = _PALABRAS_NO_CONTENIDO | frozenset((
@@ -1787,7 +1795,7 @@ def _tecnicas_estilo_texto(max_chars: int = 3500) -> str:
         return ""
 
 
-def _prompt_tools(es_api=False, guiado=False):
+def _prompt_tools(es_api=False, guiado=False, categorias=None):
     from services.tools.catalogo import registrar_catalogo
     from services.tools.registro import catalogo_texto
     registrar_catalogo()
@@ -1805,7 +1813,7 @@ def _prompt_tools(es_api=False, guiado=False):
         "PROTOCOLO LOCAL: [TOOL: leer | nombre: ruta | lineas: 1-30]. "
         "Contenido multilínea: [TOOL]\nnombre: crear\narchivo: ruta\ncontenido:\ncódigo\n[/TOOL]. "
         "Sin cercas Markdown dentro de argumentos. Envía cambios pequeños; completa con agregar. "
-        "Para editar usa nombre, lineas: A-B y nuevo.\nHERRAMIENTAS DISPONIBLES:\n" + catalogo_texto())
+        "Para editar usa nombre, lineas: A-B y nuevo.\nHERRAMIENTAS DISPONIBLES:\n" + catalogo_texto(categorias))
     if guiado:
         base = (text.split('PROTOCOLO LOCAL:', 1)[0] +
                 'FORMATO GUIADO: cada turno es una acción JSON del esquema. '
@@ -1814,7 +1822,7 @@ def _prompt_tools(es_api=False, guiado=False):
                 'Para crear o editar, contenido/nuevo debe ser la implementación concreta y ejecutable de la petición. '
                 'Edita por rangos de líneas con lineas y nuevo: no copies la fuente anterior ni encabezados del contexto. '
                 'Completa módulos con cambios pequeños; usa agregar para fragmentos contiguos. '
-                'Para finalizar usa herramienta responder y su campo respuesta.\nHERRAMIENTAS DISPONIBLES:\n' + catalogo_texto())
+                'Para finalizar usa herramienta responder y su campo respuesta.\nHERRAMIENTAS DISPONIBLES:\n' + catalogo_texto(categorias))
         return base
     return text
 
@@ -1888,13 +1896,43 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
     rol_tools = 'codigo' if es_tecnico else 'chat'
     ajustes = obtener_ajustes(config)
     from services.local_model import ClienteLocal
+    gestor_contexto = None
+    categorias_iniciales = set()
     if es_api:
         from services.tools.catalogo import registrar_catalogo
+        from services.tools.categorias import categorias_para_objetivo
         from services.tools.registro import esquemas_nativos
+        from services.context_manager import (GestorContexto,
+                                              PoliticaContexto)
         registrar_catalogo()
-        if obtener_config_api(rol_tools).get("tools_nativas", "auto") != "no":
-            llm = llm.con_tools(esquemas_nativos())
-    prompt_tools = prompt_override if prompt_override is not None else _prompt_tools(es_api=es_api, guiado=not es_api and isinstance(llm, ClienteLocal) and ajustes['acciones_estructuradas'])
+        api_cfg = obtener_config_api(rol_tools)
+        config["_perfil_contexto"] = dict(api_cfg)
+        categorias_iniciales = categorias_para_objetivo(objetivo, es_tecnico)
+        if not categorias_iniciales:
+            categorias_iniciales = {"archivos"} if es_tecnico else {"web"}
+        if api_cfg.get("tools_nativas", "auto") != "no":
+            llm = llm.con_tools(esquemas_nativos(categorias_iniciales))
+
+        def _resumir_contexto(prompt):
+            cliente = llm.con_tools([])
+            try:
+                cliente.max_tokens = min(2000, int(cliente.max_tokens or 2000))
+            except Exception:
+                pass
+            from langchain_core.messages import HumanMessage, SystemMessage
+            return str(cliente.invoke([
+                SystemMessage(content=(
+                    "Eres un compactador de contexto. Devuelve solo el resumen "
+                    "pedido, sin herramientas y sin inventar datos.")),
+                HumanMessage(content=prompt),
+            ]))
+
+        gestor_contexto = GestorContexto(
+            PoliticaContexto.desde_perfil(api_cfg),
+            workspace=None,
+            session_id=(actual().session_id if actual() else None),
+            resumir_cb=_resumir_contexto, emitir=traza_cb)
+    prompt_tools = prompt_override if prompt_override is not None else _prompt_tools(es_api=es_api, guiado=not es_api and isinstance(llm, ClienteLocal) and ajustes['acciones_estructuradas'], categorias=categorias_iniciales if es_api else None)
     scratch = ([{"role": "system", "content": prompt_tools}]
                if prompt_tools else [])
     if prompt_tools and not es_api:
@@ -1923,17 +1961,22 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
 
     def _generar(msgs):
         api_cfg = obtener_config_api(rol_tools) if es_api else {}
-        context = api_cfg.get('context_window', 32768) if es_api else ajustes['codigo_ctx']
+        context = (gestor_contexto.politica.ventana if gestor_contexto
+                   else api_cfg.get('context_window', 32768)) if es_api else ajustes['codigo_ctx']
         output = (llm.max_tokens or 8192) if es_api else ajustes['codigo_salida']
         agent_turn = any(m.get('role') == 'system' and m.get('content') == prompt_tools for m in msgs)
         from services.local_model import ClienteLocal
         guided = agent_turn and isinstance(llm, ClienteLocal) and ajustes['acciones_estructuradas']
         llm_turno = llm
+        if es_api and llm.tools:
+            cats = set(categorias_iniciales)
+            cats.update(config.get("_categorias_extra") or [])
+            llm_turno = llm.con_tools(esquemas_nativos(cats))
         last_action = max((i for i, m in enumerate(msgs) if m.get('role') == 'assistant'), default=-1)
         force_action = agent_turn and any(m.get('role') == 'system'
             and str(m.get('content', '')).startswith(_CONTROL_PROGRESO) for m in msgs[last_action + 1:])
-        if force_action and es_api and llm.tools:
-            llm_turno = llm.con_tools([t for t in llm.tools if t["function"]["name"] not in _TOOLS_LECTURA])
+        if force_action and es_api and llm_turno.tools:
+            llm_turno = llm_turno.con_tools([t for t in llm_turno.tools if t["function"]["name"] not in _TOOLS_LECTURA])
         if guided:
             from services.local_actions import esquema, ACCIONES_DE_PROGRESO, ACCIONES_NUCLEO
             schema = esquema(ACCIONES_DE_PROGRESO if force_action else ACCIONES_NUCLEO)
@@ -1959,7 +2002,14 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                 if last_user >= 0:
                     msgs = [message for i, message in enumerate(msgs) if i != last_user] + [msgs[last_user]]
             msgs = [*msgs, {"role": "system", "content": instruction}]
-        msgs = preparar_contexto(msgs, context, output, tools=llm_turno.tools if es_api else None, objetivo=objetivo_contextual)
+        if gestor_contexto is not None:
+            msgs = gestor_contexto.preparar(
+                msgs, tools=llm_turno.tools if es_api else None,
+                objetivo=objetivo_contextual)
+        else:
+            msgs = preparar_contexto(msgs, context, output,
+                                     tools=llm_turno.tools if es_api else None,
+                                     objetivo=objetivo_contextual)
         lc = msgs if es_api else [_dict_a_langchain(x) for x in msgs]
         def complete(result):
             if guided:
@@ -2037,6 +2087,7 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             objetivo=objetivo_contextual, debe_detenerse=debe_detenerse,
             max_pasos=max_pasos, generar_alterno=_generar_alterno,
             es_api=es_api, es_codigo=bool(es_tecnico and requiere_cambios is not False),
+            gestor_contexto=gestor_contexto,
             revisar_visual_cb=revisar_visual_cb if ajustes["revision_visual"] else None)
     finally:
         # No dejar servidores/procesos huérfanos al terminar el turno.
@@ -2159,7 +2210,9 @@ def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None,
             result.tool_calls = [{'partial': True}]
         return result
 
-    return completar_generacion(once, mensajes, stopped, al_reintentar=ajustar if api else None,
+    return completar_generacion(once, mensajes, stopped,
+                                intentos=6 if api else 3,
+                                al_reintentar=ajustar if api else None,
                                 parcial_como_asistente=not api)
 
 

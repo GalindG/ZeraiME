@@ -679,10 +679,27 @@ def _h_buscar_web(p):
 
 
 def _h_leer_web(p):
-    from services.web_search import _extraer_texto_pagina_con_titulo
     url = (p.get("url") or "").strip()
     if not url:
         return "ERROR: falta 'url'."
+    try:
+        from model.config_manager import cargar_configuracion
+        from model.provider_config import api_disponible, obtener_config_api
+        config = cargar_configuracion()
+        rol = ("codigo" if config.get("modo_api_codigo")
+               else "chat" if config.get("modo_api_chat") else None)
+        if rol:
+            perfil = obtener_config_api(rol)
+            if api_disponible(perfil):
+                from services.web_summarizer import WebSummarizer
+                from utils.workspace import ruta_base
+                resumen = WebSummarizer(
+                    perfil, workspace=ruta_base(),
+                    objetivo=config.get("_objetivo_actual") or url).extraer(url)
+                return resumen.para_historial()
+    except Exception as exc:
+        print(f"[WEB] extracción aislada no disponible: {type(exc).__name__}")
+    from services.web_search import _extraer_texto_pagina_con_titulo
     titulo, texto = _extraer_texto_pagina_con_titulo(url)
     if not texto:
         return f"ERROR: no pude extraer texto de {url}"
@@ -727,6 +744,33 @@ def _h_buscar_imagenes(p):
     lineas.append("Ãšsalas como GUÃA de arte (paleta, formas, composiciÃ³n, "
                   "iluminaciÃ³n) para lo que construyas.")
     return "\n".join(lineas)
+
+
+def _h_leer_cache(p):
+    from services.context_manager import GestorContexto
+    from utils.workspace import ruta_base
+    gestor = GestorContexto(workspace=ruta_base())
+    return gestor.leer_cache(p.get("id", ""), p.get("offset", 1),
+                             p.get("limit", 200))
+
+
+def _h_cargar_categoria(p):
+    from services.run_context import actual
+    from services.tools import registro
+    from services.tools.categorias import (CATEGORIAS, normalizar_categoria,
+                                           todas_las_categorias)
+    categoria = normalizar_categoria(p.get("nombre") or p.get("categoria"))
+    if categoria not in CATEGORIAS:
+        return ("ERROR: categoría desconocida. Disponibles: "
+                + ", ".join(todas_las_categorias()))
+    run = actual()
+    if run:
+        extras = run.config.setdefault("_categorias_extra", [])
+        if categoria not in extras:
+            extras.append(categoria)
+    return (f"Categoría '{categoria}' activa para el siguiente turno.\n"
+            "HERRAMIENTAS DISPONIBLES:\n"
+            + registro.catalogo_texto([categoria]))
 
 
 # ------------------------------------------------------------------- plan
@@ -865,7 +909,7 @@ def _h_procesos(p):
                 psutil.ZombieProcess):
             continue
     if not filas:
-        return ("No encontrÃ© procesos abiertos"
+        return ("No encontré procesos abiertos"
                 + (f" que coincidan con '{filtro}'." if filtro else "."))
     filas.sort(reverse=True)
     lineas = [f"{pid:>7} | {mem:>6} MB | {cpu:>5.1f}% | {nom}"
@@ -1284,6 +1328,15 @@ def registrar_catalogo():
                    ("imagenes", "referencias", "image_search"),
                    riesgo="auto"))
 
+    registrar(Tool("leer_cache", "Lee por rangos una salida grande guardada "
+                                 "en cache/tool_outputs o cache/web.",
+                   _h_leer_cache, {"id": E, "offset": O, "limit": O},
+                   ("cache", "leer_salida"), riesgo="auto"))
+    registrar(Tool("cargar_categoria",
+                   "Activa una categoría adicional de herramientas "
+                   "(archivos, codigo, web, documentos, sistema, memoria).",
+                   _h_cargar_categoria, {"nombre": E},
+                   ("categoria", "tools_categoria"), riesgo="auto"))
     registrar(Tool("plan", "Crea/actualiza el plan (checklist). Por defecto "
                            "FUSIONA con el plan existente; usa accion: "
                            "reemplazar para uno nuevo o accion: eliminar para "

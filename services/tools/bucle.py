@@ -2608,7 +2608,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                    debe_detenerse=None, pedir_permiso=None, plan: Plan = None,
                    objetivo: str = "", generar_alterno=None,
                    presupuesto=None, es_api: bool = False,
-                   revisar_visual_cb=None, es_codigo=None) -> dict:
+                   revisar_visual_cb=None, es_codigo=None,
+                   gestor_contexto=None) -> dict:
     """Ejecuta el bucle. Devuelve {respuesta, pasos, plan, eventos, agotado, archivos}.
 
     ``generar_alterno``: canal opcional con OTRA temperatura para los reintentos
@@ -2871,6 +2872,15 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                 break
             except Exception as e:
                 ultimo_error_gen = e
+                from services.api_client import ErrorContexto
+                if isinstance(e, ErrorContexto) and gestor_contexto is not None:
+                    try:
+                        compactado = gestor_contexto.preparar(
+                            scratch, tools=None, objetivo=objetivo, forzar=True)
+                        scratch[:] = compactado
+                        tr.aviso("Contexto de entrada compactado; reintentando la llamada.", paso)
+                    except Exception as exc_ctx:
+                        tr.aviso(f"No se pudo compactar el contexto: {exc_ctx}", paso)
                 transitorio = getattr(e, "reintentable", _es_error_de_conexion(e))
                 if not transitorio or intento_gen == 3:
                     break
@@ -3274,6 +3284,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             except Exception as e:
                 res = f"ERROR: {e}"
             res_str = str(res)
+            if gestor_contexto is not None:
+                res_str = gestor_contexto.limitar_salida(nombre, params, res_str)
             ok = res.ok if hasattr(res, "ok") else _tool_resultado_ok(nombre, res_str)
             tr.tool_fin(nombre, ok, res_str, time.monotonic() - t0, paso)
             if nombre == "ui_escritorio":

@@ -20,6 +20,13 @@ class ErrorAPI(Exception):
         self.reintentable = status_code is None or status_code == 429 or status_code >= 500
 
 
+class ErrorContexto(ErrorAPI):
+    """La entrada superó la ventana del proveedor; requiere compactar."""
+    def __init__(self, message, status_code=400):
+        super().__init__(message, status_code)
+        self.reintentable = True
+
+
 def convertir_mensajes(mensajes):
     salida = []
     for mensaje in mensajes or []:
@@ -112,9 +119,19 @@ class ClienteAPIOnline:
             detail = (response.json().get("error") or {}).get("message", "")
         except Exception:
             detail = (getattr(response, "text", "") or "")[:200]
-        if self.api_key:
+        bajo = str(detail).lower()
+        if self.api_key and len(str(self.api_key)) >= 8:
             detail = str(detail).replace(self.api_key, "[credencial]")
-        return ErrorAPI(f"La API respondió {response.status_code}: {detail}", response.status_code)
+        mensaje = f"La API respondió {response.status_code}: {detail}"
+        patrones = (
+            "context length", "context_length", "maximum context",
+            "too many tokens", "prompt is too long", "input is too long",
+            "reduce the length", "request too large", "context window",
+            "exceeds the maximum", "maximum number of tokens",
+        )
+        if response.status_code in (400, 413) and any(p in bajo for p in patrones):
+            return ErrorContexto(mensaje, response.status_code)
+        return ErrorAPI(mensaje, response.status_code)
 
     def invoke(self, mensajes, *, parametros_peticion=None):
         response = None

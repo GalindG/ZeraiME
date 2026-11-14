@@ -120,17 +120,26 @@ def todos() -> list:
     return list(_REGISTRO.values())
 
 
-def catalogo_texto() -> str:
+def _filtrar(categorias=None):
+    if categorias is None:
+        return list(_REGISTRO.values())
+    from services.tools.categorias import nombres_para
+    permitidos = nombres_para(categorias)
+    return [t for t in _REGISTRO.values() if t.nombre in permitidos]
+
+
+def catalogo_texto(categorias=None) -> str:
     """Una línea por tool para el prompt (compacto)."""
     lineas = []
-    for t in _REGISTRO.values():
+    for t in _filtrar(categorias):
         params = ", ".join((t.params or {}).keys())
-        lineas.append(f"- {t.nombre}({params}): {t.descripcion}")
+        descripcion = str(t.descripcion or "").split("\n", 1)[0][:220]
+        lineas.append(f"- {t.nombre}({params}): {descripcion}")
     return "\n".join(lineas)
 
 
-def esquemas_nativos() -> list:
-    return [t.esquema_json() for t in _REGISTRO.values()]
+def esquemas_nativos(categorias=None) -> list:
+    return [t.esquema_json() for t in _filtrar(categorias)]
 
 
 _catalog_lock = threading.RLock()

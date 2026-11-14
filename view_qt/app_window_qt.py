@@ -2022,6 +2022,7 @@ class ZeraiApp(QObject):
         adjunto = self._preparar_adjuntos(adjuntos, "codigo" if es_codigo else "chat") if adjuntos else ""
         cfg = dict(self.config)
         cfg["_interaccion"] = modo
+        cfg["_objetivo_actual"] = texto
         cfg["_adjuntos_descripcion"] = adjunto
         cfg["_adjuntos_imagenes"] = [
             str(r) for r in (adjuntos or [])

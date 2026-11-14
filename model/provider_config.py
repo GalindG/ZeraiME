@@ -34,7 +34,18 @@ def _normalizar(profile):
     if not p["modelo_chat"] or not p["modelo_codigo"]:
         raise ValueError("Indica los modelos de chat y código")
     p["requiere_clave"] = bool(p.get("requiere_clave", not es_endpoint_local(url)))
-    for name, default, minimum, maximum in (("max_tokens", 8192, 128, 262144), ("context_window", 32768, 2048, 2000000), ("timeout", 180, 5, 1800)):
+    # Perfiles antiguos: 32K/8K era el default histórico, no una elección real.
+    # DeepSeek documenta 1M de contexto y 384K de salida máxima para sus modelos
+    # actuales. Se migra solo el default antiguo; un valor distinto se respeta.
+    if (p.get("context_window") in (None, 32768)
+            and p.get("max_tokens") in (None, 8192)
+            and "contexto" not in p):
+        p["context_window"] = 1000000
+        p["max_tokens"] = 65536
+    for name, default, minimum, maximum in (
+            ("max_tokens", 65536, 128, 384000),
+            ("context_window", 1000000, 2048, 2000000),
+            ("timeout", 180, 5, 1800)):
         try:
             p[name] = int(p.get(name, default))
         except (TypeError, ValueError) as exc:
@@ -51,6 +62,16 @@ def _normalizar(profile):
     p["token_param"] = p.get("token_param", "max_tokens")
     if p["token_param"] not in {"max_tokens", "max_completion_tokens"}:
         raise ValueError("Parámetro de tokens no compatible")
+    contexto = dict(p.get("contexto") or {})
+    contexto.setdefault("reserva_salida", min(p["max_tokens"], 65536))
+    contexto.setdefault("umbral_compactacion", 0.78)
+    contexto.setdefault("limite_salida_tool", 8000)
+    contexto.setdefault("tokens_salida_protegidos", 40000)
+    contexto.setdefault("max_resumen", 2000)
+    contexto.setdefault("turnos_resumen_incremental", 6)
+    contexto.setdefault("mensajes_recientes", 10)
+    contexto.setdefault("tokens_imagen", 1024)
+    p["contexto"] = contexto
     return p
 
 
