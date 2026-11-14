@@ -50,18 +50,23 @@ class Globo(QWidget):
         self.raise_()
 
 
+_EXTENSIONES_IMAGEN = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
+
+
 class AvatarQt(QWidget):
     clic = Signal()
     doble_clic = Signal()
     clic_derecho = Signal()
     geometria = Signal()
     hover = Signal(bool)
+    archivos_soltados = Signal(list)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAcceptDrops(True)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         self.label = QLabel()
@@ -364,6 +369,34 @@ class AvatarQt(QWidget):
             self.guardar_pos()
             self.clic.emit()
         super().mouseReleaseEvent(e)
+
+    def _rutas_imagenes(self, mime):
+        if not mime.hasUrls():
+            return []
+        return [u.toLocalFile() for u in mime.urls()
+                if u.isLocalFile()
+                and Path(u.toLocalFile()).suffix.lower() in _EXTENSIONES_IMAGEN]
+
+    def dragEnterEvent(self, e):
+        if self._rutas_imagenes(e.mimeData()):
+            e.acceptProposedAction()
+        else:
+            e.ignore()
+
+    def dragMoveEvent(self, e):
+        if self._rutas_imagenes(e.mimeData()):
+            e.acceptProposedAction()
+        else:
+            e.ignore()
+
+    def dropEvent(self, e):
+        rutas = self._rutas_imagenes(e.mimeData())
+        if not rutas:
+            e.ignore()
+            return
+        e.acceptProposedAction()
+        self.gesto("exito")
+        self.archivos_soltados.emit(rutas)
 
     def mouseDoubleClickEvent(self, e):
         if e.button() == Qt.LeftButton:

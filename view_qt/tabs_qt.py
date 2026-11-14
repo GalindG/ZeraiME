@@ -669,6 +669,7 @@ class PanelChat(_PanelBase):
     enviar_imagen = Signal(str)
     buscador_archivos = Signal()
     depurador = Signal()
+    adjuntos_cambiados = Signal(object)
     proyecto_cambiado = Signal(str)
     acciones = Signal()
 
@@ -860,10 +861,27 @@ class PanelChat(_PanelBase):
         rutas, _ = QFileDialog.getOpenFileNames(
             self, "Adjuntar archivos", "",
             "Todos (*.pdf *.docx *.xlsx *.md *.txt *.csv *.json *.png *.jpg *.jpeg *.gif *.webp *.bmp *.py *.js *.html);;")
-        for r in rutas:
+        self.agregar_adjuntos(rutas)
+
+    def adjuntos_actuales(self):
+        return list(self._adjuntos)
+
+    def agregar_adjuntos(self, rutas):
+        for r in rutas or []:
             if r not in self._adjuntos and len(self._adjuntos) < 8:
                 self._adjuntos.append(r)
         self._render_chips()
+        self.adjuntos_cambiados.emit(list(self._adjuntos))
+
+    def quitar_adjunto_ruta(self, ruta):
+        self._adjuntos = [r for r in self._adjuntos if r != ruta]
+        self._render_chips()
+        self.adjuntos_cambiados.emit(list(self._adjuntos))
+
+    def limpiar_adjuntos(self):
+        self._adjuntos = []
+        self._render_chips()
+        self.adjuntos_cambiados.emit([])
 
     def _render_chips(self):
         if not self._adjuntos:
@@ -876,6 +894,7 @@ class PanelChat(_PanelBase):
         if 0 <= i < len(self._adjuntos):
             self._adjuntos.pop(i)
             self._render_chips()
+            self.adjuntos_cambiados.emit(list(self._adjuntos))
 
     def _refrescar_sesiones(self):
         from services.tools import cache_proyecto
@@ -974,6 +993,7 @@ class PanelChat(_PanelBase):
         adj = list(self._adjuntos)
         self._adjuntos = []
         self._render_chips()
+        self.adjuntos_cambiados.emit([])
         self._ultimo_user = texto
         if texto:
             self.append_user(texto)

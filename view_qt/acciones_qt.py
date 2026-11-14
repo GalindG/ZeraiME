@@ -368,7 +368,9 @@ class DialogoDocumento(_DialogoBase):
         _, archivo = self.TIPOS.get(tipo, ("pdf", "documento.pdf"))
         actual = Path(self.ruta.text())
         self.ruta.setText(str(actual.with_name(archivo)))
-        self.fila_imagenes.setVisible(tipo in ("PDF simple", "PDF con LaTeX"))
+        self.fila_imagenes.setVisible(tipo in (
+            "PDF simple", "PDF con LaTeX", "Word", "PowerPoint"))
+        self._actualizar_imagenes()
 
     def _elegir_imagenes(self):
         rutas, _ = QFileDialog.getOpenFileNames(
@@ -385,7 +387,11 @@ class DialogoDocumento(_DialogoBase):
 
     def _actualizar_imagenes(self):
         if not self.imagenes:
-            self.lbl_imagenes.setText("Sin imágenes (logo.png irá a la portada)")
+            tipo = self.tipo.currentText()
+            pista = ("logo.png irá a la portada"
+                     if tipo in ("PDF simple", "PDF con LaTeX")
+                     else "se insertarán en el documento")
+            self.lbl_imagenes.setText(f"Sin imágenes ({pista})")
             return
         self.lbl_imagenes.setText("Imágenes: " + ", ".join(
             Path(r).name for r in self.imagenes))
@@ -404,9 +410,13 @@ class DialogoDocumento(_DialogoBase):
         secciones = _secciones(texto)
         from services.tareas_documentos import (_clasificar_imagenes,
                                                 _insertar_imagenes)
-        es_pdf = tipo in ("PDF simple", "PDF con LaTeX")
+        usa_imagenes = tipo in ("PDF simple", "PDF con LaTeX", "Word",
+                                "PowerPoint")
         logo, contenido_imgs = _clasificar_imagenes(
-            self.imagenes if es_pdf else [])
+            self.imagenes if usa_imagenes else [])
+        if tipo in ("Word", "PowerPoint") and logo:
+            contenido_imgs.insert(0, logo)
+            logo = None
         if contenido_imgs:
             _insertar_imagenes(secciones, contenido_imgs)
         self.btn.setEnabled(False)

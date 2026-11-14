@@ -31,7 +31,8 @@ class QtCompactoTests(TestCase):
         for ventana, _ in self.z.cajones.values():
             ventana.close()
         for ventana in (self.z.quick, self.z.burbuja, self.z.avatar, self.z.maestro,
-                        self.z.overlay, self.z.personalizar, self.z.avatar.globo):
+                        self.z.overlay, self.z.personalizar, self.z.adjuntos_ventana,
+                        self.z.avatar.globo):
             ventana.close()
             ventana.deleteLater()
         self.z.deleteLater()
@@ -114,6 +115,29 @@ class QtCompactoTests(TestCase):
 
     def test_ventana_maestra_usa_el_icono_de_zeraime(self):
         self.assertFalse(self.z.maestro.windowIcon().isNull())
+
+    def test_imagenes_soltadas_en_avatar_abren_ventana_adjunta(self):
+        import tempfile
+        from pathlib import Path
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as td:
+            logo = Path(td, "logo.png")
+            rio = Path(td, "rio.png")
+            Image.new("RGB", (32, 32), "blue").save(logo)
+            Image.new("RGB", (32, 32), "green").save(rio)
+            with patch.object(self.z.avatar, "gesto") as gesto:
+                self.z._soltar_archivos_avatar([str(logo), str(rio)])
+            panel = self.z.cajones["chat"][1]
+            self.assertEqual(panel.adjuntos_actuales(), [str(logo), str(rio)])
+            self.assertEqual(self.z.adjuntos_ventana.rutas,
+                             [str(logo), str(rio)])
+            self.assertTrue(self.z.adjuntos_ventana.isVisible())
+            gesto.assert_called_with("exito")
+            self.z._quitar_adjunto_avatar(str(logo))
+            self.assertEqual(panel.adjuntos_actuales(), [str(rio)])
+            self.assertEqual(self.z.adjuntos_ventana.rutas, [str(rio)])
+            self.z._vaciar_adjuntos()
+            self.assertFalse(self.z.adjuntos_ventana.isVisible())
 
     def test_personalizar_devuelve_el_avatar_a_su_posicion_anterior(self):
         self.z._seg_timer.stop()

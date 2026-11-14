@@ -22,7 +22,7 @@ def _texto(valor):
 
 def crear_word(ruta, titulo="Documento", secciones=None, autor=""):
     from docx import Document
-    from docx.shared import Pt
+    from docx.shared import Inches, Pt
     destino = resolver_salida(ruta)
     doc = Document()
     doc.core_properties.title = titulo
@@ -50,9 +50,16 @@ def crear_word(ruta, titulo="Documento", secciones=None, autor=""):
                 for i, fila in enumerate(filas):
                     for j, valor in enumerate(fila):
                         tabla.cell(i, j).text = _texto(valor)
+        imagenes = list(sec.get("imagenes") or [])
         if sec.get("imagen"):
+            imagenes.insert(0, sec["imagen"])
+        for imagen in imagenes:
+            ruta_img = imagen.get("ruta") if isinstance(imagen, dict) else imagen
+            if not ruta_img:
+                continue
             try:
-                doc.add_picture(str(resolver_entrada(sec["imagen"])))
+                doc.add_picture(str(resolver_entrada(ruta_img)),
+                                width=Inches(5.5))
             except Exception:
                 pass
     doc.save(destino)
@@ -82,10 +89,22 @@ def crear_pptx(ruta, titulo="Presentación", slides=None, autor=""):
             p = cuerpo.paragraphs[0] if i == 0 else cuerpo.add_paragraph()
             p.text = _texto(item)
             p.level = 0
+        imagenes = list(sec.get("imagenes") or [])
         if sec.get("imagen"):
+            imagenes.insert(0, sec["imagen"])
+        for indice, imagen in enumerate(imagenes):
+            ruta_img = imagen.get("ruta") if isinstance(imagen, dict) else imagen
+            if not ruta_img:
+                continue
             try:
-                slide.shapes.add_picture(str(resolver_entrada(sec["imagen"])),
-                                         Inches(1), Inches(2), width=Inches(6))
+                if len(imagenes) == 1:
+                    left, top, ancho = Inches(1), Inches(2), Inches(6)
+                else:
+                    left = Inches(0.6 + (indice % 2) * 4.3)
+                    top = Inches(1.5 + (indice // 2) * 1.8)
+                    ancho = Inches(3.7)
+                slide.shapes.add_picture(str(resolver_entrada(ruta_img)),
+                                         left, top, width=ancho)
             except Exception:
                 pass
     prs.save(destino)

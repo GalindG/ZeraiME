@@ -23,6 +23,7 @@ from view_qt import acrilico_qt
 from view_qt import paleta_qt
 from view_qt.ventana_qt import VentanaAero
 from view_qt.avatar_qt import AvatarQt
+from view_qt.adjuntos_qt import VentanaAdjuntos
 from view_qt.tabs_qt import PanelGeneral, PanelProgramas, PanelChat
 
 CAJON_COMPACTO = (308, 370)
@@ -245,6 +246,13 @@ class ZeraiApp(QObject):
         chatp.depurador.connect(self._depurador)
         chatp.proyecto_cambiado.connect(self._proyecto_chat)
         chatp.acciones.connect(lambda: self._menu_acciones(chatp.btn_menu_sup))
+
+        self.adjuntos_ventana = VentanaAdjuntos(self.nombre_tema)
+        self.adjuntos_ventana.quitar.connect(self._quitar_adjunto_avatar)
+        self.adjuntos_ventana.agregar.connect(self._agregar_adjuntos_avatar)
+        self.adjuntos_ventana.vaciar.connect(self._vaciar_adjuntos)
+        chatp.adjuntos_cambiados.connect(self._actualizar_adjuntos_ventana)
+        self.avatar.archivos_soltados.connect(self._soltar_archivos_avatar)
 
         self._construir_quick()
         self._construir_personalizar()
@@ -1428,11 +1436,63 @@ class ZeraiApp(QObject):
     def _recolocar_quick(self):
         if hasattr(self, "quick") and self.quick.isVisible() and self._quick_anclado:
             self.quick.move(*self._junto_avatar())
+        if (hasattr(self, "adjuntos_ventana")
+                and self.adjuntos_ventana.isVisible()):
+            self.adjuntos_ventana.move(
+                *self._junto_avatar(self.adjuntos_ventana))
         if self.burbuja.isVisible():
             if self.avatar.isVisible():
                 self.burbuja.move(*self._junto_burbuja())
             else:
                 self._cerrar_burbuja()
+
+    def _filtrar_imagenes(self, rutas):
+        imagenes = []
+        for ruta in rutas or []:
+            try:
+                p = Path(str(ruta))
+                if p.is_file() and p.suffix.lower() in (
+                        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"):
+                    imagenes.append(str(p))
+            except OSError:
+                pass
+        return imagenes
+
+    def _soltar_archivos_avatar(self, rutas):
+        self._agregar_adjuntos_avatar(rutas)
+        self.avatar.gesto("exito")
+
+    def _agregar_adjuntos_avatar(self, rutas):
+        imagenes = self._filtrar_imagenes(rutas)
+        if imagenes:
+            self.cajones["chat"][1].agregar_adjuntos(imagenes)
+
+    def _quitar_adjunto_avatar(self, ruta):
+        self.cajones["chat"][1].quitar_adjunto_ruta(ruta)
+
+    def _vaciar_adjuntos(self):
+        self.cajones["chat"][1].limpiar_adjuntos()
+
+    def _colocar_adjuntos(self):
+        if not hasattr(self, "adjuntos_ventana"):
+            return
+        self.adjuntos_ventana.move(
+            *self._junto_avatar(self.adjuntos_ventana))
+
+    def _actualizar_adjuntos_ventana(self, rutas):
+        if not hasattr(self, "adjuntos_ventana"):
+            return
+        imagenes = self._filtrar_imagenes(rutas)
+        antes = set(self.adjuntos_ventana.rutas)
+        self.adjuntos_ventana.set_rutas(imagenes)
+        if not imagenes:
+            return
+        self._colocar_adjuntos()
+        if set(imagenes) - antes:
+            self.adjuntos_ventana.animar_entrada()
+        else:
+            self.adjuntos_ventana.show()
+            self.adjuntos_ventana.raise_()
 
     def _lado_libre(self, w):
         scr = w.screen().availableGeometry()
@@ -1614,8 +1674,12 @@ class ZeraiApp(QObject):
         if self.avatar.isVisible():
             self.avatar.hide()
             self._cerrar_burbuja()
+            self.adjuntos_ventana.hide()
         else:
             self.avatar.show()
+            if self.adjuntos_ventana.rutas:
+                self._actualizar_adjuntos_ventana(
+                    self.cajones["chat"][1].adjuntos_actuales())
 
     def _toggle_escucha(self):
         self._set_escucha(not getattr(self, "_escucha_activa", False))
@@ -1760,11 +1824,17 @@ class ZeraiApp(QObject):
         self.avatar.setVisible(avatar_vis)
         if not avatar_vis:
             self._cerrar_burbuja()
+            self.adjuntos_ventana.hide()
+        elif self.adjuntos_ventana.rutas:
+            self._actualizar_adjuntos_ventana(
+                self.cajones["chat"][1].adjuntos_actuales())
 
     def _trans(self, val):
         self.config["transparencia"] = val / 100.0
         guardar_configuracion(self.config)
-        for w in [self.maestro, self.quick, self.personalizar, self.burbuja] + [v for v, _ in self.cajones.values()]:
+        for w in ([self.maestro, self.quick, self.personalizar, self.burbuja,
+                   self.adjuntos_ventana]
+                  + [v for v, _ in self.cajones.values()]):
             acrilico_qt.preparar_nativa(w, w.claro)
 
     def aplicar_tema(self, nombre):
@@ -1779,7 +1849,9 @@ class ZeraiApp(QObject):
         M.set_tema(nombre)
         QApplication.instance().setStyleSheet(M.qss(nombre))
         t = M.tok(nombre)
-        for w in [self.maestro, self.quick, self.personalizar, self.burbuja] + [v for v, _ in self.cajones.values()]:
+        for w in ([self.maestro, self.quick, self.personalizar, self.burbuja,
+                   self.adjuntos_ventana]
+                  + [v for v, _ in self.cajones.values()]):
             w.set_tema(nombre)
         c = M._c(t["master_a"])
         self.maestro._vidrio = (c.red(), c.green(), c.blue())

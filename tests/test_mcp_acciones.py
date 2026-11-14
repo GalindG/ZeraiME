@@ -46,6 +46,18 @@ class MenuMcpTests(TestCase):
             z.deleteLater()
             self.app.processEvents()
 
+    def test_dialogo_documento_ofrece_imagenes_en_word_y_powerpoint(self):
+        from view_qt.acciones_qt import DialogoDocumento
+        d = DialogoDocumento("PDF simple")
+        self.assertFalse(d.fila_imagenes.isHidden())
+        d.tipo.setCurrentText("Word")
+        self.assertFalse(d.fila_imagenes.isHidden())
+        d.tipo.setCurrentText("PowerPoint")
+        self.assertFalse(d.fila_imagenes.isHidden())
+        d.tipo.setCurrentText("Excel")
+        self.assertTrue(d.fila_imagenes.isHidden())
+        d.close()
+
     def test_dialogo_documento_pasa_imagenes_al_pdf(self):
         from PIL import Image
         from view_qt.acciones_qt import DialogoDocumento
@@ -132,6 +144,31 @@ class DocumentosMcpTests(TestCase):
         with patch("services.tools.avanzado.permitido", return_value=True):
             unido = conversor.unir_pdfs([pdf, self.base / "a_img.pdf"], self.base / "unido.pdf")
         self.assertTrue(unido.exists())
+
+    def test_word_y_pptx_incluyen_imagenes(self):
+        import zipfile
+        from PIL import Image
+        from services.tools import documentos
+        logo = self.base / "logo.png"
+        rio = self.base / "rio.png"
+        Image.new("RGB", (90, 60), "blue").save(logo)
+        Image.new("RGB", (90, 60), "green").save(rio)
+        secciones = [{
+            "titulo": "Información",
+            "texto": "Texto",
+            "imagen": str(logo),
+            "imagenes": [{"ruta": str(rio)}],
+        }]
+        docx = documentos.crear_word(self.base / "img.docx", "Doc", secciones,
+                                     "Autor")
+        pptx = documentos.crear_pptx(self.base / "img.pptx", "Doc", secciones,
+                                     "Autor")
+        with zipfile.ZipFile(docx) as z:
+            self.assertGreaterEqual(len([n for n in z.namelist()
+                                         if n.startswith("word/media/")]), 2)
+        with zipfile.ZipFile(pptx) as z:
+            self.assertGreaterEqual(len([n for n in z.namelist()
+                                         if n.startswith("ppt/media/")]), 2)
 
     def test_latex_si_esta_disponible(self):
         from services.tools import latex_pdf

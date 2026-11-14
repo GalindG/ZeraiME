@@ -33,7 +33,8 @@ class QtAgenteTests(TestCase):
         for ventana, _ in self.z.cajones.values():
             ventana.close()
         for ventana in (self.z.quick, self.z.burbuja, self.z.avatar, self.z.maestro,
-                        self.z.overlay, self.z.personalizar, self.z.avatar.globo):
+                        self.z.overlay, self.z.personalizar, self.z.adjuntos_ventana,
+                        self.z.avatar.globo):
             ventana.close()
             ventana.deleteLater()
         self.z.deleteLater()
