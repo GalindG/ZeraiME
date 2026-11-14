@@ -162,6 +162,8 @@ class GestorContexto:
         self._resumen = ""
         self._firma_resumen = ""
         self._turnos = 0
+        self._factor = 1.0
+        self._ultimo_estimado = 0
         self._cache_root = Path(self.workspace) / "cache"
         self._estado_path = (self._cache_root / "context"
                              / self._sid_seguro() / "estado.json")
@@ -198,6 +200,7 @@ class GestorContexto:
             self._resumen = str(datos.get("resumen") or "")
             self._firma_resumen = str(datos.get("firma") or "")
             self._turnos = int(datos.get("turnos") or 0)
+            self._factor = float(datos.get("factor") or 1.0)
 
     def _guardar_estado(self):
         try:
@@ -206,6 +209,7 @@ class GestorContexto:
                 "resumen": self._resumen,
                 "firma": self._firma_resumen,
                 "turnos": self._turnos,
+                "factor": self._factor,
                 "actualizado": time.time(),
             }, ensure_ascii=False, indent=2), encoding="utf-8")
         except OSError:
@@ -240,25 +244,35 @@ class GestorContexto:
         self._turnos = 0
         self._guardar_estado()
 
+    def _t(self, value):
+        return max(1, int(estimar_tokens(value) * self._factor))
+
     def registrar_usage(self, usage):
-        """Registra tokens reales devueltos por la API para calibrar el gasto."""
+        """Registra tokens reales y calibra el estimador para el siguiente turno."""
         usage = dict(usage or {})
         if not usage:
             return
+        real = int(usage.get("prompt_tokens") or 0)
+        if real > 0 and self._ultimo_estimado > 0:
+            ratio = real / max(1, self._ultimo_estimado)
+            nuevo = 0.8 * self._factor + 0.2 * ratio
+            self._factor = min(1.5, max(0.5, nuevo))
+            self._guardar_estado()
         self.evento("usage",
-                    tokens=usage.get("prompt_tokens"),
+                    tokens=real,
                     antes=usage.get("prompt_cache_hit_tokens"),
                     despues=usage.get("prompt_cache_miss_tokens"),
-                    motivo=f"completion={usage.get('completion_tokens', 0)}")
+                    motivo=f"completion={usage.get('completion_tokens', 0)} "
+                           f"factor={self._factor:.2f}")
 
     def medir(self, mensajes, tools=None):
-        system = sum(estimar_tokens(m) for m in mensajes
+        system = sum(self._t(m) for m in mensajes
                      if isinstance(m, dict) and m.get("role") == "system")
-        tool_results = sum(estimar_tokens(m) for m in mensajes
+        tool_results = sum(self._t(m) for m in mensajes
                            if isinstance(m, dict) and m.get("role") == "tool")
-        resto = sum(estimar_tokens(m) for m in mensajes
+        resto = sum(self._t(m) for m in mensajes
                     if not isinstance(m, dict) or m.get("role") not in ("system", "tool"))
-        tools_tokens = estimar_tokens(tools or [])
+        tools_tokens = self._t(tools or [])
         return {
             "fija": system + tools_tokens,
             "tools": tools_tokens,
@@ -272,7 +286,7 @@ class GestorContexto:
         return max(512, int(self.politica.ventana
                             * self.politica.umbral_compactacion)
                    - self.politica.reserva_salida
-                   - estimar_tokens(tools or []) - 256)
+                   - self._t(tools or []) - 256)
 
     def _grupos_recientes(self, mensajes, n):
         """Corta por grupos para no separar assistant.tool_calls de sus tools."""
@@ -421,7 +435,8 @@ class GestorContexto:
         if not mensajes:
             return mensajes
         self._turnos += 1
-        before = sum(estimar_tokens(m) for m in mensajes) + estimar_tokens(tools or [])
+        before = sum(self._t(m) for m in mensajes) + self._t(tools or [])
+        self._ultimo_estimado = before
         limite = self.limite_entrada(tools)
         incremental = (not forzar
                        and self._turnos % max(1, self.politica.turnos_resumen_incremental) == 0
@@ -465,8 +480,8 @@ class GestorContexto:
             })
         resultado.extend(recientes)
         # Si aún no cabe, recortar el resumen y descartar grupos antiguos.
-        while (sum(estimar_tokens(m) for m in resultado)
-               + estimar_tokens(tools or []) > limite and len(resultado) > 3):
+        while (sum(self._t(m) for m in resultado)
+               + self._t(tools or []) > limite and len(resultado) > 3):
             if resumen:
                 resumen = _recortar_texto(resumen, max(400, self.politica.max_resumen // 2))
                 for m in resultado:

@@ -6,7 +6,8 @@ import threading
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QComboBox, QScrollArea, QSizePolicy, QMessageBox)
+                               QLineEdit, QComboBox, QScrollArea, QSizePolicy,
+                               QMessageBox, QInputDialog, QProgressBar)
 
 from services.mcp import assistant, catalog, config, discovery, installer, manager, store
 from view_qt import motor_aero as M
@@ -15,6 +16,7 @@ from view_qt import motor_aero as M
 class PanelMCP(QWidget):
     resultado = Signal(str)
     refrescar = Signal()
+    progreso = Signal(bool, str)
 
     def __init__(self, nombre, parent=None):
         super().__init__(parent)
@@ -23,6 +25,7 @@ class PanelMCP(QWidget):
         self._t = t
         self.resultado.connect(self._mostrar_resultado)
         self.refrescar.connect(self._refrescar)
+        self.progreso.connect(self._set_progreso)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(3, 3, 3, 3)
         lay.setSpacing(5)
@@ -50,6 +53,12 @@ class PanelMCP(QWidget):
         self.lbl_resultado.setWordWrap(True)
         self.lbl_resultado.setStyleSheet("font-size:10px;")
         lay.addWidget(self.lbl_resultado)
+        self.barra = QProgressBar()
+        self.barra.setRange(0, 0)
+        self.barra.setTextVisible(False)
+        self.barra.setFixedHeight(5)
+        self.barra.hide()
+        lay.addWidget(self.barra)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -114,6 +123,12 @@ class PanelMCP(QWidget):
         b_upd = M.BotonGel("Actualizar", self._t["tab"], alto=22)
         b_upd.clicked.connect(lambda _=False, e=entry: self._actualizar(e))
         h.addWidget(b_upd)
+        b_logs = M.BotonGel("Logs", self._t["tab"], alto=22)
+        b_logs.clicked.connect(lambda _=False, e=entry: self._logs(e))
+        h.addWidget(b_logs)
+        b_env = M.BotonGel("Variables", self._t["tab"], alto=22)
+        b_env.clicked.connect(lambda _=False, e=entry: self._variables(e))
+        h.addWidget(b_env)
         b_tools = M.BotonGel("Ver tools", self._t["tab"], alto=22)
         b_tools.clicked.connect(lambda _=False, e=entry: self._ver_tools(e))
         h.addWidget(b_tools)
@@ -248,9 +263,14 @@ class PanelMCP(QWidget):
                     "Falta " + ", ".join(faltan) + " para este MCP.\n"
                     "¿Instalarlo ahora?") != QMessageBox.Yes:
                 return
-        self.lbl_estado.setText("Instalando MCP…")
+        self.progreso.emit(True, "Instalando MCP…")
         threading.Thread(target=self._trabajo_instalar, args=(candidato,),
                          daemon=True).start()
+
+    def _set_progreso(self, activo, texto=""):
+        self.barra.setVisible(bool(activo))
+        if texto:
+            self.lbl_estado.setText(texto)
 
     def _trabajo_instalar(self, candidato):
         try:
@@ -286,6 +306,8 @@ class PanelMCP(QWidget):
         except Exception as exc:
             self.resultado.emit(f"Error instalando MCP: {type(exc).__name__}: {exc}")
             self.refrescar.emit()
+        finally:
+            self.progreso.emit(False, "")
 
     def _toggle(self, entry):
         activo = not entry.get("enabled", True)
@@ -324,6 +346,41 @@ class PanelMCP(QWidget):
         except Exception as exc:
             self.resultado.emit(f"Error actualizando MCP: {type(exc).__name__}: {exc}")
         self.refrescar.emit()
+
+    def _logs(self, entry):
+        datos = manager.estado(entry["id"])
+        lineas = list(datos.get("logs") or [])
+        if datos.get("error"):
+            lineas.append("ERROR: " + str(datos["error"]))
+        if entry.get("ultimo_error"):
+            lineas.append("Último error: " + str(entry["ultimo_error"]))
+        QMessageBox.information(
+            self, "Logs MCP",
+            "\n".join(str(x) for x in lineas[-100:]) or "Sin logs disponibles.")
+
+    def _variables(self, entry):
+        specs = [s for s in (entry.get("env_spec") or [])
+                 if isinstance(s, dict) and s.get("name")]
+        if not specs:
+            QMessageBox.information(self, "Variables MCP",
+                                    "Este MCP no declara variables de entorno.")
+            return
+        from services.mcp import secrets
+        env = secrets.desproteger_env(entry.get("env") or {})
+        for spec in specs:
+            nombre = str(spec.get("name"))
+            actual = env.get(nombre, "")
+            valor, ok = QInputDialog.getText(
+                self, "Variable MCP",
+                f"{nombre}\n{spec.get('description') or ''}",
+                QLineEdit.Password if spec.get("isSecret") else QLineEdit.Normal,
+                actual)
+            if not ok:
+                return
+            env[nombre] = valor
+        catalog.actualizar(entry["id"], env=secrets.proteger_env(env))
+        self.lbl_resultado.setText("Variables guardadas y cifradas.")
+        self._refrescar()
 
     def _ver_tools(self, entry):
         tools = manager.listar_tools(entry["id"])
