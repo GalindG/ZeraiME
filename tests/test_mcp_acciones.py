@@ -55,6 +55,9 @@ class MenuMcpTests(TestCase):
                   DialogoArchivos(), DialogoOffice(), DialogoPDF(),
                   DialogoEditarLatex()):
             self.assertTrue(d.windowTitle())
+            if isinstance(d, DialogoDocumento):
+                self.assertEqual(d.titulo_doc.placeholderText(), "Título")
+                self.assertIn("Introducción", d.contenido.toPlainText())
             d.close()
             d.deleteLater()
 

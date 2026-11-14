@@ -1,4 +1,4 @@
-﻿"""DiÃ¡logos de acciones: internet, documentos, conversiÃ³n, archivos y Office."""
+"""DiÃ¡logos de acciones: internet, documentos, conversiÃ³n, archivos y Office."""
 import os
 import threading
 import webbrowser
@@ -131,7 +131,7 @@ class DialogoInternet(_DialogoBase):
         self._layout.addWidget(QLabel("Destino de descarga (opcional)"))
         fila = QHBoxLayout()
         self.destino = QLineEdit()
-        self.destino.setPlaceholderText("VacÃ­o = Downloads/proyecto")
+        self.destino.setPlaceholderText("Vacío = Downloads/proyecto")
         b = self._boton("Elegirâ€¦", fn=self._elegir_destino)
         fila.addWidget(self.destino, 1)
         fila.addWidget(b)
@@ -311,12 +311,12 @@ class DialogoDocumento(_DialogoBase):
             self.tipo.setCurrentText(tipo if tipo in self.TIPOS else "PDF con LaTeX")
         self.tipo.currentTextChanged.connect(self._cambiar_tipo)
         self._layout.addWidget(self.tipo)
-        self.titulo_doc = self._entrada("", "TÃ­tulo")
+        self.titulo_doc = self._entrada("", "Título")
         self.autor = self._entrada("", "Autor")
-        self._layout.addWidget(QLabel("Contenido (# tÃ­tulos, - viÃ±etas)"))
+        self._layout.addWidget(QLabel("Contenido (# títulos, - viñetas)"))
         self.contenido = QTextEdit()
         self.contenido.setMinimumHeight(130)
-        self.contenido.setPlainText("# IntroducciÃ³n\nEscribe aquÃ­ el contenido.\n\n- Primera idea\n- Segunda idea")
+        self.contenido.setPlainText("# Introducción\nEscribe aquí el contenido.\n\n- Primera idea\n- Segunda idea")
         self._layout.addWidget(self.contenido)
         self.margenes = QLineEdit("2.5cm")
         self.interlineado = QLineEdit("1.15")
@@ -324,7 +324,7 @@ class DialogoDocumento(_DialogoBase):
         self.portada = QCheckBox("Incluir portada")
         self.portada.setChecked(True)
         fila = QHBoxLayout()
-        fila.addWidget(QLabel("MÃ¡rgenes"))
+        fila.addWidget(QLabel("Márgenes"))
         fila.addWidget(self.margenes)
         fila.addWidget(QLabel("Interlineado"))
         fila.addWidget(self.interlineado)
@@ -469,7 +469,7 @@ class DialogoOffice(_DialogoBase):
         self._layout.addWidget(QLabel("InstrucciÃ³n para modificar el documento"))
         self.instruccion = QTextEdit()
         self.instruccion.setMinimumHeight(100)
-        self.instruccion.setPlainText("Cambia el tÃ­tulo de la diapositiva 1 y aÃ±ade una diapositiva con ideas.")
+        self.instruccion.setPlainText("Cambia el título de la diapositiva 1 y aÃ±ade una diapositiva con ideas.")
         self._layout.addWidget(self.instruccion)
         self._resultado_box()
         acciones = QHBoxLayout()

@@ -59,6 +59,13 @@ class QtAgenteTests(TestCase):
         self.assertGreaterEqual(v.width(), 560)
         self.assertFalse(self.panel.panel_agente.isHidden())
 
+    def test_lado_libre_prefiere_izquierda(self):
+        q = self.z.quick
+        q.move(400, 200)
+        q.resize(300, 150)
+        x, y = self.z._lado_libre(q)
+        self.assertLessEqual(x + self.z.avatar.width(), 400)
+
     def test_constructor_local_desactivado_por_defecto(self):
         cfg = {"modo_api_codigo": False, "agente": {}}
         with patch("view_qt.tabs_qt.cargar_configuracion", return_value=cfg):
