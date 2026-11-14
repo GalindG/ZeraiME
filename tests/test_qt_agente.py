@@ -117,3 +117,27 @@ class QtAgenteTests(TestCase):
                    return_value={"programas": programas}):
             self.z._sincronizar_programas()
         self.assertEqual(self.z.config["programas"], programas)
+
+    def test_investigacion_pdf_se_ve_paso_a_paso_en_el_panel(self):
+        import tempfile
+        from pathlib import Path
+        from services import tareas_documentos as td
+
+        def latex_falso(ruta, **kwargs):
+            Path(ruta).write_bytes(b"%PDF-1.4 prueba")
+            return {"ok": True, "pdf": ruta}
+
+        agente = self.panel.panel_agente
+        with tempfile.TemporaryDirectory() as carpeta, \
+                patch.object(td, "carpeta_escritorio", return_value=Path(carpeta)), \
+                patch("services.investigacion.investigar",
+                      return_value="[1] Fuente\nURL: https://example.com\nTexto"), \
+                patch("services.tools.latex_pdf.crear_pdf_latex",
+                      side_effect=latex_falso):
+            td.ejecutar_investigacion_pdf(
+                {"tema": "Zelda", "titulo": "Zelda", "escritorio": True},
+                traza_cb=agente.evento)
+        self.assertIn("Investigar sobre Zelda", agente.lbl_etapas.toPlainText())
+        self.assertIn("investigar", agente.txt_actividad.toPlainText())
+        self.assertIn("pdf_latex_crear", agente.txt_actividad.toPlainText())
+        self.assertGreaterEqual(agente.lst_archivos.count(), 1)

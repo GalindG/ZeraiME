@@ -2270,6 +2270,23 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     config = cargar_configuracion()
     modo_explicito = config.get('_interaccion')
     if not modo_codigo and not str(texto_adjunto or "").strip():
+        from services.tareas_documentos import (detectar_tarea_investigacion_pdf,
+                                                ejecutar_investigacion_pdf)
+        tarea_documento = detectar_tarea_investigacion_pdf(mensaje_usuario)
+        if tarea_documento:
+            respuesta_documento = ejecutar_investigacion_pdf(
+                tarea_documento, traza_cb=traza_cb, debe_detenerse=debe_detenerse)
+            if modo_explicito not in ('chat', 'simple', 'constructor'):
+                with _historial_lock:
+                    if cancelado():
+                        return ""
+                    _historial_chat.append(HumanMessage(content=mensaje_usuario))
+                    _historial_chat.append(AIMessage(content=respuesta_documento))
+                    _marcar_ultimo_turno(False)
+                    _gestionar_ventana_deslizante(_historial_chat)
+            print("[HERRAMIENTAS] turno -> investigacion_pdf")
+            return respuesta_documento
+    if not modo_codigo and not str(texto_adjunto or "").strip():
         from services.tools.programas import (detectar_peticion_programa,
                                               _h_buscar_programa,
                                               _h_registrar_programa)

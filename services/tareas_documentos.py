@@ -1,0 +1,354 @@
+"""Ejecuta tareas compuestas como investigar y crear un PDF en el escritorio."""
+
+from __future__ import annotations
+
+import os
+import re
+import threading
+import time
+import unicodedata
+from pathlib import Path
+
+from services.tools.archivos_util import destino_unico
+
+
+def _normalizar(texto):
+    s = unicodedata.normalize("NFKD", str(texto or ""))
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    return re.sub(r"\s+", " ", s.casefold()).strip()
+
+
+def carpeta_escritorio():
+    try:
+        import winreg
+        clave = winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders")
+        try:
+            ruta = os.path.expandvars(str(winreg.QueryValueEx(clave, "Desktop")[0]))
+        finally:
+            clave.Close()
+        if Path(ruta).is_dir():
+            return Path(ruta)
+    except Exception:
+        pass
+    for candidata in (
+            Path.home() / "Desktop",
+            Path.home() / "Escritorio",
+            Path.home() / "OneDrive" / "Desktop",
+            Path.home() / "OneDrive" / "Escritorio"):
+        if candidata.is_dir():
+            return candidata
+    return Path.home() / "Desktop"
+
+
+def _slug(texto):
+    s = _normalizar(texto)
+    s = re.sub(r"[^a-z0-9]+", "_", s).strip("_")
+    return (s[:70] or "investigacion")
+
+
+def _cortar_acciones(texto):
+    patron = (
+        r"\s+(?:y|,|;|\bpara\b)\s*(?:que\s+)?(?:me\s+)?"
+        r"(?:crea|crear|crees|cr[eé]ame|haz|hazme|haces|hagas|hacer|prepara|"
+        r"preparame|prepares|genera|generame|generes|guarda|guardar|guardes|"
+        r"exporta|exportar|exportes|pon|ponlo|ponla|manda|mandame|env[ií]a|"
+        r"env[ií]ame|necesito|quiero|un\s+pdf|el\s+pdf|archivo\s+pdf)\b"
+    )
+    return re.split(patron, texto, maxsplit=1, flags=re.IGNORECASE)[0]
+
+
+def _limpiar_tema(texto):
+    s = str(texto or "").strip(" \t\r\n.,;:¡!¿?\"'")
+    s = re.sub(r"^(?:el|la|los|las)\s+(?:tema|historia|obra|juego)\s+(?:de\s+)?",
+               "", s, flags=re.IGNORECASE)
+    s = _cortar_acciones(s)
+    s = re.sub(r"\s+(?:en|sobre)\s+(?:mi|el)\s+escritorio\b.*$", "",
+               s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+(?:en|al)\s+desktop\b.*$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+(?:por\s+favor|porfa|porfavor)\b.*$", "",
+               s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+", " ", s).strip(" \t\r\n.,;:¡!¿?\"'")
+    if len(s) > 180:
+        s = s[:180].rsplit(" ", 1)[0].strip()
+    return s
+
+
+def _extraer_tema(mensaje):
+    texto = str(mensaje or "").strip()
+    m = re.search(r"\b(?:sobre|acerca\s+de)\s+(.+)$", texto, re.IGNORECASE | re.DOTALL)
+    if m:
+        tema = _limpiar_tema(m.group(1))
+        if tema:
+            return tema
+    m = re.search(
+        r"\b(?:investiga(?:r|me|rme|s)?|investigues|investigue|"
+        r"averigua(?:r|me)?|averig[uü]es|averig[uü]e)\s+"
+        r"(?:(?:sobre|acerca\s+de)\s+)?(.+)$",
+        texto, re.IGNORECASE | re.DOTALL)
+    if m:
+        tema = _limpiar_tema(m.group(1))
+        if tema:
+            return tema
+    tema = _limpiar_tema(texto)
+    tema = re.sub(
+        r"^(?:hola\s+)?(?:zerai[,\s]+)?(?:necesito|quiero|puedes|podr[ií]as|"
+        r"ay[uú]dame|hazme|hacer|haz|crea|crear|genera|prepara)\s+",
+        "", tema, flags=re.IGNORECASE)
+    tema = re.sub(
+        r"^(?:una\s+)?investigaci[oó]n\s+(?:y\s+)?", "", tema, flags=re.IGNORECASE)
+    tema = re.sub(r"^(?:de|del|sobre)\s+", "", tema, flags=re.IGNORECASE)
+    return _limpiar_tema(tema)
+
+
+def detectar_tarea_investigacion_pdf(mensaje):
+    texto = str(mensaje or "").strip()
+    if not texto:
+        return None
+    bajo = _normalizar(texto)
+    if "pdf" not in bajo:
+        return None
+    if not re.search(
+            r"\b(investiga|investigar|investigues|investigacion|averigua|averiguar|"
+            r"averigues|informate|informarme|busca\s+informacion|buscar\s+informacion)\b",
+            bajo):
+        return None
+    if not re.search(
+            r"\b(crea|crear|crees|creame|haz|hazme|haces|hagas|hacer|prepara|"
+            r"preparame|prepares|genera|generame|generes|guarda|guardar|guardes|"
+            r"exporta|exportar|exportes|pon|ponlo|ponla|manda|mandame|envia|"
+            r"enviame|necesito|quiero)\b",
+            bajo):
+        return None
+    tema = _extraer_tema(texto)
+    if not tema:
+        return None
+    return {
+        "tipo": "investigacion_pdf",
+        "tema": tema,
+        "titulo": tema[:1].upper() + tema[1:] if tema else "Investigación",
+        "escritorio": bool(re.search(r"\b(escritorio|desktop)\b", bajo)),
+    }
+
+
+def _limpiar_texto(texto):
+    texto = str(texto or "")
+    reemplazos = {
+        "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+        "\u2013": "-", "\u2014": "--", "\u2026": "...", "\u00a0": " ",
+        "\u2022": "- ",
+    }
+    for viejo, nuevo in reemplazos.items():
+        texto = texto.replace(viejo, nuevo)
+    texto = "".join(c if (c in "\n\t" or 32 <= ord(c) <= 0x024F) else " "
+                    for c in texto)
+    texto = re.sub(r"[ \t]+", " ", texto)
+    texto = re.sub(r" *\n *", "\n", texto)
+    return texto.strip()
+
+
+def _secciones_investigacion(investigacion, tema):
+    texto = _limpiar_texto(investigacion)
+    patron = re.compile(
+        r"\[(\d+)\]\s*(.*?)\nURL:\s*(\S+)\n(.*?)(?=\n\[\d+\]\s*|\nSintetiza|\Z)",
+        re.DOTALL)
+    secciones = [{
+        "titulo": "Introducción",
+        "texto": (f"Este documento reúne los resultados de una investigación sobre "
+                  f"{tema}. La información procede de fuentes públicas consultadas "
+                  f"durante la preparación del documento."),
+    }]
+    fuentes = []
+    encontrados = 0
+    for m in patron.finditer(texto):
+        numero, titulo, url, cuerpo = m.groups()
+        cuerpo = _limpiar_texto(cuerpo)
+        if not cuerpo:
+            continue
+        encontrados += 1
+        fuentes.append(url)
+        secciones.append({
+            "titulo": f"Fuente {numero}: {titulo or url}",
+            "texto": cuerpo,
+        })
+    if not encontrados:
+        secciones.append({
+            "titulo": "Investigación",
+            "texto": texto or f"No se obtuvieron datos suficientes sobre {tema}.",
+        })
+    if not fuentes:
+        fuentes = list(dict.fromkeys(re.findall(r"https?://[^\s\)\]\}]+", texto)))[:30]
+    if fuentes:
+        secciones.append({"titulo": "Fuentes consultadas", "bullets": fuentes})
+    return secciones, fuentes
+
+
+def _marcar(pasos, indice, traza):
+    if 0 <= indice < len(pasos):
+        pasos[indice]["hecho"] = True
+    traza.plan(pasos)
+
+
+def _latido(etiqueta, traza, intervalo=6.0):
+    detener = threading.Event()
+    inicio = time.monotonic()
+
+    def emitir():
+        while not detener.wait(intervalo):
+            traza.aviso(f"{etiqueta} ({int(time.monotonic() - inicio)} s)…")
+
+    hilo = threading.Thread(target=emitir, daemon=True)
+    hilo.start()
+    return detener, hilo
+
+
+def _parar_latido(detener, hilo):
+    detener.set()
+    hilo.join(timeout=1.0)
+
+
+def _limpiar_auxiliares(pdf):
+    for sufijo in (".aux", ".log", ".out", ".toc", ".tex", ".fls",
+                   ".fdb_latexmk", ".synctex.gz"):
+        try:
+            pdf.with_suffix(sufijo).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None):
+    from services.tools.traza import Traza
+
+    traza = Traza(emitir=traza_cb)
+    tema = (tarea or {}).get("tema") or ""
+    titulo = (tarea or {}).get("titulo") or tema or "Investigación"
+    en_escritorio = bool((tarea or {}).get("escritorio"))
+    pasos = [
+        {"texto": f"Investigar sobre {tema}", "hecho": False},
+        {"texto": "Redactar el documento con las fuentes", "hecho": False},
+        {"texto": "Crear el PDF", "hecho": False},
+        {"texto": "Verificar el archivo final", "hecho": False},
+    ]
+    traza.pensamiento(
+        "Detecté una tarea compuesta de investigación y PDF. La ejecuto con "
+        "herramientas reales, sin limitarme a describir los pasos.")
+    traza.plan(pasos)
+
+    def cancelado():
+        return bool(debe_detenerse and debe_detenerse())
+
+    if cancelado():
+        return "Acción cancelada."
+
+    traza.aviso(f"Investigando «{tema}» en internet…")
+    traza.tool_inicio("investigar", {"consulta": tema, "profundidad": "rapida"})
+    inicio = time.monotonic()
+    investigacion = ""
+    latido, hilo_latido = _latido("Investigación en curso", traza)
+    try:
+        from services.investigacion import investigar
+        investigacion = investigar(
+            tema, profundidad="rapida",
+            aviso_cb=lambda texto: traza.aviso(texto))
+        ok_investigacion = bool(investigacion) and not investigacion.startswith("ERROR")
+    except Exception as exc:
+        ok_investigacion = False
+        investigacion = f"ERROR al investigar: {type(exc).__name__}: {exc}"
+    finally:
+        _parar_latido(latido, hilo_latido)
+    traza.tool_fin("investigar", ok_investigacion, investigacion,
+                   time.monotonic() - inicio)
+    _marcar(pasos, 0, traza)
+    if cancelado():
+        return "Acción cancelada."
+
+    if not ok_investigacion:
+        traza.aviso("La investigación no devolvió fuentes completas; "
+                    "crearé el PDF con el material disponible.")
+    secciones, fuentes = _secciones_investigacion(investigacion, tema)
+    _marcar(pasos, 1, traza)
+
+    if en_escritorio:
+        carpeta = carpeta_escritorio()
+    else:
+        from utils.workspace import ruta_base
+        carpeta = Path(ruta_base())
+        if not carpeta.is_dir():
+            carpeta = Path.home() / "Downloads"
+    destino = destino_unico(carpeta / f"{_slug(titulo)}.pdf")
+    try:
+        destino.parent.mkdir(parents=True, exist_ok=True)
+    except Exception as exc:
+        return f"No pude preparar la carpeta de destino: {exc}"
+
+    traza.aviso(f"Generando el PDF en {destino}…")
+    traza.tool_inicio("pdf_latex_crear", {
+        "ruta": str(destino), "titulo": titulo,
+        "secciones": len(secciones), "investigar": False})
+    inicio = time.monotonic()
+    latex_ok = False
+    latex_error = ""
+    latido, hilo_latido = _latido("Generando el PDF con LaTeX", traza)
+    try:
+        from services.tools.latex_pdf import crear_pdf_latex
+        resultado = crear_pdf_latex(
+            str(destino), titulo=titulo, autor="ZeraiME",
+            secciones=secciones, portada=True)
+        latex_ok = bool(resultado.get("ok"))
+        latex_error = resultado.get("error") or ""
+    except Exception as exc:
+        latex_error = f"{type(exc).__name__}: {exc}"
+    finally:
+        _parar_latido(latido, hilo_latido)
+    traza.tool_fin("pdf_latex_crear", latex_ok,
+                   str(destino) if latex_ok else latex_error,
+                   time.monotonic() - inicio)
+
+    pdf = Path(destino)
+    if not latex_ok:
+        traza.aviso("LaTeX no pudo generar el PDF; usando el motor PDF simple.")
+        traza.tool_inicio("documento_crear", {
+            "tipo": "PDF", "ruta": str(destino)})
+        inicio = time.monotonic()
+        latido, hilo_latido = _latido("Generando el PDF simple", traza)
+        try:
+            from services.tools.documentos import crear_pdf
+            pdf = Path(crear_pdf(
+                str(destino), titulo, secciones, autor="ZeraiME", portada=True))
+            simple_ok = pdf.is_file()
+            simple_error = ""
+        except Exception as exc:
+            simple_ok = False
+            simple_error = f"{type(exc).__name__}: {exc}"
+        finally:
+            _parar_latido(latido, hilo_latido)
+        traza.tool_fin("documento_crear", simple_ok,
+                       str(pdf) if simple_ok else simple_error,
+                       time.monotonic() - inicio)
+        if not simple_ok:
+            traza.verificacion(False, f"No se pudo crear el PDF: {simple_error}")
+            return f"No pude crear el PDF. Detalle: {simple_error}"
+    _marcar(pasos, 2, traza)
+
+    try:
+        tamano = pdf.stat().st_size
+        verificado = pdf.is_file() and tamano > 0
+    except OSError:
+        tamano = 0
+        verificado = False
+    traza.verificacion(
+        verificado,
+        f"{pdf} ({tamano} bytes, {len(fuentes)} fuentes)" if verificado
+        else f"No se encontró el PDF final en {pdf}")
+    if verificado:
+        _limpiar_auxiliares(pdf)
+        traza.archivo("crear", str(pdf))
+        _marcar(pasos, 3, traza)
+        traza.fin("PDF creado")
+        if ok_investigacion:
+            return (f"Listo. Investigué «{tema}» y creé el PDF en {pdf} "
+                    f"({len(fuentes)} fuentes).")
+        return (f"Creé el PDF en {pdf} con el material disponible, pero la "
+                f"investigación no devolvió todas las fuentes.")
+    return f"No pude verificar el PDF final en {pdf}."
