@@ -8,7 +8,7 @@ import unicodedata
 from difflib import SequenceMatcher
 from pathlib import Path
 
-from model.config_manager import agregar_programa, cargar_configuracion
+from model.config_manager import agregar_programa, cargar_configuracion_disco
 from utils.paths_utils import normalizar_ruta
 
 EXTENSIONES = {".exe", ".lnk", ".bat", ".cmd", ".com"}
@@ -246,7 +246,7 @@ def buscar_programas(nombre, limite=20, config=None):
     consulta = str(nombre or "").strip()
     if not consulta:
         return []
-    config = config if config is not None else cargar_configuracion()
+    config = config if config is not None else cargar_configuracion_disco()
     crudos = []
     vistos = set()
     ruta_directa = _limpiar_ruta(consulta)
@@ -371,7 +371,7 @@ def _h_registrar_programa(p):
     if destino:
         ruta = destino
     clave = _alias(alias or nombre)
-    config = cargar_configuracion()
+    config = cargar_configuracion_disco()
     anterior = (config.get("programas") or {}).get(clave)
     agregar_programa(config, clave, ruta)
     if anterior and anterior == ruta:

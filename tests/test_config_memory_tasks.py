@@ -93,7 +93,9 @@ class ConfigManagerTests(TestCase):
     def test_agregar_y_eliminar_programa(self):
         config = {"_perfil": "test", "programas": {}}
 
-        with patch.object(self.mod, "guardar_configuracion"):
+        with patch.object(self.mod, "cargar_configuracion",
+                          return_value={"programas": {}}), \
+                patch.object(self.mod, "guardar_configuracion"):
             resultado = self.mod.agregar_programa(
                 config,
                 "  Chrome  ",
@@ -109,6 +111,19 @@ class ConfigManagerTests(TestCase):
             resultado = self.mod.eliminar_programa(config, "CHROME")
 
         self.assertNotIn("chrome", resultado["programas"])
+
+    def test_agregar_programa_conserva_los_ya_guardados(self):
+        config = {"_perfil": "test", "programas": {}}
+        disco = {"programas": {"firefox": "C:/Firefox/firefox.exe"}}
+        with patch.object(self.mod, "cargar_configuracion",
+                          return_value=disco), \
+                patch.object(self.mod, "guardar_configuracion"):
+            resultado = self.mod.agregar_programa(
+                config, "discord", "C:/Discord/Discord.exe")
+        self.assertEqual(resultado["programas"]["firefox"],
+                         "C:/Firefox/firefox.exe")
+        self.assertEqual(resultado["programas"]["discord"],
+                         "C:/Discord/Discord.exe")
 
 
 class MemoryManagerTests(TestCase):

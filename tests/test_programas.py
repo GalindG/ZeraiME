@@ -93,8 +93,9 @@ class ProgramaTests(unittest.TestCase):
                     patch.object(prg, "_candidatos_registro", return_value=[]), \
                     patch.object(prg, "_candidatos_path", return_value=[]), \
                     patch.object(prg, "_candidatos_arbol", return_value=[]), \
-                    patch.object(prg, "cargar_configuracion",
-                                 return_value={"programas": {}}), \
+                    patch.object(prg, "cargar_configuracion_disco",
+                                 return_value={"programas": {
+                                     "firefox": r"C:\Program Files\Mozilla Firefox\firefox.exe"}}), \
                     patch.object(prg, "agregar_programa") as agregar:
                 respuesta = prg._h_registrar_programa({"nombre": "Discord"})
         self.assertIn("OK agregué 'discord'", respuesta)
@@ -102,6 +103,7 @@ class ProgramaTests(unittest.TestCase):
         agregar.assert_called_once()
         self.assertEqual(agregar.call_args.args[1], "discord")
         self.assertEqual(agregar.call_args.args[2], discord)
+        self.assertIn("firefox", agregar.call_args.args[0]["programas"])
 
     def test_no_registra_si_hay_empate(self):
         with tempfile.TemporaryDirectory() as td:
@@ -114,7 +116,7 @@ class ProgramaTests(unittest.TestCase):
                     patch.object(prg, "_candidatos_registro", return_value=[]), \
                     patch.object(prg, "_candidatos_path", return_value=[]), \
                     patch.object(prg, "_candidatos_arbol", return_value=[]), \
-                    patch.object(prg, "cargar_configuracion",
+                    patch.object(prg, "cargar_configuracion_disco",
                                  return_value={"programas": {}}), \
                     patch.object(prg, "agregar_programa") as agregar:
                 respuesta = prg._h_registrar_programa({"nombre": "studio"})
@@ -149,7 +151,7 @@ class ProgramaTests(unittest.TestCase):
             exe = self._exe(td, "Mi App.exe")
             txt = Path(td) / "notas.txt"
             txt.write_text("x", encoding="utf-8")
-            with patch.object(prg, "cargar_configuracion",
+            with patch.object(prg, "cargar_configuracion_disco",
                               return_value={"programas": {}}), \
                     patch.object(prg, "agregar_programa") as agregar:
                 respuesta = prg._h_registrar_programa(

@@ -110,3 +110,10 @@ class QtAgenteTests(TestCase):
             self.panel.btn_proyecto.click()
         self.assertEqual(capturado, [r"E:\Nuevo"])
         self.assertIn("Nuevo", self.panel.btn_proyecto.toolTip())
+
+    def test_sincroniza_programas_desde_el_disco(self):
+        programas = {"firefox": r"C:\Firefox\firefox.exe"}
+        with patch("view_qt.app_window_qt.cargar_configuracion",
+                   return_value={"programas": programas}):
+            self.z._sincronizar_programas()
+        self.assertEqual(self.z.config["programas"], programas)

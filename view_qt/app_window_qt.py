@@ -1840,7 +1840,15 @@ class ZeraiApp(QObject):
         except Exception:
             pass
 
+    def _sincronizar_programas(self):
+        try:
+            config = cargar_configuracion()
+            self.config["programas"] = dict(config.get("programas") or {})
+        except Exception:
+            pass
+
     def _enviar_chat(self, texto, es_codigo, adjuntos=None, modo=None):
+        self._sincronizar_programas()
         modo = modo or ("constructor" if es_codigo else "chat")
         api = bool(self.config.get("modo_api_codigo" if modo != "chat" else "modo_api_chat"))
         if modo == "constructor" and not api and not self._constructor_local_activo():
@@ -2045,6 +2053,7 @@ class ZeraiApp(QObject):
 
     def _on_respuesta(self, texto):
         self.cajones["chat"][1].stream_fin(texto)
+        self._sincronizar_programas()
         try:
             self.cajones["programas"][1]._refrescar()
         except Exception:

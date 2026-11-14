@@ -192,9 +192,21 @@ def eliminar_perfil(nombre: str) -> None:
             establecer_perfil_activo(NOMBRE_PERFIL_DEFAULT)
 
 
+def cargar_configuracion_disco(perfil: str = None) -> dict:
+    if perfil is None:
+        perfil = obtener_perfil_activo()
+    return cargar_configuracion(perfil)
+
+
 def agregar_programa(config: dict, nombre: str, ruta: str) -> dict:
     clave = nombre.strip().lower()
-    config.setdefault("programas", {})[clave] = ruta.strip()
+    perfil = config.get("_perfil") or obtener_perfil_activo()
+    try:
+        programas = dict(cargar_configuracion(perfil).get("programas") or {})
+    except Exception:
+        programas = dict(config.get("programas") or {})
+    programas[clave] = ruta.strip()
+    config["programas"] = programas
     guardar_configuracion(config)
     return config
 
