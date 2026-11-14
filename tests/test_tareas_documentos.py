@@ -118,6 +118,21 @@ class EjecucionTests(unittest.TestCase):
         self.assertTrue(any(e.get("tipo") == "verificacion" and e.get("ok")
                             for e in eventos))
 
+    def test_secciones_distinguen_tema_y_noticia(self):
+        texto = (
+            "[1] The Legend of Zelda: Ocarina of Time\n"
+            "URL: https://es.wikipedia.org/wiki/Ocarina\n"
+            "CATEGORIA: tema\nJuego de 1998.\n\n"
+            "[2] Nuevo remake de Ocarina of Time\n"
+            "URL: https://example.com/remake\n"
+            "CATEGORIA: noticia\nAnuncio reciente del remake."
+        )
+        secciones, _fuentes = td._secciones_investigacion(
+            texto, "The Legend of Zelda: Ocarina of Time")
+        titulos = [s["titulo"] for s in secciones]
+        self.assertTrue(any(t.startswith("Fuente 1") for t in titulos))
+        self.assertTrue(any(t.startswith("Noticia 2") for t in titulos))
+
     def test_limpia_tablas_markdown_y_citas(self):
         texto = ("Texto real [1].\n| Developer | Nintendo EAD |\n"
                  "|---|---|\n| Mode | Single-player |")

@@ -109,6 +109,8 @@ class TestInvestigacionProfunda(unittest.TestCase):
         ]
         with patch("services.entidades.canonicalizar_tema",
                    return_value="The Legend of Zelda: Ocarina of Time"), \
+                patch("model.config_manager.cargar_configuracion",
+                      return_value={"modo_api_chat": False}), \
                 patch("services.web_search.obtener_investigacion_profunda",
                       return_value={"ok": True, "fuentes": fuentes}) as profunda:
             texto = inv.investigar("leyend of zelda ocarina of time",
@@ -116,9 +118,55 @@ class TestInvestigacionProfunda(unittest.TestCase):
         self.assertIn("[1] The Legend of Zelda: Ocarina of Time", texto)
         self.assertIn("Juego de 1998", texto)
         self.assertNotIn("Master Quest", texto)
-        self.assertNotIn("desambiguación", texto)
+        self.assertNotIn("desambiguaci��n", texto)
         self.assertEqual(profunda.call_args.args[0],
                          "The Legend of Zelda: Ocarina of Time")
+        extra = profunda.call_args.kwargs["consultas_extra"]
+        self.assertTrue(any("noticias" in q for q, _, _ in extra))
+        self.assertTrue(any("remake" in q for q, _, _ in extra))
+        self.assertFalse(any("news" in q for q, _, _ in extra))
+        self.assertFalse(any(cat == "tema_en" for _, _, cat in extra))
+        self.assertFalse(profunda.call_args.kwargs["permitir_ingles"])
+
+    def test_api_agrega_fuentes_de_tema_y_noticias_en_ingles(self):
+        with patch("services.entidades.canonicalizar_tema",
+                   return_value="The Legend of Zelda"), \
+                patch("model.config_manager.cargar_configuracion",
+                      return_value={"modo_api_chat": True}), \
+                patch("services.web_search.obtener_investigacion_profunda",
+                      return_value={"ok": True, "fuentes": []}) as profunda:
+            inv.investigar("Zelda", profundidad="rapida")
+        extra = profunda.call_args.kwargs["consultas_extra"]
+        self.assertTrue(profunda.call_args.kwargs["permitir_ingles"])
+        self.assertTrue(any("news" in q for q, _, _ in extra))
+        self.assertTrue(any(cat == "tema_en" for _, _, cat in extra))
+
+    def test_consultas_recientes_incluyen_ingles_solo_en_api(self):
+        local = inv._consultas_recientes("Zelda", False)
+        api = inv._consultas_recientes("Zelda", True)
+        self.assertFalse(any("news" in q for q, _, _ in local))
+        self.assertTrue(any("news" in q for q, _, _ in api))
+
+    def test_formatear_profundo_separa_tema_y_noticias(self):
+        fuentes = [
+            {"titulo": "The Legend of Zelda: Ocarina of Time",
+             "url": "https://es.wikipedia.org/wiki/Ocarina",
+             "fragmento": "Juego de 1998.", "categoria": "tema", "score": 1.0},
+            {"titulo": "Nuevo remake de Ocarina of Time",
+             "url": "https://example.com/noticia",
+             "fragmento": "Anuncio reciente del remake.", "categoria": "noticia",
+             "score": 0.4},
+            {"titulo": "The Legend of Zelda: Ocarina of Time - Wikipedia, la enciclopedia libre",
+             "url": "https://es.wikipedia.org/wiki/Ocarina_dup",
+             "fragmento": "Duplicado.", "categoria": "tema", "score": 0.9},
+        ]
+        texto = inv._formatear_profundo(
+            {"fuentes": fuentes}, "The Legend of Zelda: Ocarina of Time")
+        self.assertIn("CATEGORIA: tema", texto)
+        self.assertIn("CATEGORIA: noticia", texto)
+        self.assertEqual(texto.count("Juego de 1998"), 1)
+        self.assertLess(texto.index("Juego de 1998"),
+                        texto.index("Nuevo remake de Ocarina of Time"))
 
 
 class TestUrlReal(unittest.TestCase):

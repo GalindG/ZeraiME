@@ -138,7 +138,8 @@ class QtAgenteTests(TestCase):
             td.ejecutar_investigacion_pdf(
                 {"tema": "Zelda", "titulo": "Zelda", "escritorio": True},
                 traza_cb=agente.evento)
-        self.assertIn("Investigar sobre Zelda", agente.lbl_etapas.toPlainText())
+        self.assertIn("Investigar Zelda", agente.lbl_etapas.toPlainText())
+        self.assertIn("noticias recientes", agente.lbl_etapas.toPlainText())
         self.assertIn("investigar", agente.txt_actividad.toPlainText())
         self.assertIn("pdf_latex_crear", agente.txt_actividad.toPlainText())
         self.assertGreaterEqual(agente.lst_archivos.count(), 1)

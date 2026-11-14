@@ -448,6 +448,34 @@ def _fallback_snippets(consulta):
             f"ni con snippets. Revisa la conexión o inténtalo de nuevo.")
 
 
+def _consultas_recientes(consulta, permitir_ingles):
+    from datetime import datetime
+
+    anio = datetime.now().year
+    consultas = [
+        (f"{consulta} noticias {anio}", "noticias recientes", "noticia"),
+        (f"{consulta} noticias", "noticias", "noticia"),
+        (f"{consulta} artículos recientes", "artículos recientes", "noticia"),
+        (f"{consulta} novedades {anio}", "novedades", "noticia"),
+        (f"{consulta} remake {anio}", "remake reciente", "noticia"),
+        (f"{consulta} remake", "remake", "noticia"),
+    ]
+    if permitir_ingles:
+        consultas += [
+            (f"{consulta} news {anio}", "recent news (EN)", "noticia_en"),
+            (f"{consulta} latest news", "latest news (EN)", "noticia_en"),
+            (f"{consulta} remake news", "remake news (EN)", "noticia_en"),
+        ]
+    return consultas
+
+
+def _consultas_tema_ingles(consulta):
+    return [
+        (f"{consulta} history development gameplay",
+         "tema en inglés (EN)", "tema_en"),
+    ]
+
+
 def _formatear_profundo(resultado, consulta):
     from services.entidades import _normalizar as _norm
 
@@ -465,19 +493,39 @@ def _formatear_profundo(resultado, consulta):
         if filtradas:
             fuentes = filtradas
 
+    def es_noticia(fuente):
+        return str(fuente.get("categoria") or "").startswith("noticia")
+
     def orden(fuente):
         titulo = fuente.get("titulo") or ""
-        desambiguacion = 1 if "desambiguaci" in _norm(titulo) else 0
         exacta = 0 if _norm(titulo) == canon else 1
-        return (desambiguacion, exacta, -float(fuente.get("score", 0)))
+        return (1 if es_noticia(fuente) else 0, exacta,
+                -float(fuente.get("score", 0)))
 
     fuentes.sort(key=orden)
-    lineas = [f"Investigación sobre «{consulta}» (fuentes verificadas).",
+    from urllib.parse import unquote
+
+    vistos_titulo, vistos_url, unicas = set(), set(), []
+    for fuente in fuentes:
+        titulo = _norm(fuente.get("titulo") or "")
+        titulo = re.sub(r"\bwikipedia\b.*$", "", titulo).strip(" -")
+        url = unquote(fuente.get("url") or "").lower().rstrip("/")
+        if (titulo and titulo in vistos_titulo) or (url and url in vistos_url):
+            continue
+        if titulo:
+            vistos_titulo.add(titulo)
+        if url:
+            vistos_url.add(url)
+        unicas.append(fuente)
+    fuentes = unicas
+    lineas = [f"Investigación sobre «{consulta}» (fuentes del tema y prensa reciente).",
               "Fuentes leídas (cita estas URL al responder):"]
     for i, fuente in enumerate(fuentes, 1):
         titulo = fuente.get("titulo") or fuente.get("url")
         texto = fuente.get("fragmento") or fuente.get("contenido") or ""
-        lineas.append(f"\n[{i}] {titulo}\nURL: {fuente.get('url')}\n{texto[:6000]}")
+        categoria = "noticia" if es_noticia(fuente) else "tema"
+        lineas.append(f"\n[{i}] {titulo}\nURL: {fuente.get('url')}\n"
+                      f"CATEGORIA: {categoria}\n{texto[:6000]}")
     lineas.append("\nSintetiza una respuesta clara en español citando las URL "
                   "anteriores; no inventes datos que no aparezcan en las fuentes.")
     return "\n".join(lineas)
@@ -497,11 +545,23 @@ def investigar(consulta, profundidad="completa", aviso_cb=None):
     if consulta != original:
         aviso(f"Título normalizado: «{consulta}».")
     try:
+        from model.config_manager import cargar_configuracion
+        config = cargar_configuracion()
+        permitir_ingles = bool(config.get("modo_api_chat")
+                               or config.get("modo_api_codigo"))
+    except Exception:
+        permitir_ingles = False
+    try:
         from services.web_search import obtener_investigacion_profunda
-        aviso("Buscando fuentes confiables…")
+        aviso("Buscando fuentes del tema y noticias recientes…")
+        extras = _consultas_recientes(consulta, permitir_ingles)
+        if permitir_ingles:
+            extras += _consultas_tema_ingles(consulta)
         resultado = obtener_investigacion_profunda(
-            consulta, max_fuentes=6 if profundidad == "completa" else 4,
-            callback_progreso=aviso)
+            consulta, max_fuentes=10 if profundidad == "completa" else 8,
+            callback_progreso=aviso,
+            consultas_extra=extras,
+            permitir_ingles=permitir_ingles)
         if resultado.get("ok"):
             texto = _formatear_profundo(resultado, consulta)
             if texto:

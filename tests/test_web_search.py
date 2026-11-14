@@ -278,6 +278,22 @@ class InvestigacionBusquedaTests(TestCase):
         self.assertTrue(resultado["fuentes"][0]["contenido"].endswith("EVIDENCIA AL FINAL"))
         self.assertTrue(any(call.args[0] == "SQLite WAL checkpoint manual" for call in buscar.call_args_list))
 
+    def test_candidatos_noticia_excluyen_wikipedia_y_ingles_en_local(self):
+        resultados = [
+            {"titulo": "The Legend of Zelda", "url": "https://es.wikipedia.org/wiki/Zelda",
+             "snippet": "The Legend of Zelda es una serie de videojuegos."},
+            {"titulo": "Noticias de Zelda Ocarina of Time", "url": "https://vandal.elespanol.com/noticias/zelda",
+             "snippet": "Todas las noticias sobre el juego y su remake para Nintendo Switch 2."},
+            {"titulo": "Latest Zelda news", "url": "https://example.com/news",
+             "snippet": "The latest news about the game and the new remake for Nintendo."},
+        ]
+        with patch.object(self.mod, "buscar_en_cadena", return_value=resultados):
+            candidatos = self.mod._candidatos_noticia(
+                "The Legend of Zelda noticias", permitir_no_espanol=False,
+                claves_core={"zelda", "legend"})
+        urls = [c[1] for c in candidatos]
+        self.assertEqual(urls, ["https://vandal.elespanol.com/noticias/zelda"])
+
     def test_factual_usa_cadena(self):
         candidatos = [{
             "titulo": "Kerygma Flores",

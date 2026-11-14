@@ -711,7 +711,14 @@ def _limpiar_texto_extraido(texto: str) -> str:
 
 def _es_snippet_en_espanol(texto: str) -> bool:
     texto_l = f" {texto.lower()} "
-    marcadores_es = (" el ", " la ", " de ", " que ", " es ", " en ", " los ", " las ", " del ", " con ")
+    marcadores_es = (
+        " el ", " la ", " de ", " que ", " es ", " en ", " los ", " las ",
+        " del ", " con ", " noticias ", " sobre ", " todas ", " todos ",
+        " últimas ", " ultimas ", " actualizaciones ", " novedades ",
+        " lanzamiento ", " anuncio ", " videojuego ", " desarrollador ",
+        " capítulo ", " capitulo ", " pregunta ", " publicadas ", " más ",
+        " mas ", " para ", " una ", " sus ",
+    )
     marcadores_en = (" the ", " is ", " of ", " and ", " in ", " was ", " are ", " with ")
     puntaje_es = sum(texto_l.count(m) for m in marcadores_es)
     puntaje_en = sum(texto_l.count(m) for m in marcadores_en)
@@ -1716,6 +1723,8 @@ def _candidatos_variante(query: str, permitir_no_espanol: bool = False,
                 continue
             body = (c.get("snippet") or c.get("titulo") or "").strip()
             titulo = (c.get("titulo") or "").strip()
+            if not permitir_no_espanol and not _es_snippet_en_espanol(body):
+                continue
             # El gate mezcla relevancia por palabras clave + señales fuertes
             # (perfil de GitHub, Wikipedia, listados). NO filtra por idioma.
             score = _score_candidato_inv(titulo, href, body, claves)
@@ -1740,15 +1749,94 @@ def _candidatos_variante(query: str, permitir_no_espanol: bool = False,
     return filtrados
 
 
+_NOTICIAS_HINTS = (
+    "news", "noticias", "reuters", "apnews", "efe", "bbc", "cnn", "forbes",
+    "bloomberg", "ign.com", "gamespot", "eurogamer", "polygon", "kotaku",
+    "theverge", "3djuegos", "vandal", "nintenderos", "levelup", "milenio",
+    "eluniversal", "record.com.mx", "infobae", "xataka", "genbeta",
+)
+_NOTICIAS_MARCADORES = (
+    "remake", "remaster", "anuncio", "anunció", "lanzamiento", "nuevo",
+    "nueva", "noticia", "news", "trailer", "rumor", "filtración",
+    "filtracion", "actualización", "actualizacion", "dlc",
+)
+
+
+def _score_candidato_noticia(titulo, url, body, claves):
+    from datetime import datetime
+
+    score = _score_candidato_inv(titulo, url, body, claves)
+    texto = f"{titulo} {body}".lower()
+    url_low = (url or "").lower()
+    if any(h in url_low or h in texto for h in _NOTICIAS_HINTS):
+        score += 0.2
+    if any(m in texto for m in _NOTICIAS_MARCADORES):
+        score += 0.12
+    anio = datetime.now().year
+    if str(anio) in texto or str(anio - 1) in texto:
+        score += 0.1
+    if "wikipedia.org" in url_low or "github.com" in url_low:
+        score -= 2.0
+    return score
+
+
+def _candidatos_noticia(query, permitir_no_espanol=False, max_resultados=6,
+                        claves_core=None):
+    claves = claves_core or _palabras_clave_investigacion(query)
+    salida = []
+    vistos = set()
+    if buscar_en_cadena is not None:
+        try:
+            resultados = buscar_en_cadena(query, max_res=max_resultados) or []
+        except Exception:
+            resultados = []
+        for c in resultados:
+            href = (c.get("url") or "").strip()
+            if not href or href in vistos:
+                continue
+            titulo = (c.get("titulo") or "").strip()
+            body = (c.get("snippet") or titulo or "").strip()
+            if "wikipedia.org" in href.lower() or "github.com" in href.lower():
+                continue
+            if not permitir_no_espanol and not _es_snippet_en_espanol(body):
+                continue
+            score = _score_candidato_noticia(titulo, href, body, claves)
+            if score < _UMBRAL_RELEVANCIA_INVESTIGACION:
+                continue
+            vistos.add(href)
+            salida.append((score, href, body, body[:80]))
+        if salida:
+            return salida
+
+    for permitir in ((False, True) if permitir_no_espanol else (False,)):
+        for puntaje, href, body, preview in _recolectar_candidatos_ddg(
+                query, max_resultados, "", permitir):
+            if href in vistos:
+                continue
+            if "wikipedia.org" in href.lower() or "github.com" in href.lower():
+                continue
+            score = (puntaje * 0.1
+                     + _score_candidato_noticia("", href, body, claves))
+            if score < _UMBRAL_RELEVANCIA_INVESTIGACION:
+                continue
+            vistos.add(href)
+            salida.append((score, href, body, preview))
+    return salida
+
+
 def obtener_investigacion_profunda(
         consulta: str,
         max_fuentes: int = _MAX_FUENTES_INVESTIGACION,
         callback_progreso=None,
-        *, lectura_completa=False, consultas=(), enlaces=()
+        *, lectura_completa=False, consultas=(), enlaces=(),
+        consultas_extra=(), permitir_ingles=True
 ) -> dict:
     from services.run_context import comprobar
 
     consulta = (consulta or "").strip()
+    max_fuentes_total = max_fuentes
+    reserva_recientes = min(5, max(2, max_fuentes // 2)) if consultas_extra else 0
+    max_fuentes_tema = max(2, max_fuentes - reserva_recientes)
 
     def _avisar(texto: str):
         if callback_progreso is None:
@@ -1786,6 +1874,8 @@ def obtener_investigacion_profunda(
                                   "último", "ultimos", "últimos", "reciente",
                                   "recientes")):
         max_fuentes = max(max_fuentes, 6)
+    max_fuentes_total = max(max_fuentes_total, max_fuentes)
+    max_fuentes = max(2, max_fuentes_total - reserva_recientes)
     # Tema central para el gate de relevancia (todas las variantes se juzgan
     # contra estas palabras clave, no contra su propia consulta).
     claves_core = _palabras_clave_investigacion(termino)
@@ -1806,16 +1896,23 @@ def obtener_investigacion_profunda(
 
     def _procesar(query: str, etiqueta: str, permitir_no_espanol: bool = False,
                   penalizacion: float = 0.0, tipo: str = "web", cupo=None,
-                  directos=()):
+                  directos=(), categoria: str = "tema"):
         comprobar()
         if len(fuentes) >= max_fuentes:
             return
         _avisar(f"Buscando: {etiqueta}")
         print(f"[INVESTIGACION] Buscando ({etiqueta}): '{query}'")
-        candidatos = ([(1.0, url, "", "") for url in directos] if directos else
-                      _candidatos_variante(query, permitir_no_espanol=permitir_no_espanol,
-                                          claves_core=None if lectura_completa else claves_core,
-                                          fallback=not lectura_completa))
+        if directos:
+            candidatos = [(1.0, url, "", "") for url in directos]
+        elif str(categoria).startswith("noticia"):
+            candidatos = _candidatos_noticia(
+                query, permitir_no_espanol=permitir_no_espanol,
+                claves_core=None if lectura_completa else claves_core)
+        else:
+            candidatos = _candidatos_variante(
+                query, permitir_no_espanol=permitir_no_espanol,
+                claves_core=None if lectura_completa else claves_core,
+                fallback=not lectura_completa)
         if not candidatos:
             print("[INVESTIGACION] Sin candidatos.")
             return
@@ -1878,6 +1975,7 @@ def obtener_investigacion_profunda(
                     "dominio": _dominio_de_url(href),
                     "fragmento": frag_snip,
                     "tipo": "snippet",
+                    "categoria": categoria,
                     "score": (_score_fuente_investigacion(
                         titulo, frag_snip, href, consulta)
                         + puntaje_snippet * 0.25 + penalizacion - 2.0),
@@ -1906,6 +2004,7 @@ def obtener_investigacion_profunda(
                 "dominio": _dominio_de_url(href),
                 "fragmento": fragmento,
                 "tipo": tipo,
+                "categoria": categoria,
                 "score": score,
             }
             if lectura_completa:
@@ -1936,17 +2035,29 @@ def obtener_investigacion_profunda(
             _procesar(f'"{nucleo}"', "núcleo exacto")
             _procesar(f"{nucleo} biografía", "núcleo biografía")
 
+    if not lectura_completa and consultas_extra:
+        max_fuentes = max_fuentes_total
+        for query, etiqueta, categoria in consultas_extra:
+            if len(fuentes) >= max_fuentes:
+                break
+            _procesar(query, etiqueta,
+                      permitir_no_espanol=str(categoria).endswith("_en"),
+                      cupo=1, categoria=str(categoria))
+
     # Último recurso: fuentes en inglés (penalizadas).
-    if not lectura_completa and len(fuentes) < 2:
+    if not lectura_completa and len(fuentes) < 2 and permitir_ingles:
         print(
             "[INVESTIGACION] Muy pocas fuentes en español, "
             "intentando inglés como último recurso."
         )
         _procesar(f"{termino} information", "inglés",
-                  permitir_no_espanol=True, penalizacion=-1.0, tipo="web_en")
+                  permitir_no_espanol=True, penalizacion=-1.0, tipo="web_en",
+                  categoria="tema_en")
 
     fuentes.sort(key=lambda f: f.get("score", 0), reverse=True)
-    fuentes = fuentes[:max_fuentes]
+    fuentes = fuentes[:max_fuentes_total]
+    for fuente in fuentes:
+        fuente.setdefault("categoria", "tema")
 
     if not fuentes:
         print("[INVESTIGACION] No se consiguió ninguna fuente válida.")

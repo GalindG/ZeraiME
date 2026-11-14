@@ -203,7 +203,8 @@ def _limpiar_texto(texto):
 def _secciones_investigacion(investigacion, tema):
     texto_bruto = str(investigacion or "")
     patron = re.compile(
-        r"\[(\d+)\]\s*(.*?)\nURL:\s*(\S+)\n(.*?)(?=\n\[\d+\]\s*|\nSintetiza|\Z)",
+        r"\[(\d+)\]\s*(.*?)\nURL:\s*(\S+)\n"
+        r"(?:CATEGORIA:\s*(\S+)\n)?(.*?)(?=\n\[\d+\]\s*|\nSintetiza|\Z)",
         re.DOTALL)
     secciones = [{
         "titulo": "Introducción",
@@ -214,14 +215,16 @@ def _secciones_investigacion(investigacion, tema):
     fuentes = []
     encontrados = 0
     for m in patron.finditer(texto_bruto):
-        numero, titulo, url, cuerpo = m.groups()
+        numero, titulo, url, categoria, cuerpo = m.groups()
         cuerpo = _limpiar_texto(cuerpo)
         if not cuerpo:
             continue
         encontrados += 1
         fuentes.append(url)
+        etiqueta = "Noticia" if str(categoria or "").startswith("noticia") \
+            else "Fuente"
         secciones.append({
-            "titulo": f"Fuente {numero}: {titulo or url}",
+            "titulo": f"{etiqueta} {numero}: {titulo or url}",
             "texto": cuerpo,
         })
     if not encontrados:
@@ -298,7 +301,7 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None):
         traza.aviso(f"Título normalizado: «{tema}».")
     en_escritorio = bool((tarea or {}).get("escritorio"))
     pasos = [
-        {"texto": f"Investigar sobre {tema}", "hecho": False},
+        {"texto": f"Investigar {tema} (tema y noticias recientes)", "hecho": False},
         {"texto": "Redactar el documento con las fuentes", "hecho": False},
         {"texto": "Crear el PDF", "hecho": False},
         {"texto": "Verificar el archivo final", "hecho": False},
