@@ -62,6 +62,13 @@ class GestorTests(TestCase):
         self.assertIn("PLAN GUARDADO", texto)
         self.assertIn("NOTAS DEL PROYECTO", texto)
 
+    def test_resumen_de_fase_se_conserva(self):
+        self.gestor.resumir_fase("proyecto", "plan_marcar: estructura lista")
+        self.assertIn("plan_marcar: estructura lista", self.gestor._resumen)
+        self.gestor.resumir_fase("proyecto", "investigar: fuentes leídas")
+        self.assertIn("## Fases completadas", self.gestor._resumen)
+        self.assertIn("investigar: fuentes leídas", self.gestor._resumen)
+
     def test_poda_salidas_viejas_y_conserva_recientes(self):
         mensajes = [{"role": "system", "content": "s"}]
         for i in range(5):

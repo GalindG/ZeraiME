@@ -344,6 +344,23 @@ class GestorContexto:
         self.evento("resumen", tokens=estimar_tokens(resumen))
         return resumen
 
+    def resumir_fase(self, objetivo, hecho):
+        """Resumen de cierre de fase disparado por el código, sin otra llamada API."""
+        hecho = str(hecho or "").strip()
+        if not hecho:
+            return
+        if not self._resumen:
+            self._resumen = ("## Objetivo\n" + str(objetivo or "")[:500]
+                             + "\n\n## Hechos confirmados\n")
+        elif "## Fases completadas" not in self._resumen:
+            self._resumen += "\n\n## Fases completadas\n"
+        self._resumen += "- " + hecho[:500] + "\n"
+        if estimar_tokens(self._resumen) > self.politica.max_resumen:
+            self._resumen = _recortar_texto(
+                self._resumen, self.politica.max_resumen)
+        self._guardar_estado()
+        self.evento("resumen_fase", tokens=estimar_tokens(hecho))
+
     def podar_salidas(self, mensajes, protegidos=None):
         """Sustituye resultados de tools antiguos; conserva llamada y argumentos."""
         protegidos = set(protegidos or ())

@@ -3650,6 +3650,14 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                         "resumen breve SIN usar herramientas.")
 
             resultados.append(f"[{nombre}] {res_str}")
+            if (gestor_contexto is not None and ok
+                    and nombre in ("plan_marcar", "investigar", "leer_web",
+                                   "probar")):
+                try:
+                    gestor_contexto.resumir_fase(
+                        objetivo, f"{nombre}: {res_str[:300]}")
+                except Exception:
+                    pass
 
         checkpoint.actualizar(plan=p.to_dict(), archivos=archivos_tocados, paso=paso)
 

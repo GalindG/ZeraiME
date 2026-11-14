@@ -2125,6 +2125,33 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             es_api=es_api, es_codigo=bool(es_tecnico and requiere_cambios is not False),
             gestor_contexto=gestor_contexto,
             revisar_visual_cb=revisar_visual_cb if ajustes["revision_visual"] else None)
+        # Un segundo turno acotado evita devolver "Usa Reanudar" al usuario:
+        # el agente retoma el estado guardado y termina los pendientes.
+        if (es_api and es_tecnico and res.get("agotado")
+                and not (debe_detenerse and debe_detenerse())):
+            print("[RECUPERACION] reintento automático tras cierre incompleto")
+            recuperacion = [dict(m) for m in scratch]
+            recuperacion.append({
+                "role": "system",
+                "content": (
+                    "RECUPERACIÓN AUTOMÁTICA: la ejecución anterior se cortó. "
+                    "Continúa desde el estado actual, no repitas archivos ya "
+                    "guardados y no pidas al usuario reanudar. Usa aplicar_patch, "
+                    "editar, probar y la puerta de calidad hasta terminar. "
+                    "Si falta poco, completa y responde con el resultado final."),
+            })
+            res2 = ejecutar_tarea(
+                recuperacion, _generar, emitir=traza_cb, pedir_permiso=permiso_cb,
+                objetivo=objetivo_contextual, debe_detenerse=debe_detenerse,
+                max_pasos=max(8, min(32, max_pasos - int(res.get("pasos", 0)))),
+                generar_alterno=_generar_alterno, es_api=True,
+                es_codigo=True, gestor_contexto=gestor_contexto,
+                plan=res.get("plan"),
+                revisar_visual_cb=(revisar_visual_cb
+                                   if ajustes["revision_visual"] else None))
+            if (not res2.get("agotado")
+                    or len(res2.get("archivos") or []) >= len(res.get("archivos") or [])):
+                res = res2
     finally:
         # No dejar servidores/procesos huérfanos al terminar el turno.
         try:
