@@ -1,7 +1,7 @@
-"""Avatar animado ZeraiME en PySide6 (porta view/sprite_avatar + avatar_widget).
+﻿"""Avatar animado ZeraiME en PySide6 (porta view/sprite_avatar + avatar_widget).
 
 Sprite por atlas (model.avatar_assets), mirada que sigue al mouse, parpadeo,
-gesto al hablar y globo de texto. QTimer detenido si está oculto (RAM/CPU).
+gesto al hablar y globo de texto. QTimer detenido si estÃ¡ oculto (RAM/CPU).
 """
 
 import time
@@ -351,7 +351,8 @@ class AvatarQt(QWidget):
 
     def mouseMoveEvent(self, e):
         if self._drag is not None and e.buttons() & Qt.LeftButton:
-            nx, ny = e.globalPosition().toPoint() - self._drag
+            punto = e.globalPosition().toPoint() - self._drag
+            nx, ny = punto.x(), punto.y()
             pantalla = QGuiApplication.screenAt(e.globalPosition().toPoint())
             self.move(*self._ubicar(nx, ny, pantalla=pantalla))
         self._actualizar_hover(self.rect_sprite().contains(e.globalPosition().toPoint()))
@@ -411,3 +412,4 @@ class AvatarQt(QWidget):
         super().resizeEvent(e)
         self._aplicar_region()
         self.geometria.emit()
+
