@@ -6,9 +6,29 @@ import json
 import re
 
 
+def _estimar_texto(text):
+    return (len(str(text or "").encode("utf-8")) + 2) // 3 + 8
+
+
+def _estimar_contenido(content):
+    if isinstance(content, list):
+        total = 8
+        for parte in content:
+            if not isinstance(parte, dict):
+                total += _estimar_texto(parte)
+            elif parte.get("type") in ("image_url", "input_image"):
+                total += 900
+            else:
+                total += _estimar_texto(parte.get("text") or parte)
+        return total
+    return _estimar_texto(content)
+
+
 def estimar_tokens(value):
+    if isinstance(value, dict) and "content" in value:
+        return _estimar_contenido(value.get("content")) + 8
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
-    return (len(text.encode("utf-8")) + 2) // 3 + 8
+    return _estimar_texto(text)
 
 
 def preparar_contexto(messages, num_ctx, salida, *, tools=None, objetivo=""):

@@ -147,6 +147,21 @@ def _es_peticion_edicion_pura(texto: str) -> bool:
 def _quitar_etiqueta_voz(mensaje: str) -> str:
     return _PATRON_ETIQUETA_VOZ.sub('', mensaje).strip()
 
+
+def _contenido_con_imagenes(texto, imagenes, rol_api):
+    if not imagenes or not rol_api:
+        return texto
+    try:
+        from model.provider_config import perfil_vision_api
+        if not perfil_vision_api(rol_api):
+            return texto
+        from services.image_vision import contenido_multimodal
+        return contenido_multimodal(texto, imagenes)
+    except Exception as exc:
+        print(f"[VISION-API] imágenes no adjuntadas al mensaje: "
+              f"{type(exc).__name__}")
+        return texto
+
 def _quitar_saludo_vocativo(texto: str, nombre_ia: str) -> str:
     if not nombre_ia:
         return texto.strip()
@@ -2149,7 +2164,8 @@ def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None,
 
 
 def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb,
-                           traza_cb, debe_detenerse, revisar_visual_cb, on_reasoning_cb):
+                           traza_cb, debe_detenerse, revisar_visual_cb,
+                           on_reasoning_cb, imagenes=None):
     """Ruta explícita de la UI. Solo Constructor entrega herramientas al modelo."""
     from services.run_context import actual
     from services.tools.cache_proyecto import cargar_mensajes_sesion
@@ -2205,7 +2221,9 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
         contenido += "\n\nMaterial seleccionado por el usuario:\n" + material
         if material != adjunto:
             contenido += "\n[Material recortado por el presupuesto de contexto.]"
-    mensajes.append(HumanMessage(content=contenido))
+    contenido_llm = _contenido_con_imagenes(
+        contenido, imagenes or [], rol if perfil is not None else None)
+    mensajes.append(HumanMessage(content=contenido_llm))
     llm = _obtener_llm(modelo, 0.1 if codigo else 0.65, KEEP_ALIVE,
                       max_tokens=salida, num_ctx=ajustes['codigo_ctx' if codigo else 'chat_ctx'])
     if modo == 'constructor':
@@ -2348,7 +2366,7 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     if modo_explicito in ('chat', 'simple', 'constructor'):
         return _invocar_modo_explicito(modo_explicito, mensaje_usuario, texto_adjunto,
             config, on_token, permiso_cb, traza_cb, debe_detenerse,
-            revisar_visual_cb, on_reasoning_cb)
+            revisar_visual_cb, on_reasoning_cb, imagenes=imagenes_adjuntas)
     nombre = config.get("nombre_ia", "Zerai")
     nombre_usuario = config.get("nombre_usuario", "Usuario").strip()
     personalidad = config.get("personalidad", "")
@@ -3102,7 +3120,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
         cuerpo_para_llm = bloque_archivo + texto_inyeccion
         contenido_mensaje_final = f"{cuerpo_para_llm}Mensaje del usuario: {mensaje_usuario}" if cuerpo_para_llm else mensaje_usuario
         print(f"[DEBUG] (Qwen) Generando con contexto final...\n")
-        mensajes.append(HumanMessage(content=contenido_mensaje_final))
+        mensajes.append(HumanMessage(content=_contenido_con_imagenes(
+            contenido_mensaje_final, imagenes_adjuntas, rol_api)))
     else:
         cuerpo_para_llm = bloque_archivo + texto_inyeccion
         if cuerpo_para_llm:
@@ -3116,8 +3135,9 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
 
         contenido_mensaje_final_historial = f"{texto_inyeccion}Mensaje del usuario: {mensaje_usuario}" if texto_inyeccion else mensaje_usuario
         print(f"[CACHE-KV][Gemma] Prefijo reutilizable: system + memoria base + {len(historial_previo)} mensajes de historial "
-              f"(deberían coincidir con lo que Ollama ya procesó y así evitar reprocesar todo).")
-        mensajes.append(HumanMessage(content=contenido_mensaje_final))
+              f"(deber��an coincidir con lo que Ollama ya proces�� y as�� evitar reprocesar todo).")
+        mensajes.append(HumanMessage(content=_contenido_con_imagenes(
+            contenido_mensaje_final, imagenes_adjuntas, rol_api)))
 
     respuestas_previas_ia = []
     fuente_previas = historial_completo if peticion_chiste_api else historial_previo

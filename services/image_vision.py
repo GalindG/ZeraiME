@@ -52,6 +52,25 @@ def _codificar_imagen_base64(ruta_imagen: str,
         img.convert("RGB").save(buffer, format="JPEG", quality=CALIDAD_JPEG)
         return base64.b64encode(buffer.getvalue()).decode("utf-8")
 
+def imagen_data_url(ruta_imagen: str, tamano_maximo: int = 1536) -> str:
+    return ("data:image/jpeg;base64,"
+            + _codificar_imagen_base64(ruta_imagen, tamano_maximo))
+
+
+def contenido_multimodal(texto: str, imagenes, max_imagenes: int = 4):
+    partes = [{"type": "text", "text": str(texto or "")}]
+    for ruta in list(imagenes or [])[:max_imagenes]:
+        try:
+            partes.append({
+                "type": "image_url",
+                "image_url": {"url": imagen_data_url(ruta)},
+            })
+        except Exception as exc:
+            print(f"[VISION-API] no se pudo adjuntar {ruta}: "
+                  f"{type(exc).__name__}")
+    return partes if len(partes) > 1 else str(texto or "")
+
+
 def _forzar_descarga_modelo_vision():
     try:
         requests.post(
