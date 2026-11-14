@@ -1,4 +1,4 @@
-"""Pruebas de canonicalización de títulos con Wikipedia OpenSearch."""
+"""Pruebas de canonicalización de títulos con Wikipedia."""
 
 import unittest
 from types import SimpleNamespace
@@ -11,14 +11,23 @@ class CanonicalizarTests(unittest.TestCase):
     def setUp(self):
         entidades.limpiar_cache()
 
-    def test_alias_de_zelda_no_usa_red(self):
-        with patch.object(entidades.requests, "get") as get:
-            self.assertEqual(entidades.canonicalizar_tema("leyend of zelda"),
-                             "The Legend of Zelda")
+    def test_busqueda_completa_corrige_frase(self):
+        vacia = SimpleNamespace(
+            status_code=200,
+            json=lambda: ["leyend of zelda ocarina of time", [], [], []],
+        )
+        buscador = SimpleNamespace(
+            status_code=200,
+            json=lambda: {"query": {"search": [
+                {"title": "The Legend of Zelda: Ocarina of Time"},
+                {"title": "The Legend of Zelda"},
+            ]}},
+        )
+        with patch.object(entidades.requests, "get",
+                          side_effect=[vacia, buscador]):
             self.assertEqual(
-                entidades.canonicalizar_tema("zelda ocarina of time"),
+                entidades.canonicalizar_tema("leyend of zelda ocarina of time"),
                 "The Legend of Zelda: Ocarina of Time")
-        get.assert_not_called()
 
     def test_opensearch_corrige_typo(self):
         respuesta = SimpleNamespace(
@@ -27,7 +36,7 @@ class CanonicalizarTests(unittest.TestCase):
         )
         with patch.object(entidades.requests, "get", return_value=respuesta):
             self.assertEqual(entidades.canonicalizar_tema("leyend of zeldaa"),
-                             "The Legend of Zelda")
+                             "Legend of Zelda")
 
     def test_no_cambia_nombres_por_parecido_lejano(self):
         respuesta = SimpleNamespace(

@@ -56,6 +56,21 @@ class DeteccionTests(unittest.TestCase):
             "pon la imagen en la ultima pagina porfa.")
         self.assertEqual(tarea["tipo"], "documento_imagen")
 
+    def test_detecta_portada_autor_control_y_apa(self):
+        mensaje = (
+            "Hazme un pdf y ponlo en el escritorio con una investagación sobre "
+            "frutiger aero y como fue en su momento y porque se creo porfa, "
+            "hazla completa y con fechas y ponle bibliografia y en la portada "
+            "pon la imagen que te adjunte porfa, ponle mi nombre en la portada: "
+            "Guillermo Galindo López y mi numero de control: 24130790, todo en "
+            "formato apa 7.")
+        tarea = td.detectar_tarea_investigacion_pdf(mensaje, True)
+        self.assertEqual(tarea["tema"], "frutiger aero")
+        self.assertEqual(tarea["autor"], "Guillermo Galindo López")
+        self.assertEqual(tarea["numero_control"], "24130790")
+        self.assertTrue(tarea["formato_apa"])
+        self.assertTrue(tarea["imagen_portada"])
+
     def test_presentacion_con_imagenes_activa_el_pipeline(self):
         mensaje = "Hazme una presentación sobre Zelda y usa logo.png y rio.png"
         self.assertIsNone(td.detectar_tarea_investigacion_pdf(mensaje))
@@ -136,6 +151,26 @@ class EjecucionTests(unittest.TestCase):
         self.assertTrue(any(Path(img["ruta"]).name == "rio.png" for img in imagenes))
         self.assertTrue(any(e.get("tipo") == "tool_inicio"
                             and e.get("nombre") == "imagenes" for e in eventos))
+
+    def test_portada_usa_autor_control_y_primera_imagen_adjunta(self):
+        with tempfile.TemporaryDirectory() as td_:
+            foto = Path(td_, "base.png")
+            foto.write_bytes(b"png")
+            with patch.object(td, "carpeta_escritorio", return_value=Path(td_)), \
+                    patch("services.investigacion.investigar",
+                          return_value=INVESTIGACION), \
+                    patch("services.tools.latex_pdf.crear_pdf_latex",
+                          side_effect=self._latex_falso) as latex:
+                td.ejecutar_investigacion_pdf(
+                    {"tema": "Frutiger Aero", "titulo": "Frutiger Aero",
+                     "escritorio": True, "autor": "Guillermo Galindo López",
+                     "numero_control": "24130790", "formato_apa": True,
+                     "imagen_portada": True},
+                    imagenes=[str(foto)])
+        self.assertEqual(latex.call_args.kwargs["autor"],
+                         "Guillermo Galindo López · N.º control 24130790")
+        self.assertEqual(Path(latex.call_args.kwargs["imagen_portada"]).name,
+                         "base.png")
 
     def test_crea_pdf_de_imagen_adjunta_con_imagen_al_final(self):
         eventos = []
@@ -251,6 +286,26 @@ class EjecucionTests(unittest.TestCase):
         self.assertEqual(respuesta, "PDF OK")
         self.assertEqual(ejecutar.call_args.kwargs["descripcion"],
                          "=== base.png (imagen) ===\nUna descripción.")
+
+    def test_bucle_recupera_la_tarea_pdf_si_se_agota(self):
+        import tempfile as _tempfile
+        from services.run_context import RunContext, usar
+        from services.tools import bucle
+        tarea = {"tipo": "investigacion_pdf", "tema": "Frutiger Aero",
+                 "titulo": "Frutiger Aero", "escritorio": True}
+        cfg = {"_adjuntos_imagenes": [r"C:\fotos\base.png"],
+               "_adjuntos_descripcion": "descripción"}
+        run = RunContext.crear("_test_recuperar", _tempfile.gettempdir(), cfg)
+        with usar(run), \
+                patch.object(td, "detectar_tarea_investigacion_pdf",
+                             return_value=tarea), \
+                patch.object(td, "ejecutar_investigacion_pdf",
+                             return_value="Listo PDF") as ejecutar:
+            respuesta = bucle._recuperar_tarea_documento(
+                "Objetivo original: X\n\nPetición actual:\nHazme un pdf")
+        self.assertEqual(respuesta, "Listo PDF")
+        self.assertEqual(ejecutar.call_args.kwargs["imagenes"],
+                         [r"C:\fotos\base.png"])
 
     def test_invocar_ia_pasa_imagenes_adjuntas_al_pdf(self):
         from services import ai_agent

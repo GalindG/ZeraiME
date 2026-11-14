@@ -16,18 +16,6 @@ _CACHE_TTL = 6 * 60 * 60
 _CACHE_FALLO_TTL = 5 * 60
 _LOCK = threading.RLock()
 
-_ALIASES = {
-    "leyend of zelda": "The Legend of Zelda",
-    "legend of zelda": "The Legend of Zelda",
-    "leyenda de zelda": "The Legend of Zelda",
-    "zelda": "The Legend of Zelda",
-    "zelda ocarina": "The Legend of Zelda: Ocarina of Time",
-    "ocarina of time": "The Legend of Zelda: Ocarina of Time",
-    "zelda ocarina of time": "The Legend of Zelda: Ocarina of Time",
-    "leyend of zelda ocarina of time": "The Legend of Zelda: Ocarina of Time",
-    "the legend of zelda ocarina of time": "The Legend of Zelda: Ocarina of Time",
-}
-
 _STOPWORDS = {
     "the", "of", "and", "a", "an", "la", "el", "los", "las", "de", "del",
     "y", "en", "for", "un", "una",
@@ -39,11 +27,6 @@ def _normalizar(texto):
     s = "".join(c for c in s if not unicodedata.combining(c))
     s = re.sub(r"[^a-z0-9]+", " ", s.casefold())
     return " ".join(s.split())
-
-
-def _clave_alias(texto):
-    n = _normalizar(texto)
-    return re.sub(r"^(?:el|la|los|las|un|una|the)\s+", "", n).strip()
 
 
 def _claves(texto):
@@ -130,21 +113,60 @@ def _opensearch(consulta):
     return ""
 
 
+def _buscar_titulo(consulta):
+    """Búsqueda completa de Wikipedia: entiende errores y frases naturales."""
+    for intento in range(3):
+        try:
+            resp = requests.get(
+                "https://es.wikipedia.org/w/api.php",
+                params={
+                    "action": "query",
+                    "list": "search",
+                    "srsearch": consulta,
+                    "srlimit": 6,
+                    "format": "json",
+                },
+                headers=_HEADERS,
+                timeout=5,
+            )
+            if resp.status_code == 429:
+                time.sleep(1.2 * (intento + 1))
+                continue
+            if resp.status_code != 200:
+                return ""
+            datos = resp.json()
+            resultados = (datos.get("query", {}).get("search", [])
+                          if isinstance(datos, dict) else [])
+            candidatos = []
+            for posicion, item in enumerate(resultados or []):
+                titulo = item.get("title", "")
+                if not titulo:
+                    continue
+                puntaje = _similitud(consulta, titulo) - posicion * 0.015
+                candidatos.append((puntaje, titulo))
+            if not candidatos:
+                return ""
+            puntaje, titulo = max(candidatos, key=lambda x: x[0])
+            return titulo if puntaje >= 0.65 else ""
+        except Exception:
+            if intento < 2:
+                time.sleep(0.5 * (intento + 1))
+                continue
+            return ""
+    return ""
+
+
 def canonicalizar_tema(tema):
     original = re.sub(r"\s+", " ", str(tema or "")).strip(" .,;:¡!¿?\"'")
     if not original:
         return original
-    clave = _clave_alias(original)
-    if clave in _ALIASES:
-        return _ALIASES[clave]
-
+    clave = _normalizar(original)
     cache = _cache_leer(clave)
     if cache is not None:
         return cache or original
 
-    titulo = _opensearch(original)
+    titulo = _opensearch(original) or _buscar_titulo(original)
     if titulo:
-        titulo = _ALIASES.get(_clave_alias(titulo), titulo)
         _cache_guardar(clave, titulo)
         return titulo
     _cache_guardar(clave, "", _CACHE_FALLO_TTL)

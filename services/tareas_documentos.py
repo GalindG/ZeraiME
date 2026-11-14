@@ -70,6 +70,10 @@ def _limpiar_tema(texto):
                flags=re.IGNORECASE)
     s = re.sub(r"\s+(?:y\s+)?(?:usa|utiliza|coloca|incluye|inserta)\b.*$",
                "", s, flags=re.IGNORECASE)
+    s = re.split(
+        r"\s+(?:y\s+)?(?:como\s+fue|hazla|hazlo|con\s+fechas|ponle|"
+        r"en\s+formato|todo\s+en|bibliograf[ií]a|porfa)\b.*$",
+        s, maxsplit=1, flags=re.IGNORECASE)[0]
     s = re.sub(r"\s+(?:en|sobre)\s+(?:mi|el)\s+escritorio\b.*$", "",
                s, flags=re.IGNORECASE)
     s = re.sub(r"\s+(?:en|al)\s+desktop\b.*$", "", s, flags=re.IGNORECASE)
@@ -141,11 +145,29 @@ def detectar_tarea_investigacion_pdf(mensaje, permitir_sin_investigacion=False):
             "mis imagenes", "foto", "fotos", "esto", "esto de arriba",
             "el archivo", "este archivo", "pdf"}:
         return None
+    autor = ""
+    m = re.search(
+        r"(?:mi\s+)?nombre(?:\s+en\s+la\s+portada)?\s*:\s*"
+        r"(?P<autor>.+?)(?=\s+y\s+mi\s+(?:n[uú]mero|numero)|$)",
+        texto, re.IGNORECASE)
+    if m:
+        autor = _limpiar_tema(m.group("autor"))
+    control = ""
+    m = re.search(
+        r"(?:mi\s+)?(?:n[uú]mero|numero)\s+de\s+control\s*:\s*"
+        r"(?P<control>[A-Za-z0-9-]+)", texto, re.IGNORECASE)
+    if m:
+        control = m.group("control")
     return {
         "tipo": "investigacion_pdf",
         "tema": tema,
         "titulo": tema[:1].upper() + tema[1:] if tema else "Investigación",
         "escritorio": bool(re.search(r"\b(escritorio|desktop)\b", bajo)),
+        "autor": autor,
+        "numero_control": control,
+        "formato_apa": bool(re.search(r"\bapa\s*7?\b", bajo)),
+        "imagen_portada": bool(re.search(
+            r"\bportada\b.*\bimagen\b|\bimagen\b.*\bportada\b", bajo)),
     }
 
 
@@ -504,7 +526,18 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None,
         titulo = tema
         traza.aviso(f"Título normalizado: «{tema}».")
     en_escritorio = bool((tarea or {}).get("escritorio"))
+    autor = (tarea or {}).get("autor") or "ZeraiME"
+    control = (tarea or {}).get("numero_control") or ""
+    if control:
+        autor = f"{autor} · N.º control {control}"
     imagen_portada, imagenes_contenido = _clasificar_imagenes(imagenes)
+    if (tarea or {}).get("imagen_portada") and imagenes:
+        imagen_portada = imagen_portada or str(imagenes[0])
+        imagenes_contenido = [r for r in imagenes_contenido
+                              if str(r) != str(imagen_portada)]
+        if not imagenes_contenido:
+            imagenes_contenido = [str(r) for r in imagenes
+                                  if str(r) != str(imagen_portada)]
     pasos = [
         {"texto": f"Investigar {tema} (tema y noticias recientes)", "hecho": False},
         {"texto": "Redactar el documento con las fuentes", "hecho": False},
@@ -601,7 +634,7 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None,
     try:
         from services.tools.latex_pdf import crear_pdf_latex
         resultado = crear_pdf_latex(
-            str(destino), titulo=titulo, autor="ZeraiME",
+            str(destino), titulo=titulo, autor=autor,
             secciones=secciones, portada=True,
             imagen_portada=imagen_portada)
         latex_ok = bool(resultado.get("ok"))
@@ -624,7 +657,7 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None,
         try:
             from services.tools.documentos import crear_pdf
             pdf = Path(crear_pdf(
-                str(destino), titulo, secciones, autor="ZeraiME", portada=True,
+                str(destino), titulo, secciones, autor=autor, portada=True,
                 imagen_portada=imagen_portada))
             simple_ok = pdf.is_file()
             simple_error = ""

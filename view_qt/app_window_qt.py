@@ -2022,6 +2022,12 @@ class ZeraiApp(QObject):
         adjunto = self._preparar_adjuntos(adjuntos, "codigo" if es_codigo else "chat") if adjuntos else ""
         cfg = dict(self.config)
         cfg["_interaccion"] = modo
+        cfg["_adjuntos_descripcion"] = adjunto
+        cfg["_adjuntos_imagenes"] = [
+            str(r) for r in (adjuntos or [])
+            if str(r).lower().endswith((".png", ".jpg", ".jpeg", ".gif",
+                                        ".webp", ".bmp"))
+        ]
         try:
             from services.tools.cache_proyecto import sesion_activa_id, nueva_sesion
             sid = sesion_activa_id() or nueva_sesion()

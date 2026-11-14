@@ -2406,6 +2406,38 @@ def _respuesta_cierre(archivos: list, ultima_respuesta: str) -> str:
             f"Puedes abrirlos desde las tarjetas del chat.")
 
 
+def _recuperar_tarea_documento(objetivo, emitir=None, debe_detenerse=None):
+    """Si el bucle se corta en una tarea de PDF, la termina Python."""
+    try:
+        from services.tareas_documentos import (
+            detectar_tarea_documento_imagen, detectar_tarea_investigacion_pdf,
+            ejecutar_documento_imagenes, ejecutar_investigacion_pdf)
+        run = actual()
+        config = run.config if run else {}
+        imagenes = list(config.get("_adjuntos_imagenes") or [])
+        detalle = str(objetivo or "")
+        if "Petición actual:\n" in detalle:
+            detalle = detalle.split("Petición actual:\n", 1)[1]
+        tarea = detectar_tarea_investigacion_pdf(
+            detalle, permitir_sin_investigacion=bool(imagenes))
+        if not tarea and imagenes:
+            tarea = detectar_tarea_documento_imagen(detalle)
+        if not tarea:
+            return ""
+        if tarea.get("tipo") == "documento_imagen":
+            return ejecutar_documento_imagenes(
+                tarea, imagenes,
+                descripcion=config.get("_adjuntos_descripcion", ""),
+                traza_cb=emitir, debe_detenerse=debe_detenerse)
+        return ejecutar_investigacion_pdf(
+            tarea, traza_cb=emitir, debe_detenerse=debe_detenerse,
+            imagenes=imagenes)
+    except Exception as exc:
+        print(f"[DOC] No se pudo recuperar la tarea: "
+              f"{type(exc).__name__}: {exc}")
+        return ""
+
+
 def _completar_llamada_con_fences(ll: dict, fences: list, usados: set,
                                    objetivo: str = "", tr=None, paso=None):
     """Autocorrección fuerte de llamadas mal escritas (menos carga al modelo).
@@ -3876,11 +3908,16 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     # las correcciones mecánicas (ensamblar, canvas, referencias) no gastan
     # generación y pueden convertir un proyecto roto en uno funcional.
     if fallo_generacion:
-        cambios = ("Archivos guardados: " + ", ".join(archivos_tocados) + "."
-                   if archivos_tocados else "Este intento quedó sin cambios de archivos confirmados.")
-        detalle = str(ultimo_error_gen or "").strip().rstrip(".") or "La generación quedó interrumpida"
-        ultima_respuesta = (f"El trabajo quedó pendiente. {detalle}. {cambios} "
-                            "Usa Reanudar para continuar en la misma sesión.")
+        recuperada = _recuperar_tarea_documento(objetivo, emitir, debe_detenerse)
+        if recuperada:
+            ultima_respuesta = recuperada
+            convergido = True
+        else:
+            cambios = ("Archivos guardados: " + ", ".join(archivos_tocados) + "."
+                       if archivos_tocados else "Este intento quedó sin cambios de archivos confirmados.")
+            detalle = str(ultimo_error_gen or "").strip().rstrip(".") or "La generación quedó interrumpida"
+            ultima_respuesta = (f"El trabajo quedó pendiente. {detalle}. {cambios} "
+                                "Usa Reanudar para continuar en la misma sesión.")
     elif es_construccion and not (archivos_tocados or archivos_reanudados):
         problemas = [
             'La modificación solicitada no tiene cambios de archivos confirmados en esta ejecución.'
