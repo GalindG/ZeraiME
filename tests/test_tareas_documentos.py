@@ -56,6 +56,15 @@ class DeteccionTests(unittest.TestCase):
             "pon la imagen en la ultima pagina porfa.")
         self.assertEqual(tarea["tipo"], "documento_imagen")
 
+    def test_detecta_prompt_con_verbo_elabora(self):
+        tarea = td.detectar_tarea_investigacion_pdf(
+            "Elabora un documento PDF en el escritorio sobre la historia de "
+            "la fotografía, con portada, esta imagen en la portada, "
+            "bibliografía y formato APA 7.", True)
+        self.assertIsNotNone(tarea)
+        self.assertEqual(tarea["tema"], "la historia de la fotografía")
+        self.assertTrue(tarea["imagen_portada"])
+
     def test_detecta_portada_autor_control_y_apa(self):
         mensaje = (
             "Hazme un pdf y ponlo en el escritorio con una investagación sobre "
@@ -124,7 +133,7 @@ class EjecucionTests(unittest.TestCase):
                             for e in eventos))
         secciones = latex.call_args.kwargs["secciones"]
         self.assertTrue(any("Fuente 1" in s["titulo"] for s in secciones))
-        self.assertTrue(any(s["titulo"] == "Fuentes consultadas"
+        self.assertTrue(any(s["titulo"] in ("Bibliografía", "Bibliograf��a")
                             for s in secciones))
 
     def test_logo_va_a_portada_y_otras_imagenes_al_contenido(self):

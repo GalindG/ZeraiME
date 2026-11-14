@@ -63,7 +63,7 @@ def _cortar_acciones(texto):
 
 def _limpiar_tema(texto):
     s = str(texto or "").strip(" \t\r\n.,;:¡!¿?\"'")
-    s = re.sub(r"^(?:el|la|los|las)\s+(?:tema|historia|obra|juego)\s+(?:de\s+)?",
+    s = re.sub(r"^(?:el|la|los|las)\s+(?:tema|obra|juego)\s+(?:de\s+)?",
                "", s, flags=re.IGNORECASE)
     s = _cortar_acciones(s)
     s = re.sub(r"\b[\w.-]+\.(?:png|jpe?g|gif|webp|bmp)\b", " ", s,
@@ -72,7 +72,13 @@ def _limpiar_tema(texto):
                "", s, flags=re.IGNORECASE)
     s = re.split(
         r"\s+(?:y\s+)?(?:como\s+fue|hazla|hazlo|con\s+fechas|ponle|"
-        r"en\s+formato|todo\s+en|bibliograf[ií]a|porfa)\b.*$",
+        r"en\s+formato|todo\s+en|bibliograf[ií]a|porfa|debe\s+ser|"
+        r"que\s+sea|incluye|incluir|agrega|añade|anade)\b.*$",
+        s, maxsplit=1, flags=re.IGNORECASE)[0]
+    s = re.split(
+        r"\s+(?:y\s+)?(?:con\s+(?:portada|la\s+imagen|esta\s+imagen|"
+        r"referencias|bibliograf[ií]a)|usa\s+la\s+imagen|"
+        r"pon\s+la\s+imagen)\b.*$",
         s, maxsplit=1, flags=re.IGNORECASE)[0]
     s = re.sub(r"\s+(?:en|sobre)\s+(?:mi|el)\s+escritorio\b.*$", "",
                s, flags=re.IGNORECASE)
@@ -126,7 +132,7 @@ def detectar_tarea_investigacion_pdf(mensaje, permitir_sin_investigacion=False):
     if not tiene_investigacion and not permitir_sin_investigacion:
         return None
     if not re.search(
-            r"\b(crea|crear|crees|creame|haz|hazme|haces|hagas|hacer|prepara|"
+            r"\b(crea|crear|crees|creame|haz|hazme|haces|hagas|hacer|prepara|elabora|elaborar|redacta|redactar|escribe|escribir|realiza|realizar|"
             r"preparame|prepares|genera|generame|generes|guarda|guardar|guardes|"
             r"exporta|exportar|exportes|pon|ponlo|ponla|manda|mandame|envia|"
             r"enviame|necesito|quiero)\b",
@@ -162,7 +168,10 @@ def detectar_tarea_investigacion_pdf(mensaje, permitir_sin_investigacion=False):
         "tipo": "investigacion_pdf",
         "tema": tema,
         "titulo": tema[:1].upper() + tema[1:] if tema else "Investigación",
-        "escritorio": bool(re.search(r"\b(escritorio|desktop)\b", bajo)),
+        "escritorio": (bool(re.search(r"\b(escritorio|desktop)\b", bajo))
+                       or not re.search(
+                           r"\b(proyecto|carpeta\s+de\s+trabajo|workspace)\b",
+                           bajo)),
         "autor": autor,
         "numero_control": control,
         "formato_apa": bool(re.search(r"\bapa\s*7?\b", bajo)),
@@ -238,7 +247,7 @@ def _leyenda_imagen(ruta):
 
 def _insertar_imagenes(secciones, imagenes):
     destinos = [s for s in secciones
-                if s.get("titulo") not in ("Introducción", "Fuentes consultadas")]
+                if s.get("titulo") not in ("Introducción", "Bibliografía")]
     if not destinos:
         destino = {"titulo": "Imágenes", "texto": ""}
         secciones.append(destino)
@@ -257,7 +266,7 @@ def detectar_tarea_documento_imagen(mensaje):
     if not bajo or not any(p in bajo for p in ("pdf", "documento")):
         return None
     if not re.search(
-            r"\b(crea|crear|crees|creame|haz|hazme|haces|hagas|hacer|prepara|"
+            r"\b(crea|crear|crees|creame|haz|hazme|haces|hagas|hacer|prepara|elabora|elaborar|redacta|redactar|escribe|escribir|realiza|realizar|"
             r"preparame|prepares|genera|generame|generes|guarda|guardar|guardes|"
             r"exporta|exportar|exportes|necesito|quiero)\b", bajo):
         return None
@@ -324,6 +333,7 @@ def _secciones_investigacion(investigacion, tema):
                   f"durante la preparación del documento."),
     }]
     fuentes = []
+    referencias = []
     encontrados = 0
     for m in patron.finditer(texto_bruto):
         numero, titulo, url, categoria, cuerpo = m.groups()
@@ -332,6 +342,9 @@ def _secciones_investigacion(investigacion, tema):
             continue
         encontrados += 1
         fuentes.append(url)
+        referencia = f"{titulo or url}. {url}"
+        if referencia not in referencias:
+            referencias.append(referencia)
         etiqueta = "Noticia" if str(categoria or "").startswith("noticia") \
             else "Fuente"
         secciones.append({
@@ -347,8 +360,9 @@ def _secciones_investigacion(investigacion, tema):
     if not fuentes:
         fuentes = list(dict.fromkeys(
             re.findall(r"https?://[^\s\)\]\}]+", texto_bruto)))[:30]
-    if fuentes:
-        secciones.append({"titulo": "Fuentes consultadas", "bullets": fuentes})
+        referencias = list(fuentes)
+    if referencias:
+        secciones.append({"titulo": "Bibliografía", "bullets": referencias})
     return secciones, fuentes
 
 
