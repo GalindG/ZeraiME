@@ -220,6 +220,8 @@ class ZeraiApp(QObject):
         self.cajones["general"][0].move(8, 90)
         self.cajones["programas"][0].move(scr.right() - CAJON_COMPACTO[0] - 8, 90)
         self._mover_cajon("chat", "abajo")
+        for nombre, (ventana, _panel) in self.cajones.items():
+            self._construir_controles_cajon(ventana, nombre)
         self.cajones["general"][1].avatar_cambiado.connect(self.avatar.cargar)
         self.cajones["general"][1].escucha_cambiada.connect(self._set_escucha)
         self.cajones["general"][1].probar_activacion.connect(self._probar_activacion)
@@ -1014,8 +1016,88 @@ class ZeraiApp(QObject):
                 v.resize(*CAJON_CHAT)
                 self._mover_cajon("chat", "abajo")
         else:
+            if nombre != "chat" or not getattr(self, "_chat_separado", False):
+                self._posicionar_cajon_junto_tab(nombre)
             v.show()
             v.raise_()
+
+    def _construir_controles_cajon(self, ventana, nombre):
+        barra = QWidget()
+        barra.setFixedHeight(22)
+        hb = QHBoxLayout(barra)
+        hb.setContentsMargins(2, 0, 2, 0)
+        hb.setSpacing(2)
+        hb.addStretch(1)
+        maxi = QPushButton("□")
+        maxi.setFixedSize(20, 20)
+        maxi.setCursor(Qt.PointingHandCursor)
+        maxi.setToolTip("Agrandar y centrar")
+        maxi.setAccessibleName("Agrandar")
+        maxi.setStyleSheet(
+            "QPushButton{color:#fff;background:transparent;border:none;"
+            "font-size:14px;}QPushButton:hover{background:rgba(255,255,255,45);"
+            "border-radius:10px;}")
+        maxi.clicked.connect(lambda _=False, n=nombre: self._maximizar_cajon(n))
+        cerrar = QPushButton("✕")
+        cerrar.setFixedSize(20, 20)
+        cerrar.setCursor(Qt.PointingHandCursor)
+        cerrar.setToolTip("Cerrar esta pestaña")
+        cerrar.setAccessibleName("Cerrar pestaña")
+        cerrar.setStyleSheet(
+            "QPushButton{color:#fff;background:transparent;border:none;"
+            "font-size:14px;font-weight:bold;}QPushButton:hover{background:"
+            "rgba(185,74,72,180);border-radius:10px;}")
+        cerrar.clicked.connect(lambda _=False, n=nombre: self._cerrar_cajon(n))
+        hb.addWidget(maxi)
+        hb.addWidget(cerrar)
+        ventana.raiz.insertWidget(0, barra)
+        ventana._boton_max = maxi
+
+    def _posicionar_cajon_junto_tab(self, nombre):
+        v, _ = self.cajones[nombre]
+        tab = {"general": self.tab_general, "programas": self.tab_programas,
+               "chat": self.tab_chat}.get(nombre)
+        if tab is None:
+            return
+        scr = QGuiApplication.primaryScreen().availableGeometry()
+        edge = (self._layout_pestanas().get(nombre.title(), {}) or {}).get("edge")
+        if edge is None:
+            edge = {"general": "left", "programas": "right", "chat": "bottom"}[nombre]
+        geo = tab.frameGeometry()
+        w, h = v.width(), v.height()
+        if edge == "left":
+            x, y = geo.right() + 8, geo.center().y() - h // 2
+        elif edge == "right":
+            x, y = geo.left() - w - 8, geo.center().y() - h // 2
+        elif edge == "top":
+            x, y = geo.center().x() - w // 2, geo.bottom() + 8
+        else:
+            x, y = geo.center().x() - w // 2, geo.top() - h - 8
+        x = max(scr.left(), min(x, scr.right() + 1 - w))
+        y = max(scr.top(), min(y, scr.bottom() + 1 - h))
+        v.move(x, y)
+
+    def _maximizar_cajon(self, nombre):
+        v, _ = self.cajones[nombre]
+        scr = QGuiApplication.primaryScreen().availableGeometry()
+        if getattr(v, "_agrandado", False):
+            geo = getattr(v, "_geo_anterior", None)
+            if geo:
+                v.setGeometry(geo)
+            v._agrandado = False
+            if getattr(v, "_boton_max", None):
+                v._boton_max.setText("□")
+            return
+        v._geo_anterior = v.geometry()
+        tam = {"general": (560, 680), "programas": (520, 680),
+               "chat": (820, 580)}[nombre]
+        w, h = min(tam[0], scr.width() - 20), min(tam[1], scr.height() - 20)
+        v.resize(w, h)
+        v.move(scr.center().x() - w // 2, scr.center().y() - h // 2)
+        v._agrandado = True
+        if getattr(v, "_boton_max", None):
+            v._boton_max.setText("❐")
+        v.raise_()
 
     def _cerrar_cajon(self, nombre):
         self.config[f"cajon_fijado_{nombre}"] = False
@@ -1213,6 +1295,9 @@ class ZeraiApp(QObject):
             self.config["pestanas_layout"] = {k: dict(v) for k, v in layout.items()}
         guardar_configuracion(self.config)
         self._aplicar_posiciones_pestanas(layout)
+        for nombre, (ventana, _panel) in self.cajones.items():
+            if ventana.isVisible():
+                self._posicionar_cajon_junto_tab(nombre)
 
     def _restaurar_layout_pestanas(self, layout):
         if not isinstance(layout, dict):
