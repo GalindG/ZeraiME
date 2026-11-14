@@ -52,7 +52,6 @@ _PREFIJOS_PREGUNTA = re.compile(
     r'c[oó]mo\s+se\s+llama|'
     r'significado\s+de|'
     r'capital\s+de|'
-    r'historia\s+de|'
     r'poblaci[oó]n\s+de|'
     r'extensi[oó]n\s+de|'
     r'tama[ñn]o\s+de|'

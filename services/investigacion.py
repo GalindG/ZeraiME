@@ -518,11 +518,35 @@ def _formatear_profundo(resultado, consulta):
             vistos_url.add(url)
         unicas.append(fuente)
     fuentes = unicas
+    perfil_web = None
+    try:
+        from model.config_manager import cargar_configuracion
+        from model.provider_config import api_disponible, obtener_config_api
+        config = cargar_configuracion()
+        rol = ("codigo" if config.get("modo_api_codigo")
+               else "chat" if config.get("modo_api_chat") else None)
+        if rol and config.get("api_para_investigacion"):
+            candidato = obtener_config_api(rol)
+            if api_disponible(candidato):
+                perfil_web = candidato
+    except Exception:
+        perfil_web = None
     lineas = [f"Investigación sobre «{consulta}» (fuentes del tema y prensa reciente).",
               "Fuentes leídas (cita estas URL al responder):"]
     for i, fuente in enumerate(fuentes, 1):
         titulo = fuente.get("titulo") or fuente.get("url")
         texto = fuente.get("fragmento") or fuente.get("contenido") or ""
+        if perfil_web:
+            try:
+                from services.web_summarizer import WebSummarizer
+                resumen = WebSummarizer(
+                    perfil_web, objetivo=consulta).extraer(
+                        fuente.get("url") or "", texto=texto,
+                        titulo=titulo or "")
+                if resumen.extracto:
+                    texto = resumen.extracto
+            except Exception as exc:
+                print(f"[WEB] extracto no disponible: {type(exc).__name__}")
         categoria = "noticia" if es_noticia(fuente) else "tema"
         lineas.append(f"\n[{i}] {titulo}\nURL: {fuente.get('url')}\n"
                       f"CATEGORIA: {categoria}\n{texto[:6000]}")
