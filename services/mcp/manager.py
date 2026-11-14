@@ -33,12 +33,18 @@ def _cliente(entry):
         for item in remoto.get("headers") or []:
             if isinstance(item, dict) and item.get("name"):
                 headers[str(item["name"])] = str(item.get("value") or "")
+        from services.mcp import oauth as _oauth
         from services.mcp import secrets as _secrets
         headers = {k: _secrets.desproteger(v) for k, v in headers.items()}
+        token_provider = None
+        if entry.get("oauth") or remoto.get("oauth"):
+            token_provider = lambda forzar=False: _oauth.access_token(
+                entry, forzar=forzar)
         cliente = MCPRemoteClient(
             url, headers=headers,
             timeout=config.ajustes().get("timeout", 30),
-            transport=remoto.get("type") or "streamable-http")
+            transport=remoto.get("type") or "streamable-http",
+            token_provider=token_provider)
     else:
         if not entry.get("comando"):
             raise MCPError("El servidor MCP no tiene comando de arranque.")
@@ -121,6 +127,10 @@ def _params_schema(schema):
 
 
 def registrar_tools(entry):
+    if isinstance(entry, str):
+        entry = catalog.obtener(entry) or {}
+    if not entry.get("id"):
+        return []
     sid = entry["id"]
     if not entry.get("enabled", True):
         return []

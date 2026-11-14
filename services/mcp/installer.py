@@ -52,13 +52,14 @@ def _npm_install(candidato, destino):
     identificador = candidato.get("identifier") or ""
     version = candidato.get("version") or ""
     paquete = f"{identificador}@{version}" if version and version != "?" else identificador
-    cmd = ["npm", "install", "--prefix", str(destino), "--ignore-scripts", paquete]
+    npm = shutil.which("npm") or "npm"
+    cmd = [npm, "install", "--prefix", str(destino), "--ignore-scripts", paquete]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or proc.stdout or "npm install falló")[-1200:])
     return {
         "tipo": "npm",
-        "comando": "npm",
+        "comando": npm,
         "args": ["exec", "--prefix", str(destino), "--yes", "--", paquete],
         "cwd": str(destino),
     }
@@ -173,6 +174,7 @@ def instalar(candidato, confirmar=None):
             "enabled": True,
             "estado": "pendiente_validacion",
             "tools": [],
+            "env_spec": candidato.get("env_spec") or [],
             "lock": {
                 "version": candidato.get("version") or "?",
                 "kind": kind,

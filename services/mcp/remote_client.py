@@ -15,13 +15,15 @@ class MCPRemoteError(RuntimeError):
 class MCPRemoteClient:
     tipo = "remote"
 
-    def __init__(self, url, *, headers=None, timeout=30, transport="streamable-http"):
+    def __init__(self, url, *, headers=None, timeout=30, transport="streamable-http",
+                 token_provider=None):
         self.url = str(url or "").strip()
         self.headers = {"Content-Type": "application/json",
                         "Accept": "application/json, text/event-stream",
                         **(headers or {})}
         self.timeout = max(1, int(timeout or 30))
         self.transport = transport
+        self.token_provider = token_provider
         self.session_id = ""
         self._next_id = 0
         self._lock = threading.RLock()
@@ -33,43 +35,67 @@ class MCPRemoteClient:
             raise MCPRemoteError("El MCP remoto no tiene URL.")
         return self
 
-    def _post(self, payload):
+    def _post(self, payload, *, reintento=True):
         if not self.url:
             raise MCPRemoteError("El MCP remoto no tiene URL.")
         headers = dict(self.headers)
         if self.session_id:
             headers["Mcp-Session-Id"] = self.session_id
+        if self.token_provider:
+            try:
+                token = self.token_provider(False)
+                if token:
+                    headers["Authorization"] = "Bearer " + token
+            except Exception:
+                pass
         try:
             resp = requests.post(self.url, headers=headers, json=payload,
-                                 timeout=self.timeout)
+                                 timeout=self.timeout, stream=True)
         except requests.RequestException as exc:
             raise MCPRemoteError(f"No se pudo conectar al MCP remoto: {exc}") from exc
+        if resp.status_code == 401 and reintento and self.token_provider:
+            try:
+                token = self.token_provider(True)
+                if token:
+                    headers["Authorization"] = "Bearer " + token
+                    resp.close()
+                    return self._post(payload, reintento=False)
+            except Exception:
+                pass
         sid = resp.headers.get("Mcp-Session-Id")
         if sid:
             self.session_id = sid
         if resp.status_code >= 400:
             raise MCPRemoteError(f"HTTP {resp.status_code}: {resp.text[:500]}")
         tipo = (resp.headers.get("Content-Type") or "").lower()
-        if "text/event-stream" in tipo:
-            for linea in resp.text.splitlines():
-                if not linea.startswith("data:"):
-                    continue
-                dato = linea[5:].strip()
-                if dato in ("", "[DONE]"):
-                    continue
-                try:
-                    objeto = json.loads(dato)
-                except ValueError:
-                    continue
-                if isinstance(objeto, dict) and (
-                        objeto.get("id") is not None or "result" in objeto
-                        or "error" in objeto):
-                    return objeto
-            return {}
         try:
-            return resp.json()
-        except ValueError as exc:
-            raise MCPRemoteError("Respuesta remota no es JSON válido") from exc
+            if "text/event-stream" in tipo:
+                for linea in resp.iter_lines(decode_unicode=True):
+                    if not linea:
+                        continue
+                    linea = (linea.decode("utf-8") if isinstance(linea, bytes)
+                             else linea)
+                    if not linea.startswith("data:"):
+                        continue
+                    dato = linea[5:].strip()
+                    if dato in ("", "[DONE]"):
+                        continue
+                    try:
+                        objeto = json.loads(dato)
+                    except ValueError:
+                        continue
+                    if isinstance(objeto, dict) and (
+                            objeto.get("id") is not None or "result" in objeto
+                            or "error" in objeto):
+                        return objeto
+                return {}
+            texto = resp.text
+            try:
+                return json.loads(texto) if texto else {}
+            except ValueError as exc:
+                raise MCPRemoteError("Respuesta remota no es JSON válido") from exc
+        finally:
+            resp.close()
 
     def request(self, method, params=None, *, timeout=None):
         with self._lock:
