@@ -448,13 +448,66 @@ def _fallback_snippets(consulta):
             f"ni con snippets. Revisa la conexión o inténtalo de nuevo.")
 
 
+def _formatear_profundo(resultado, consulta):
+    from services.entidades import _normalizar as _norm
+
+    fuentes = [f for f in (resultado.get("fuentes") or [])
+               if f.get("url") and (f.get("fragmento") or f.get("contenido"))]
+    if not fuentes:
+        return ""
+    canon = _norm(consulta)
+    marcadores = ("desambiguaci", "master quest", "ura")
+    if not any(m in canon for m in marcadores):
+        filtradas = [
+            f for f in fuentes
+            if not any(m in _norm(f.get("titulo") or "") for m in marcadores)
+        ]
+        if filtradas:
+            fuentes = filtradas
+
+    def orden(fuente):
+        titulo = fuente.get("titulo") or ""
+        desambiguacion = 1 if "desambiguaci" in _norm(titulo) else 0
+        exacta = 0 if _norm(titulo) == canon else 1
+        return (desambiguacion, exacta, -float(fuente.get("score", 0)))
+
+    fuentes.sort(key=orden)
+    lineas = [f"Investigación sobre «{consulta}» (fuentes verificadas).",
+              "Fuentes leídas (cita estas URL al responder):"]
+    for i, fuente in enumerate(fuentes, 1):
+        titulo = fuente.get("titulo") or fuente.get("url")
+        texto = fuente.get("fragmento") or fuente.get("contenido") or ""
+        lineas.append(f"\n[{i}] {titulo}\nURL: {fuente.get('url')}\n{texto[:6000]}")
+    lineas.append("\nSintetiza una respuesta clara en español citando las URL "
+                  "anteriores; no inventes datos que no aparezcan en las fuentes.")
+    return "\n".join(lineas)
+
+
 def investigar(consulta, profundidad="completa", aviso_cb=None):
+    from services.entidades import canonicalizar_tema
+
     consulta = (consulta or "").strip()
     if not consulta:
         return "ERROR: falta 'consulta' (qué investigar)."
     if profundidad not in ("completa", "rapida"):
         profundidad = "completa"
     aviso = aviso_cb or _avisar
+    original = consulta
+    consulta = canonicalizar_tema(consulta)
+    if consulta != original:
+        aviso(f"Título normalizado: «{consulta}».")
+    try:
+        from services.web_search import obtener_investigacion_profunda
+        aviso("Buscando fuentes confiables…")
+        resultado = obtener_investigacion_profunda(
+            consulta, max_fuentes=6 if profundidad == "completa" else 4,
+            callback_progreso=aviso)
+        if resultado.get("ok"):
+            texto = _formatear_profundo(resultado, consulta)
+            if texto:
+                return texto
+    except Exception as exc:
+        aviso(f"La búsqueda profunda no está disponible: {type(exc).__name__}")
     try:
         import playwright  # noqa: F401
     except ImportError:
@@ -463,5 +516,5 @@ def investigar(consulta, profundidad="completa", aviso_cb=None):
         with _lock:
             futuro = _ex.submit(_investigar_sync, consulta, profundidad, aviso)
             return futuro.result(timeout=ESPERA_CAPTCHA + 180)
-    except Exception as exc:
+    except Exception:
         return _fallback_snippets(consulta)

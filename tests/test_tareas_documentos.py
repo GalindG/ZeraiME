@@ -37,6 +37,19 @@ class DeteccionTests(unittest.TestCase):
             "averigua sobre la luna y necesito un pdf")
         self.assertEqual(tarea["tema"], "la luna")
 
+    def test_detecta_reanudacion_de_plan_pendiente(self):
+        plan = {"items": [
+            {"texto": "Investigar sobre Zelda Ocarina of Time"},
+            {"texto": "Crear el PDF con la investigación"},
+            {"texto": "Guardar el PDF en el Escritorio"},
+        ]}
+        with patch("services.tools.cache_proyecto.cargar_plan_dict",
+                   return_value=plan):
+            tarea = td.detectar_tarea_desde_plan(
+                "Intenta completarlo otra vez porfa")
+        self.assertEqual(tarea["tema"], "Zelda Ocarina of Time")
+        self.assertTrue(tarea["escritorio"])
+
     def test_no_confunde_una_busqueda_o_un_pdf_suelto(self):
         self.assertIsNone(td.detectar_tarea_investigacion_pdf(
             "investiga sobre la luna"))
@@ -55,6 +68,7 @@ class EjecucionTests(unittest.TestCase):
         eventos = []
         with tempfile.TemporaryDirectory() as td_:
             with patch.object(td, "carpeta_escritorio", return_value=Path(td_)), \
+                    patch.object(td, "canonicalizar_tema", side_effect=lambda s: s), \
                     patch("services.investigacion.investigar",
                           return_value=INVESTIGACION), \
                     patch("services.tools.latex_pdf.crear_pdf_latex",
@@ -104,22 +118,78 @@ class EjecucionTests(unittest.TestCase):
         self.assertTrue(any(e.get("tipo") == "verificacion" and e.get("ok")
                             for e in eventos))
 
+    def test_limpia_tablas_markdown_y_citas(self):
+        texto = ("Texto real [1].\n| Developer | Nintendo EAD |\n"
+                 "|---|---|\n| Mode | Single-player |")
+        limpio = td._limpiar_texto(texto)
+        self.assertNotIn("|", limpio)
+        self.assertNotIn("[1]", limpio)
+        self.assertIn("Developer: Nintendo EAD", limpio)
+        self.assertIn("Mode: Single-player", limpio)
+
     def test_invocar_ia_ejecuta_antes_del_modelo(self):
         from services import ai_agent
         tarea = {"tipo": "investigacion_pdf", "tema": "Zelda",
                  "titulo": "Zelda", "escritorio": True}
+        for interaccion, modo_codigo in (("chat", False), ("constructor", True)):
+            with self.subTest(interaccion=interaccion), \
+                    patch.object(ai_agent, "cargar_configuracion",
+                                 return_value={"_interaccion": interaccion,
+                                               "programas": {}}), \
+                    patch.object(td, "detectar_tarea_investigacion_pdf",
+                                 return_value=tarea), \
+                    patch.object(td, "ejecutar_investigacion_pdf",
+                                 return_value="PDF OK") as ejecutar, \
+                    patch.object(ai_agent, "_invocar_modo_explicito") as modo:
+                respuesta = ai_agent.invocar_ia.__wrapped__(
+                    "investiga sobre Zelda y crea un PDF en el escritorio",
+                    modo_codigo=modo_codigo)
+            self.assertEqual(respuesta, "PDF OK")
+            ejecutar.assert_called_once()
+            modo.assert_not_called()
+
+    def test_invocar_ia_reanuda_un_plan_pendiente_de_pdf(self):
+        from services import ai_agent
+        tarea = {"tipo": "investigacion_pdf", "tema": "Zelda",
+                 "titulo": "Zelda", "escritorio": True}
         with patch.object(ai_agent, "cargar_configuracion",
-                          return_value={"_interaccion": "chat", "programas": {}}), \
+                          return_value={"_interaccion": "constructor",
+                                        "programas": {}}), \
                 patch.object(td, "detectar_tarea_investigacion_pdf",
-                             return_value=tarea), \
+                             return_value=None), \
+                patch.object(td, "detectar_tarea_desde_plan",
+                             return_value=tarea) as desde_plan, \
                 patch.object(td, "ejecutar_investigacion_pdf",
                              return_value="PDF OK") as ejecutar, \
                 patch.object(ai_agent, "_invocar_modo_explicito") as modo:
             respuesta = ai_agent.invocar_ia.__wrapped__(
-                "investiga sobre Zelda y crea un PDF en el escritorio")
+                "Intenta completarlo otra vez", modo_codigo=True)
         self.assertEqual(respuesta, "PDF OK")
+        desde_plan.assert_called_once()
         ejecutar.assert_called_once()
         modo.assert_not_called()
+
+    def test_corrige_el_titulo_antes_de_investigar(self):
+        eventos = []
+        with tempfile.TemporaryDirectory() as td_:
+            with patch.object(td, "carpeta_escritorio", return_value=Path(td_)), \
+                    patch.object(td, "canonicalizar_tema",
+                                 return_value="The Legend of Zelda: Ocarina of Time"), \
+                    patch("services.investigacion.investigar",
+                          return_value=INVESTIGACION) as investigar, \
+                    patch("services.tools.latex_pdf.crear_pdf_latex",
+                          side_effect=self._latex_falso):
+                respuesta = td.ejecutar_investigacion_pdf(
+                    {"tema": "leyend of zelda ocarina of time",
+                     "titulo": "leyend of zelda ocarina of time",
+                     "escritorio": True},
+                    traza_cb=eventos.append)
+        self.assertEqual(investigar.call_args.args[0],
+                         "The Legend of Zelda: Ocarina of Time")
+        self.assertIn("the_legend_of_zelda_ocarina_of_time.pdf", respuesta)
+        self.assertTrue(any(e.get("tipo") == "aviso"
+                            and "Título normalizado" in e.get("texto", "")
+                            for e in eventos))
 
 
 if __name__ == "__main__":

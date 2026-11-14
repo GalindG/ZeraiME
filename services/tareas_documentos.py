@@ -9,6 +9,7 @@ import time
 import unicodedata
 from pathlib import Path
 
+from services.entidades import canonicalizar_tema
 from services.tools.archivos_util import destino_unico
 
 
@@ -132,6 +133,44 @@ def detectar_tarea_investigacion_pdf(mensaje):
     }
 
 
+def detectar_tarea_desde_plan(mensaje):
+    bajo = _normalizar(mensaje)
+    if not re.search(
+            r"\b(reanud\w*|continu\w*|intenta\w*|complet\w*|sigue|otra\s+vez|"
+            r"de\s+nuevo)\b", bajo):
+        return None
+    try:
+        from services.tools import cache_proyecto
+        plan = cache_proyecto.cargar_plan_dict() or {}
+    except Exception:
+        return None
+    items = []
+    for item in plan.get("items") or []:
+        if isinstance(item, dict):
+            items.append(str(item.get("texto") or item.get("titulo") or ""))
+        else:
+            items.append(str(item))
+    plan_texto = _normalizar(" ".join(items))
+    if "pdf" not in plan_texto or "investig" not in plan_texto:
+        return None
+    tema = ""
+    for item in items:
+        m = re.search(r"investigar\s+(?:sobre\s+)?(.+)$", item,
+                      re.IGNORECASE)
+        if m:
+            tema = _limpiar_tema(m.group(1))
+            if tema:
+                break
+    if not tema:
+        return None
+    return {
+        "tipo": "investigacion_pdf",
+        "tema": tema,
+        "titulo": tema[:1].upper() + tema[1:],
+        "escritorio": "escritorio" in plan_texto or "desktop" in plan_texto,
+    }
+
+
 def _limpiar_texto(texto):
     texto = str(texto or "")
     reemplazos = {
@@ -143,13 +182,26 @@ def _limpiar_texto(texto):
         texto = texto.replace(viejo, nuevo)
     texto = "".join(c if (c in "\n\t" or 32 <= ord(c) <= 0x024F) else " "
                     for c in texto)
+    texto = re.sub(r"\[\d{1,3}\]", "", texto)
+    lineas = []
+    for linea in texto.splitlines():
+        limpia = linea.strip()
+        if re.fullmatch(r"\|?[\s:|\-]+\|[\s:|\-]+", limpia):
+            continue
+        if limpia.count("|") >= 2:
+            celdas = [c.strip() for c in limpia.strip("|").split("|") if c.strip()]
+            if celdas:
+                lineas.append(": ".join(celdas))
+            continue
+        lineas.append(linea)
+    texto = "\n".join(lineas)
     texto = re.sub(r"[ \t]+", " ", texto)
     texto = re.sub(r" *\n *", "\n", texto)
     return texto.strip()
 
 
 def _secciones_investigacion(investigacion, tema):
-    texto = _limpiar_texto(investigacion)
+    texto_bruto = str(investigacion or "")
     patron = re.compile(
         r"\[(\d+)\]\s*(.*?)\nURL:\s*(\S+)\n(.*?)(?=\n\[\d+\]\s*|\nSintetiza|\Z)",
         re.DOTALL)
@@ -161,7 +213,7 @@ def _secciones_investigacion(investigacion, tema):
     }]
     fuentes = []
     encontrados = 0
-    for m in patron.finditer(texto):
+    for m in patron.finditer(texto_bruto):
         numero, titulo, url, cuerpo = m.groups()
         cuerpo = _limpiar_texto(cuerpo)
         if not cuerpo:
@@ -175,19 +227,36 @@ def _secciones_investigacion(investigacion, tema):
     if not encontrados:
         secciones.append({
             "titulo": "Investigación",
-            "texto": texto or f"No se obtuvieron datos suficientes sobre {tema}.",
+            "texto": _limpiar_texto(texto_bruto)
+            or f"No se obtuvieron datos suficientes sobre {tema}.",
         })
     if not fuentes:
-        fuentes = list(dict.fromkeys(re.findall(r"https?://[^\s\)\]\}]+", texto)))[:30]
+        fuentes = list(dict.fromkeys(
+            re.findall(r"https?://[^\s\)\]\}]+", texto_bruto)))[:30]
     if fuentes:
         secciones.append({"titulo": "Fuentes consultadas", "bullets": fuentes})
     return secciones, fuentes
+
+
+def _guardar_plan(pasos):
+    try:
+        from services.run_context import actual
+        if actual() is None:
+            return
+        from services.tools import cache_proyecto
+        cache_proyecto.guardar_plan({
+            "items": [dict(paso) for paso in pasos],
+            "actualizado": time.time(),
+        })
+    except Exception:
+        pass
 
 
 def _marcar(pasos, indice, traza):
     if 0 <= indice < len(pasos):
         pasos[indice]["hecho"] = True
     traza.plan(pasos)
+    _guardar_plan(pasos)
 
 
 def _latido(etiqueta, traza, intervalo=6.0):
@@ -221,8 +290,12 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None):
     from services.tools.traza import Traza
 
     traza = Traza(emitir=traza_cb)
-    tema = (tarea or {}).get("tema") or ""
+    tema_original = (tarea or {}).get("tema") or ""
+    tema = canonicalizar_tema(tema_original)
     titulo = (tarea or {}).get("titulo") or tema or "Investigación"
+    if tema and tema != tema_original:
+        titulo = tema
+        traza.aviso(f"Título normalizado: «{tema}».")
     en_escritorio = bool((tarea or {}).get("escritorio"))
     pasos = [
         {"texto": f"Investigar sobre {tema}", "hecho": False},
@@ -234,6 +307,7 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None):
         "Detecté una tarea compuesta de investigación y PDF. La ejecuto con "
         "herramientas reales, sin limitarme a describir los pasos.")
     traza.plan(pasos)
+    _guardar_plan(pasos)
 
     def cancelado():
         return bool(debe_detenerse and debe_detenerse())
@@ -251,7 +325,11 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None):
         investigacion = investigar(
             tema, profundidad="rapida",
             aviso_cb=lambda texto: traza.aviso(texto))
-        ok_investigacion = bool(investigacion) and not investigacion.startswith("ERROR")
+        inicio_texto = (investigacion or "").strip().lower()
+        ok_investigacion = (bool(investigacion)
+                            and not inicio_texto.startswith("error")
+                            and not inicio_texto.startswith("no pude completar")
+                            and not inicio_texto.startswith("no encontré fuentes"))
     except Exception as exc:
         ok_investigacion = False
         investigacion = f"ERROR al investigar: {type(exc).__name__}: {exc}"

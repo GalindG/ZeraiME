@@ -130,6 +130,7 @@ class QtAgenteTests(TestCase):
         agente = self.panel.panel_agente
         with tempfile.TemporaryDirectory() as carpeta, \
                 patch.object(td, "carpeta_escritorio", return_value=Path(carpeta)), \
+                patch.object(td, "canonicalizar_tema", side_effect=lambda s: s), \
                 patch("services.investigacion.investigar",
                       return_value="[1] Fuente\nURL: https://example.com\nTexto"), \
                 patch("services.tools.latex_pdf.crear_pdf_latex",

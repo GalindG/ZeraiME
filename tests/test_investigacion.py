@@ -5,7 +5,7 @@ sin sustitución por proxies.
 """
 
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from services import investigacion as inv
 
@@ -92,6 +92,33 @@ class Formatear(unittest.TestCase):
         salida = inv._formatear("x", fuentes, "google", False)
         self.assertIn("https://es.wikipedia.org/wiki/X", salida)
         self.assertIn("contenido real", salida)
+
+
+class TestInvestigacionProfunda(unittest.TestCase):
+    def test_investigar_canoniza_y_usa_fuentes_profundas(self):
+        fuentes = [
+            {"titulo": "The Legend of Zelda: Ocarina of Time - Wikipedia, la enciclopedia libre",
+             "url": "https://es.wikipedia.org/wiki/Ocarina", "fragmento": "Juego de 1998.",
+             "score": 1.0},
+            {"titulo": "The Legend of Zelda: Ocarina of Time – Master Quest",
+             "url": "https://es.wikipedia.org/wiki/Master_Quest", "fragmento": "Variante.",
+             "score": 0.8},
+            {"titulo": "The Legend of Zelda (desambiguación)",
+             "url": "https://es.wikipedia.org/wiki/Desambiguacion", "fragmento": "Lista.",
+             "score": 0.5},
+        ]
+        with patch("services.entidades.canonicalizar_tema",
+                   return_value="The Legend of Zelda: Ocarina of Time"), \
+                patch("services.web_search.obtener_investigacion_profunda",
+                      return_value={"ok": True, "fuentes": fuentes}) as profunda:
+            texto = inv.investigar("leyend of zelda ocarina of time",
+                                   profundidad="rapida")
+        self.assertIn("[1] The Legend of Zelda: Ocarina of Time", texto)
+        self.assertIn("Juego de 1998", texto)
+        self.assertNotIn("Master Quest", texto)
+        self.assertNotIn("desambiguación", texto)
+        self.assertEqual(profunda.call_args.args[0],
+                         "The Legend of Zelda: Ocarina of Time")
 
 
 class TestUrlReal(unittest.TestCase):

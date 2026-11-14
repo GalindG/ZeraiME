@@ -2269,10 +2269,13 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     global _turno_ligero_pendiente
     config = cargar_configuracion()
     modo_explicito = config.get('_interaccion')
-    if not modo_codigo and not str(texto_adjunto or "").strip():
-        from services.tareas_documentos import (detectar_tarea_investigacion_pdf,
+    if not str(texto_adjunto or "").strip():
+        from services.tareas_documentos import (detectar_tarea_desde_plan,
+                                                detectar_tarea_investigacion_pdf,
                                                 ejecutar_investigacion_pdf)
         tarea_documento = detectar_tarea_investigacion_pdf(mensaje_usuario)
+        if not tarea_documento:
+            tarea_documento = detectar_tarea_desde_plan(mensaje_usuario)
         if tarea_documento:
             respuesta_documento = ejecutar_investigacion_pdf(
                 tarea_documento, traza_cb=traza_cb, debe_detenerse=debe_detenerse)

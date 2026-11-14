@@ -149,6 +149,27 @@ _HEADERS_WIKIPEDIA = {
     "User-Agent": "ZeraiME/1.0 (asistente de escritorio local para uso personal)"
 }
 
+
+def _wikipedia_get(url, **kwargs):
+    kwargs.setdefault("headers", _HEADERS_WIKIPEDIA)
+    kwargs.setdefault("timeout", TIMEOUT_SEGUNDOS)
+    respuesta = None
+    for intento in range(3):
+        try:
+            respuesta = requests.get(url, **kwargs)
+        except requests.RequestException:
+            if intento == 2:
+                raise
+            time.sleep(0.8 * (intento + 1))
+            continue
+        if respuesta.status_code == 429:
+            if intento < 2:
+                time.sleep(1.2 * (intento + 1))
+                continue
+        return respuesta
+    return respuesta
+
+
 _NUMERO_PATRON = r'(\d+(?:[.,]\d+)?)'
 _CONECTOR_OPCIONAL = r'(?:de\s+|del\s+|el\s+|la\s+|los\s+|las\s+)*'
 
@@ -1507,7 +1528,7 @@ def _buscar_wikipedia_investigacion(
     fuentes = []
 
     try:
-        resp = requests.get(
+        resp = _wikipedia_get(
             "https://es.wikipedia.org/w/api.php",
             params={
                 "action": "query",
@@ -1516,8 +1537,6 @@ def _buscar_wikipedia_investigacion(
                 "format": "json",
                 "srlimit": max_resultados
             },
-            headers=_HEADERS_WIKIPEDIA,
-            timeout=TIMEOUT_SEGUNDOS,
         )
 
         if resp.status_code != 200:
@@ -1532,10 +1551,8 @@ def _buscar_wikipedia_investigacion(
                 continue
 
             try:
-                resp_resumen = requests.get(
+                resp_resumen = _wikipedia_get(
                     f"https://es.wikipedia.org/api/rest_v1/page/summary/{titulo}",
-                    headers=_HEADERS_WIKIPEDIA,
-                    timeout=TIMEOUT_SEGUNDOS,
                 )
 
                 if resp_resumen.status_code != 200:
