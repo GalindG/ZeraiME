@@ -128,8 +128,8 @@ class ZeraiApp(QObject):
         if not (self.config.get("avatar_pos") or self.config.get("avatar_posicion")):
             self._ir_inicio()
         self._quick_anclado = False
-        self._avatar_antes_quick = None
-        self._avatar_antes_personalizar = None
+        self._transitorios_avatar = []
+        self._avatar_base_transitorios = None
         self.avatar.geometria.connect(self._recolocar_quick)
         self.avatar.hover.connect(self._hover_avatar)
         self._construir_burbuja()
@@ -741,9 +741,7 @@ class ZeraiApp(QObject):
         if obj is self.quick and e.type() == QEvent.Hide:
             self._acciones.hide()
             self._quick_move_timer.stop()
-            destino, self._avatar_antes_quick = self._avatar_antes_quick, None
-            if destino is not None and self.avatar.isVisible():
-                self.avatar.caminar_hasta(destino.x(), destino.y())
+            self._cerrar_transitorio_avatar(self.quick)
         if obj is self.quick and e.type() == QEvent.Resize and self.quick.isVisible():
             area = self.quick.screen().availableGeometry()
             self.quick.move(max(area.left(), min(self.quick.x(), area.right() + 1 - self.quick.width())),
@@ -768,11 +766,9 @@ class ZeraiApp(QObject):
                 elif e.type() == QEvent.Hide:
                     if self._ventana_secundaria is ventana:
                         self._seg_timer.stop()
-                    if ventana is getattr(self, "personalizar", None):
-                        destino, self._avatar_antes_personalizar = (
-                            self._avatar_antes_personalizar, None)
-                        if destino is not None and self.avatar.isVisible():
-                            self.avatar.caminar_hasta(destino.x(), destino.y())
+                    if ventana in (getattr(self, "quick", None),
+                                   getattr(self, "personalizar", None)):
+                        self._cerrar_transitorio_avatar(ventana)
                 break
         return super().eventFilter(obj, e)
 
@@ -1389,8 +1385,12 @@ class ZeraiApp(QObject):
 
     def quick_show(self, anclado=False):
         self._cerrar_burbuja()
-        if not anclado and self._avatar_antes_quick is None:
-            self._avatar_antes_quick = self.avatar.pos()
+        if not anclado:
+            self._abrir_transitorio_avatar(self.quick)
+        elif self.quick in self._transitorios_avatar:
+            self._transitorios_avatar.remove(self.quick)
+            if not self._transitorios_avatar:
+                self._avatar_base_transitorios = None
         self._quick_anclado = anclado
         self.quick.adjustSize()
         if anclado:
@@ -1454,6 +1454,35 @@ class ZeraiApp(QObject):
             self._ventanas_seguidas.append(ventana)
             ventana.installEventFilter(self)
 
+    def _transitorio_visible(self, ventana):
+        if ventana is self.quick:
+            return self.quick.isVisible() and not self._quick_anclado
+        return ventana.isVisible()
+
+    def _abrir_transitorio_avatar(self, ventana):
+        if not any(self._transitorio_visible(w) for w in self._transitorios_avatar):
+            self._avatar_base_transitorios = self.avatar.pos()
+        self._transitorios_avatar = [
+            w for w in self._transitorios_avatar
+            if w is not ventana and self._transitorio_visible(w)]
+        self._transitorios_avatar.append(ventana)
+
+    def _cerrar_transitorio_avatar(self, ventana):
+        self._transitorios_avatar = [
+            w for w in self._transitorios_avatar
+            if w is not ventana and self._transitorio_visible(w)]
+        if self._transitorios_avatar:
+            restante = self._transitorios_avatar[-1]
+            self._marcar_ventana(restante)
+            if self.avatar.isVisible():
+                self.avatar.caminar_hasta(*self._lado_libre(restante),
+                                          pantalla=restante.screen())
+            return
+        destino, self._avatar_base_transitorios = self._avatar_base_transitorios, None
+        self._seg_timer.stop()
+        if destino is not None and self.avatar.isVisible():
+            self.avatar.caminar_hasta(destino.x(), destino.y())
+
     def _marcar_ventana(self, ventana):
         self._ventana_secundaria = ventana
         self._seg_timer.start()
@@ -1485,8 +1514,8 @@ class ZeraiApp(QObject):
             self._quick_move_timer.start()
 
     def personalizar_show(self):
-        if not self.personalizar.isVisible() and self._avatar_antes_personalizar is None:
-            self._avatar_antes_personalizar = self.avatar.pos()
+        if not self.personalizar.isVisible():
+            self._abrir_transitorio_avatar(self.personalizar)
         self._registrar_ventana_secundaria(self.personalizar)
         self.personalizar.show()
         self.personalizar.raise_()

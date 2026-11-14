@@ -122,8 +122,53 @@ class QtCompactoTests(TestCase):
         self.z._seg_timer.stop()
         self.z.avatar.move(600, 40)
         self.z.personalizar.hide()
-        for _ in range(500):
-            if not self.z.avatar._walk.isActive():
-                break
-            self.z.avatar._paso_caminar()
+        self._completar_caminata(self.z.avatar)
         self.assertEqual((self.z.avatar.x(), self.z.avatar.y()), (110, 130))
+
+    def test_preguntar_y_personalizar_restauran_en_orden_correcto(self):
+        z = self.z
+        z._seg_timer.stop()
+        z.avatar.move(110, 130)
+        z.quick_show()
+        z._seg_timer.stop()
+        lado_ajustes = z.avatar._ubicar(*z._lado_libre(z.personalizar),
+                                        pantalla=z.personalizar.screen())
+        z.avatar.move(*lado_ajustes)
+        z.personalizar_show()
+        z._seg_timer.stop()
+        z.quick.hide()
+        z._seg_timer.stop()
+        self._completar_caminata(z.avatar)
+        self.assertEqual((z.avatar.x(), z.avatar.y()), lado_ajustes)
+        z.personalizar.hide()
+        z._seg_timer.stop()
+        self._completar_caminata(z.avatar)
+        self.assertEqual((z.avatar.x(), z.avatar.y()), (110, 130))
+
+    def test_personalizar_y_preguntar_restauran_en_orden_inverso(self):
+        z = self.z
+        z._seg_timer.stop()
+        z.avatar.move(110, 130)
+        z.quick_show()
+        z._seg_timer.stop()
+        lado_quick = z.avatar._ubicar(*z._lado_libre(z.quick),
+                                      pantalla=z.quick.screen())
+        z.avatar.move(*lado_quick)
+        z.personalizar_show()
+        z._seg_timer.stop()
+        z.avatar.move(*z.avatar._ubicar(*z._lado_libre(z.personalizar),
+                                        pantalla=z.personalizar.screen()))
+        z.personalizar.hide()
+        z._seg_timer.stop()
+        self._completar_caminata(z.avatar)
+        self.assertEqual((z.avatar.x(), z.avatar.y()), lado_quick)
+        z.quick.hide()
+        z._seg_timer.stop()
+        self._completar_caminata(z.avatar)
+        self.assertEqual((z.avatar.x(), z.avatar.y()), (110, 130))
+
+    def _completar_caminata(self, avatar):
+        for _ in range(1000):
+            if not avatar._walk.isActive():
+                break
+            avatar._paso_caminar()
