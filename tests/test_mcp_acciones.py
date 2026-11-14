@@ -46,6 +46,33 @@ class MenuMcpTests(TestCase):
             z.deleteLater()
             self.app.processEvents()
 
+    def test_dialogo_documento_pasa_imagenes_al_pdf(self):
+        from PIL import Image
+        from view_qt.acciones_qt import DialogoDocumento
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            logo = base / "logo.png"
+            rio = base / "rio.png"
+            Image.new("RGB", (80, 40), "blue").save(logo)
+            Image.new("RGB", (80, 40), "green").save(rio)
+            d = DialogoDocumento("PDF simple")
+            d.ruta.setText(str(base / "salida.pdf"))
+            d.imagenes = [str(logo), str(rio)]
+            d._actualizar_imagenes()
+            d._hilo = lambda fn: fn()
+            with patch("view_qt.acciones_qt.documentos.crear_pdf",
+                       return_value=str(base / "salida.pdf")) as crear:
+                d._crear()
+            kwargs = crear.call_args.kwargs
+            self.assertEqual(Path(kwargs["imagen_portada"]).name, "logo.png")
+            secciones = crear.call_args.args[2]
+            imagenes = [img for sec in secciones
+                        for img in sec.get("imagenes", [])]
+            self.assertTrue(any(Path(img["ruta"]).name == "rio.png"
+                                for img in imagenes))
+            d.close()
+
     def test_dialogos_se_construyen(self):
         from view_qt.acciones_qt import (DialogoInternet, DialogoConvertir,
                                          DialogoDocumento, DialogoArchivos,

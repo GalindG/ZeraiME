@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
                                QComboBox, QTextEdit, QCheckBox, QSpinBox, QFileDialog,
-                               QMessageBox, QPushButton)
+                               QMessageBox, QPushButton, QWidget)
 
 from model.config_manager import cargar_configuracion
 from view_qt import motor_aero as M
@@ -323,6 +323,18 @@ class DialogoDocumento(_DialogoBase):
         self.consultar = QCheckBox("Investigar en internet (LaTeX)")
         self.portada = QCheckBox("Incluir portada")
         self.portada.setChecked(True)
+        self.imagenes = []
+        self.fila_imagenes = QWidget()
+        fi = QHBoxLayout(self.fila_imagenes)
+        fi.setContentsMargins(0, 0, 0, 0)
+        self.lbl_imagenes = QLabel("Sin imágenes (logo.png irá a la portada)")
+        self.lbl_imagenes.setWordWrap(True)
+        b_img = self._boton("Adjuntar imágenes…", fn=self._elegir_imagenes)
+        b_quitar = self._boton("Quitar", fn=self._limpiar_imagenes)
+        fi.addWidget(self.lbl_imagenes, 1)
+        fi.addWidget(b_img)
+        fi.addWidget(b_quitar)
+        self._layout.addWidget(self.fila_imagenes)
         fila = QHBoxLayout()
         fila.addWidget(QLabel("Márgenes"))
         fila.addWidget(self.margenes)
@@ -348,13 +360,35 @@ class DialogoDocumento(_DialogoBase):
         acciones.addStretch(1)
         acciones.addWidget(cerrar)
         self._layout.addLayout(acciones)
-        self.resize(600, 560)
+        self.resize(600, 620)
         self._cambiar_tipo()
 
     def _cambiar_tipo(self, *_):
-        _, archivo = self.TIPOS.get(self.tipo.currentText(), ("pdf", "documento.pdf"))
+        tipo = self.tipo.currentText()
+        _, archivo = self.TIPOS.get(tipo, ("pdf", "documento.pdf"))
         actual = Path(self.ruta.text())
         self.ruta.setText(str(actual.with_name(archivo)))
+        self.fila_imagenes.setVisible(tipo in ("PDF simple", "PDF con LaTeX"))
+
+    def _elegir_imagenes(self):
+        rutas, _ = QFileDialog.getOpenFileNames(
+            self, "Imágenes para el PDF", str(_base()),
+            "Imágenes (*.png *.jpg *.jpeg *.gif *.webp *.bmp)")
+        for ruta in rutas:
+            if ruta not in self.imagenes and len(self.imagenes) < 8:
+                self.imagenes.append(ruta)
+        self._actualizar_imagenes()
+
+    def _limpiar_imagenes(self):
+        self.imagenes = []
+        self._actualizar_imagenes()
+
+    def _actualizar_imagenes(self):
+        if not self.imagenes:
+            self.lbl_imagenes.setText("Sin imágenes (logo.png irá a la portada)")
+            return
+        self.lbl_imagenes.setText("Imágenes: " + ", ".join(
+            Path(r).name for r in self.imagenes))
 
     def _elegir(self):
         ruta, _ = QFileDialog.getSaveFileName(self, "Guardar documento", self.ruta.text())
@@ -367,6 +401,14 @@ class DialogoDocumento(_DialogoBase):
         titulo = self.titulo_doc.text().strip() or "Documento"
         autor = self.autor.text().strip()
         texto = self.contenido.toPlainText()
+        secciones = _secciones(texto)
+        from services.tareas_documentos import (_clasificar_imagenes,
+                                                _insertar_imagenes)
+        es_pdf = tipo in ("PDF simple", "PDF con LaTeX")
+        logo, contenido_imgs = _clasificar_imagenes(
+            self.imagenes if es_pdf else [])
+        if contenido_imgs:
+            _insertar_imagenes(secciones, contenido_imgs)
         self.btn.setEnabled(False)
         self.resultado.emit("Creando documento…")
 
@@ -374,17 +416,19 @@ class DialogoDocumento(_DialogoBase):
             if tipo == "Excel":
                 return documentos.crear_xlsx(ruta, {"Datos": _filas_excel(texto)})
             if tipo == "PowerPoint":
-                return documentos.crear_pptx(ruta, titulo, _secciones(texto), autor)
+                return documentos.crear_pptx(ruta, titulo, secciones, autor)
             if tipo == "Word":
-                return documentos.crear_word(ruta, titulo, _secciones(texto), autor)
+                return documentos.crear_word(ruta, titulo, secciones, autor)
             if tipo == "PDF simple":
-                return documentos.crear_pdf(ruta, titulo, _secciones(texto), autor,
-                                            self.portada.isChecked())
+                return documentos.crear_pdf(ruta, titulo, secciones, autor,
+                                            self.portada.isChecked(),
+                                            imagen_portada=logo)
             from services.tools.latex_pdf import crear_pdf_latex
-            r = crear_pdf_latex(ruta, titulo, autor, _secciones(texto),
+            r = crear_pdf_latex(ruta, titulo, autor, secciones,
                                 self.margenes.text().strip() or "2.5cm",
                                 self.interlineado.text().strip() or "1.15",
-                                self.portada.isChecked(), self.consultar.isChecked(), titulo)
+                                self.portada.isChecked(), self.consultar.isChecked(), titulo,
+                                imagen_portada=logo)
             if not r.get("ok"):
                 return "ERROR LaTeX:\n" + (r.get("error") or "")[-4000:]
             return r.get("pdf")
