@@ -1142,6 +1142,11 @@ def registrar_catalogo():
                    _h_editar, {"nombre": E, "lineas": R, "anterior": O,
                                "nuevo": E},
                    ("edit",), riesgo="auto", requiere_uno=("lineas", "anterior")))
+    from services.tools.patch import _h_patch
+    registrar(Tool("aplicar_patch", "Aplica un parche unified diff a un archivo "
+                                    "existente. Úsalo para cambios quirúrgicos.",
+                   _h_patch, {"nombre": E, "patch": E},
+                   ("patch", "diff", "aplicar_diff"), riesgo="auto"))
     registrar(Tool("agregar", "Agrega contenido al final de un archivo.",
                    _h_agregar, {"nombre": E, "contenido": E}, ("append",),
                    riesgo="auto"))

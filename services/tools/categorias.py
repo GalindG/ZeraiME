@@ -14,13 +14,13 @@ NUCLEO = frozenset({
 
 CATEGORIAS = {
     "archivos": {
-        "crear", "editar", "agregar", "mover", "mkdir", "eliminar",
+        "crear", "editar", "aplicar_patch", "agregar", "mover", "mkdir", "eliminar",
         "listar", "localizar", "simbolos", "buscar_archivos",
         "archivos_duplicados", "archivos_renombrar", "archivos_zip",
         "archivos_unzip", "archivo_hash", "uso_disco", "organizar_archivos",
     },
     "codigo": {
-        "verificar", "ejecutar_python", "procesos_agente", "entorno",
+        "aplicar_patch", "verificar", "ejecutar_python", "procesos_agente", "entorno",
         "instalar", "descargar", "probar", "sql_ejecutar", "capturar_pagina",
         "capturar_pantalla", "ui_web", "ui_escritorio",
     },
