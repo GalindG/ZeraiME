@@ -229,6 +229,37 @@ def _insertar_imagenes(secciones, imagenes):
         })
 
 
+def detectar_tarea_documento_imagen(mensaje):
+    texto = str(mensaje or "").strip()
+    bajo = _normalizar(texto)
+    if not bajo or not any(p in bajo for p in ("pdf", "documento")):
+        return None
+    if not re.search(
+            r"\b(crea|crear|crees|creame|haz|hazme|haces|hagas|hacer|prepara|"
+            r"preparame|prepares|genera|generame|generes|guarda|guardar|guardes|"
+            r"exporta|exportar|exportes|necesito|quiero)\b", bajo):
+        return None
+    if not any(p in bajo for p in ("imagen", "foto", "captura", "adjunt")):
+        return None
+    return {
+        "tipo": "documento_imagen",
+        "titulo": "Descripción de la imagen",
+        "escritorio": "escritorio" in bajo or "desktop" in bajo,
+    }
+
+
+def _descripcion_adjuntos(texto, imagenes):
+    texto = str(texto or "").strip()
+    bloques = re.findall(
+        r"===\s*.*?\s*===\s*(.*?)(?=\n===\s*|\Z)", texto, re.DOTALL)
+    descripciones = [b.strip() for b in bloques if b.strip()]
+    if descripciones:
+        return "\n\n".join(descripciones)
+    if texto:
+        return texto
+    return "Imagen adjunta: " + ", ".join(Path(r).name for r in imagenes)
+
+
 def _limpiar_texto(texto):
     texto = str(texto or "")
     reemplazos = {
@@ -345,6 +376,120 @@ def _limpiar_auxiliares(pdf):
             pdf.with_suffix(sufijo).unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def ejecutar_documento_imagenes(tarea, imagenes, descripcion="", traza_cb=None,
+                                debe_detenerse=None):
+    from services.tools.traza import Traza
+
+    imagenes = [str(r) for r in (imagenes or [])
+                if Path(str(r)).is_file()
+                and Path(str(r)).suffix.lower() in _EXTENSIONES_IMAGEN]
+    if not imagenes:
+        return "No recibí ninguna imagen válida para crear el documento."
+    traza = Traza(emitir=traza_cb)
+    titulo = (tarea or {}).get("titulo") or "Descripción de la imagen"
+    texto = _descripcion_adjuntos(descripcion, imagenes)
+    pasos = [
+        {"texto": "Preparar la descripción de la imagen", "hecho": False},
+        {"texto": "Crear el PDF", "hecho": False},
+        {"texto": "Colocar las imágenes en la última página", "hecho": False},
+        {"texto": "Verificar el archivo final", "hecho": False},
+    ]
+    traza.pensamiento(
+        "Recibí imágenes adjuntas. Voy a crear el documento directamente, "
+        "sin pedirle al modelo que busque la ruta.")
+    traza.plan(pasos)
+    _guardar_plan(pasos)
+    traza.tool_inicio("adjuntos", {"imagenes": [Path(r).name for r in imagenes]})
+    traza.tool_fin("adjuntos", True,
+                   f"{len(imagenes)} imagen(es) recibidas", 0.0)
+    secciones = [{
+        "titulo": "Descripción de la imagen",
+        "texto": texto,
+    }]
+    secciones.append({
+        "titulo": "Imagen",
+        "texto": "",
+        "nueva_pagina": True,
+        "imagenes": [{"ruta": r, "leyenda": _leyenda_imagen(r)}
+                     for r in imagenes],
+    })
+    _marcar(pasos, 0, traza)
+    if debe_detenerse and debe_detenerse():
+        return "Acción cancelada."
+    if (tarea or {}).get("escritorio"):
+        carpeta = carpeta_escritorio()
+    else:
+        from utils.workspace import ruta_base
+        carpeta = Path(ruta_base())
+        if not carpeta.is_dir():
+            carpeta = Path.home() / "Downloads"
+    destino = destino_unico(carpeta / f"{_slug(titulo)}.pdf")
+    try:
+        destino.parent.mkdir(parents=True, exist_ok=True)
+    except Exception as exc:
+        return f"No pude preparar la carpeta de destino: {exc}"
+    traza.aviso(f"Creando el PDF con {len(imagenes)} imagen(es)…")
+    traza.tool_inicio("pdf_latex_crear", {
+        "ruta": str(destino), "titulo": titulo, "imagenes": len(imagenes)})
+    inicio = time.monotonic()
+    latido, hilo_latido = _latido("Generando el PDF con LaTeX", traza)
+    latex_ok = False
+    latex_error = ""
+    try:
+        from services.tools.latex_pdf import crear_pdf_latex
+        resultado = crear_pdf_latex(
+            str(destino), titulo=titulo, autor="ZeraiME",
+            secciones=secciones, portada=True)
+        latex_ok = bool(resultado.get("ok"))
+        latex_error = resultado.get("error") or ""
+    except Exception as exc:
+        latex_error = f"{type(exc).__name__}: {exc}"
+    finally:
+        _parar_latido(latido, hilo_latido)
+    traza.tool_fin("pdf_latex_crear", latex_ok,
+                   str(destino) if latex_ok else latex_error,
+                   time.monotonic() - inicio)
+    pdf = Path(destino)
+    if not latex_ok:
+        traza.aviso("LaTeX no pudo generar el PDF; usando PDF simple.")
+        traza.tool_inicio("documento_crear", {"tipo": "PDF",
+                                               "ruta": str(destino)})
+        inicio = time.monotonic()
+        try:
+            from services.tools.documentos import crear_pdf
+            pdf = Path(crear_pdf(str(destino), titulo, secciones,
+                                 autor="ZeraiME", portada=True))
+            simple_ok = pdf.is_file()
+            simple_error = ""
+        except Exception as exc:
+            simple_ok = False
+            simple_error = f"{type(exc).__name__}: {exc}"
+        traza.tool_fin("documento_crear", simple_ok,
+                       str(pdf) if simple_ok else simple_error,
+                       time.monotonic() - inicio)
+        if not simple_ok:
+            return f"No pude crear el PDF: {simple_error}"
+    _marcar(pasos, 1, traza)
+    _marcar(pasos, 2, traza)
+    try:
+        tamano = pdf.stat().st_size
+        verificado = pdf.is_file() and tamano > 0
+    except OSError:
+        tamano = 0
+        verificado = False
+    traza.verificacion(
+        verificado, f"{pdf} ({tamano} bytes, {len(imagenes)} imágenes)"
+        if verificado else f"No se encontró el PDF en {pdf}")
+    if not verificado:
+        return f"No pude verificar el PDF final en {pdf}."
+    _limpiar_auxiliares(pdf)
+    traza.archivo("crear", str(pdf))
+    _marcar(pasos, 3, traza)
+    traza.fin("PDF creado")
+    return (f"Listo. Creé el PDF con la descripción y las imágenes en la "
+            f"última página: {pdf}")
 
 
 def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None,

@@ -2276,13 +2276,31 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
         if str(r).lower().endswith(_EXTENSIONES_IMAGEN)
     ]
     if not str(texto_adjunto or "").strip() or imagenes_adjuntas:
-        from services.tareas_documentos import (detectar_tarea_desde_plan,
-                                                detectar_tarea_investigacion_pdf,
-                                                ejecutar_investigacion_pdf)
+        from services.tareas_documentos import (
+            detectar_tarea_desde_plan, detectar_tarea_documento_imagen,
+            detectar_tarea_investigacion_pdf, ejecutar_documento_imagenes,
+            ejecutar_investigacion_pdf)
         tarea_documento = detectar_tarea_investigacion_pdf(
             mensaje_usuario, permitir_sin_investigacion=bool(imagenes_adjuntas))
         if not tarea_documento:
             tarea_documento = detectar_tarea_desde_plan(mensaje_usuario)
+        tarea_imagen = None
+        if not tarea_documento and imagenes_adjuntas:
+            tarea_imagen = detectar_tarea_documento_imagen(mensaje_usuario)
+        if tarea_imagen:
+            respuesta_imagen = ejecutar_documento_imagenes(
+                tarea_imagen, imagenes_adjuntas, descripcion=texto_adjunto,
+                traza_cb=traza_cb, debe_detenerse=debe_detenerse)
+            if modo_explicito not in ('chat', 'simple', 'constructor'):
+                with _historial_lock:
+                    if cancelado():
+                        return ""
+                    _historial_chat.append(HumanMessage(content=mensaje_usuario))
+                    _historial_chat.append(AIMessage(content=respuesta_imagen))
+                    _marcar_ultimo_turno(False)
+                    _gestionar_ventana_deslizante(_historial_chat)
+            print("[HERRAMIENTAS] turno -> documento_imagen")
+            return respuesta_imagen
         if tarea_documento:
             respuesta_documento = ejecutar_investigacion_pdf(
                 tarea_documento, traza_cb=traza_cb,

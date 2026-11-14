@@ -157,6 +157,8 @@ def _plantilla(titulo, autor, margenes, interlineado, portada, contenido,
         lineas += [r"\maketitle", r"\tableofcontents", r"\newpage"]
     for sec in contenido or []:
         if isinstance(sec, dict):
+            if sec.get("nueva_pagina"):
+                lineas.append(r"\newpage")
             titulo_sec = sec.get("titulo") or "Sección"
             lineas.append(r"\section{" + _tex(titulo_sec) + "}")
             for parrafo in _parrafos(sec.get("texto")):

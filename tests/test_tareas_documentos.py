@@ -50,6 +50,12 @@ class DeteccionTests(unittest.TestCase):
         self.assertEqual(tarea["tema"], "Zelda Ocarina of Time")
         self.assertTrue(tarea["escritorio"])
 
+    def test_detecta_documento_pdf_con_imagen_adjunta(self):
+        tarea = td.detectar_tarea_documento_imagen(
+            "Hazme un documento pdf con la descripcion de esta imagen y "
+            "pon la imagen en la ultima pagina porfa.")
+        self.assertEqual(tarea["tipo"], "documento_imagen")
+
     def test_presentacion_con_imagenes_activa_el_pipeline(self):
         mensaje = "Hazme una presentación sobre Zelda y usa logo.png y rio.png"
         self.assertIsNone(td.detectar_tarea_investigacion_pdf(mensaje))
@@ -131,6 +137,29 @@ class EjecucionTests(unittest.TestCase):
         self.assertTrue(any(e.get("tipo") == "tool_inicio"
                             and e.get("nombre") == "imagenes" for e in eventos))
 
+    def test_crea_pdf_de_imagen_adjunta_con_imagen_al_final(self):
+        eventos = []
+        with tempfile.TemporaryDirectory() as td_:
+            foto = Path(td_, "base.png")
+            foto.write_bytes(b"png")
+            with patch.object(td, "carpeta_escritorio", return_value=Path(td_)), \
+                    patch("services.tools.latex_pdf.crear_pdf_latex",
+                          side_effect=self._latex_falso) as latex:
+                respuesta = td.ejecutar_documento_imagenes(
+                    {"titulo": "Descripción de la imagen", "escritorio": True},
+                    [str(foto)],
+                    descripcion="=== base.png (imagen) ===\nUna imagen de prueba.",
+                    traza_cb=eventos.append)
+        self.assertIn("imágenes en la", respuesta)
+        secciones = latex.call_args.kwargs["secciones"]
+        self.assertEqual(secciones[0]["texto"], "Una imagen de prueba.")
+        final = secciones[-1]
+        self.assertTrue(final["nueva_pagina"])
+        self.assertEqual(Path(final["imagenes"][0]["ruta"]).name, "base.png")
+        self.assertTrue(any(e.get("tipo") == "tool_inicio"
+                            and e.get("nombre") == "adjuntos"
+                            for e in eventos))
+
     def test_si_latex_falla_genera_pdf_simple(self):
         eventos = []
         with tempfile.TemporaryDirectory() as td_:
@@ -199,6 +228,29 @@ class EjecucionTests(unittest.TestCase):
             self.assertEqual(respuesta, "PDF OK")
             ejecutar.assert_called_once()
             modo.assert_not_called()
+
+    def test_invocar_ia_crea_documento_de_imagen_sin_pedir_ruta(self):
+        from services import ai_agent
+        tarea = {"tipo": "documento_imagen",
+                 "titulo": "Descripción de la imagen", "escritorio": False}
+        with patch.object(ai_agent, "cargar_configuracion",
+                          return_value={"_interaccion": "constructor",
+                                        "programas": {}}), \
+                patch.object(td, "detectar_tarea_investigacion_pdf",
+                             return_value=None), \
+                patch.object(td, "detectar_tarea_desde_plan",
+                             return_value=None), \
+                patch.object(td, "detectar_tarea_documento_imagen",
+                             return_value=tarea), \
+                patch.object(td, "ejecutar_documento_imagenes",
+                             return_value="PDF OK") as ejecutar:
+            respuesta = ai_agent.invocar_ia.__wrapped__(
+                "Hazme un documento pdf con la descripcion de esta imagen.",
+                texto_adjunto="=== base.png (imagen) ===\nUna descripción.",
+                adjuntos=[r"C:\fotos\base.png"], modo_codigo=True)
+        self.assertEqual(respuesta, "PDF OK")
+        self.assertEqual(ejecutar.call_args.kwargs["descripcion"],
+                         "=== base.png (imagen) ===\nUna descripción.")
 
     def test_invocar_ia_pasa_imagenes_adjuntas_al_pdf(self):
         from services import ai_agent

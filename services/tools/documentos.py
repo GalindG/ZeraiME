@@ -35,6 +35,8 @@ def crear_word(ruta, titulo="Documento", secciones=None, autor=""):
         if not isinstance(sec, dict):
             doc.add_paragraph(_texto(sec))
             continue
+        if sec.get("nueva_pagina"):
+            doc.add_page_break()
         if sec.get("titulo"):
             doc.add_heading(_texto(sec["titulo"]), level=1)
         if sec.get("texto"):
@@ -194,6 +196,8 @@ def crear_pdf(ruta, titulo="Documento", secciones=None, autor="", portada=True,
         if not isinstance(sec, dict):
             flujo.append(Paragraph(html.escape(_texto(sec)), estilos["Cuerpo"]))
             continue
+        if sec.get("nueva_pagina"):
+            flujo.append(PageBreak())
         if sec.get("titulo"):
             flujo.append(Paragraph(html.escape(_texto(sec["titulo"])), estilos["Heading2"]))
         for parrafo in _texto(sec.get("texto")).split("\n\n"):
