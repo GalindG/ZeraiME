@@ -116,6 +116,50 @@ class QtCompactoTests(TestCase):
     def test_ventana_maestra_usa_el_icono_de_zeraime(self):
         self.assertFalse(self.z.maestro.windowIcon().isNull())
 
+    def test_drop_nativo_sobre_el_sprite_del_avatar(self):
+        import tempfile
+        from pathlib import Path
+        from PIL import Image
+        from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
+        from PySide6.QtGui import QDragEnterEvent, QDropEvent
+        from PySide6.QtWidgets import QApplication
+        with tempfile.TemporaryDirectory() as td:
+            logo = Path(td, "logo.png")
+            Image.new("RGB", (32, 32), "blue").save(logo)
+            mime = QMimeData()
+            mime.setUrls([QUrl.fromLocalFile(str(logo))])
+            enter = QDragEnterEvent(QPoint(5, 5), Qt.CopyAction, mime,
+                                    Qt.LeftButton, Qt.NoModifier)
+            QApplication.sendEvent(self.z.avatar.label, enter)
+            self.assertTrue(enter.isAccepted())
+            drop = QDropEvent(QPointF(5, 5), Qt.CopyAction, mime,
+                              Qt.LeftButton, Qt.NoModifier)
+            QApplication.sendEvent(self.z.avatar.label, drop)
+            self.assertTrue(drop.isAccepted())
+            self.assertIn(str(logo),
+                          self.z.cajones["chat"][1].adjuntos_actuales())
+
+    def test_drop_en_la_capa_transparente_sobre_el_avatar(self):
+        import tempfile
+        from pathlib import Path
+        from PIL import Image
+        from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+        from PySide6.QtGui import QDropEvent
+        from PySide6.QtWidgets import QApplication
+        with tempfile.TemporaryDirectory() as td:
+            logo = Path(td, "logo.png")
+            Image.new("RGB", (32, 32), "blue").save(logo)
+            mime = QMimeData()
+            mime.setUrls([QUrl.fromLocalFile(str(logo))])
+            centro = self.z.avatar.frameGeometry().center()
+            with patch("view_qt.app_window_qt.QCursor.pos", return_value=centro):
+                drop = QDropEvent(QPointF(5, 5), Qt.CopyAction, mime,
+                                  Qt.LeftButton, Qt.NoModifier)
+                self.z.overlay.dropEvent(drop)
+            self.assertTrue(drop.isAccepted())
+            self.assertIn(str(logo),
+                          self.z.cajones["chat"][1].adjuntos_actuales())
+
     def test_imagenes_soltadas_en_avatar_abren_ventana_adjunta(self):
         import tempfile
         from pathlib import Path

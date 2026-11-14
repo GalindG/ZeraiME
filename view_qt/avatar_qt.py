@@ -8,7 +8,7 @@ import time
 from math import hypot
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal, QPoint, QRect
+from PySide6.QtCore import Qt, QTimer, Signal, QPoint, QRect, QEvent
 from PySide6.QtGui import QGuiApplication, QPixmap, QImage, QCursor, QRegion
 from PySide6.QtWidgets import QWidget, QLabel, QVBoxLayout
 
@@ -72,6 +72,8 @@ class AvatarQt(QWidget):
         self.label = QLabel()
         self.label.setAttribute(Qt.WA_TranslucentBackground, True)
         self.label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.label.setAcceptDrops(True)
+        self.label.installEventFilter(self)
         self.label.setAlignment(Qt.AlignCenter)
         self.setMouseTracking(True)
         self._sobre_sprite = False
@@ -377,26 +379,46 @@ class AvatarQt(QWidget):
                 if u.isLocalFile()
                 and Path(u.toLocalFile()).suffix.lower() in _EXTENSIONES_IMAGEN]
 
-    def dragEnterEvent(self, e):
+    def _aceptar_arrastre(self, e):
         if self._rutas_imagenes(e.mimeData()):
             e.acceptProposedAction()
-        else:
-            e.ignore()
+            return True
+        e.ignore()
+        return False
 
-    def dragMoveEvent(self, e):
-        if self._rutas_imagenes(e.mimeData()):
-            e.acceptProposedAction()
-        else:
-            e.ignore()
-
-    def dropEvent(self, e):
+    def _soltar(self, e):
         rutas = self._rutas_imagenes(e.mimeData())
         if not rutas:
             e.ignore()
-            return
+            return False
         e.acceptProposedAction()
         self.gesto("exito")
         self.archivos_soltados.emit(rutas)
+        return True
+
+    def dragEnterEvent(self, e):
+        if self._aceptar_arrastre(e):
+            self.decir("Suelta las imágenes aquí")
+
+    def dragMoveEvent(self, e):
+        self._aceptar_arrastre(e)
+
+    def dropEvent(self, e):
+        self._soltar(e)
+
+    def eventFilter(self, obj, e):
+        if obj is self.label:
+            if e.type() == QEvent.DragEnter:
+                if self._aceptar_arrastre(e):
+                    self.decir("Suelta las imágenes aquí")
+                return True
+            if e.type() == QEvent.DragMove:
+                self._aceptar_arrastre(e)
+                return True
+            if e.type() == QEvent.Drop:
+                self._soltar(e)
+                return True
+        return super().eventFilter(obj, e)
 
     def mouseDoubleClickEvent(self, e):
         if e.button() == Qt.LeftButton:

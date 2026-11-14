@@ -44,6 +44,22 @@ def ajustar_editor(editor, alto_inicial):
     editor.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded if lineas >= 6 else Qt.ScrollBarAlwaysOff)
 
 
+class OverlayAero(QWidget):
+    def __init__(self, arrastre_cb, parent=None):
+        super().__init__(parent)
+        self._arrastre_cb = arrastre_cb
+        self.setAcceptDrops(True)
+
+    def dragEnterEvent(self, e):
+        self._arrastre_cb(e)
+
+    def dragMoveEvent(self, e):
+        self._arrastre_cb(e)
+
+    def dropEvent(self, e):
+        self._arrastre_cb(e)
+
+
 class Puente(QObject):
     token = Signal(str)
     respuesta = Signal(str)
@@ -96,7 +112,7 @@ class ZeraiApp(QObject):
     def _construir(self):
         scr = QGuiApplication.primaryScreen().geometry()
         t = M.tok(self.nombre_tema)
-        self.overlay = QWidget()
+        self.overlay = OverlayAero(self._arrastre_overlay)
         self.overlay.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.overlay.setAttribute(Qt.WA_TranslucentBackground, True)
         self.overlay.setGeometry(scr)
@@ -1445,6 +1461,30 @@ class ZeraiApp(QObject):
                 self.burbuja.move(*self._junto_burbuja())
             else:
                 self._cerrar_burbuja()
+
+    def _rutas_mime(self, mime):
+        if not mime.hasUrls():
+            return []
+        return [u.toLocalFile() for u in mime.urls()
+                if u.isLocalFile()
+                and Path(u.toLocalFile()).suffix.lower() in (
+                    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")]
+
+    def _arrastre_overlay(self, e):
+        rutas = self._rutas_mime(e.mimeData())
+        if e.type() in (QEvent.DragEnter, QEvent.DragMove):
+            if rutas and self.avatar.isVisible():
+                e.acceptProposedAction()
+            else:
+                e.ignore()
+            return True
+        if (rutas and self.avatar.isVisible()
+                and self.avatar.frameGeometry().contains(QCursor.pos())):
+            e.acceptProposedAction()
+            self._soltar_archivos_avatar(rutas)
+        else:
+            e.ignore()
+        return True
 
     def _filtrar_imagenes(self, rutas):
         imagenes = []
