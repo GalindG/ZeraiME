@@ -1,11 +1,48 @@
 """Pruebas de búsqueda y registro de programas instalados."""
 
+import importlib.util
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from services.tools import programas as prg
+
+
+@unittest.skipUnless(importlib.util.find_spec("PySide6"), "PySide6 no disponible")
+class PanelProgramasTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_lista_compacta_con_scroll_vertical(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QScrollArea
+        from view_qt.tabs_qt import PanelProgramas
+        programas = {
+            f"programa_{i:02d}": rf"C:\Program Files\Aplicacion {i}\app_{i}.exe"
+            for i in range(12)
+        }
+        with patch("view_qt.tabs_qt.cargar_configuracion",
+                   return_value={"programas": programas}):
+            panel = PanelProgramas("Frutiger Aero")
+        panel.resize(360, 600)
+        panel.show()
+        self.app.processEvents()
+        scroll = panel.findChild(QScrollArea)
+        filas = [panel.lista.itemAt(i).widget()
+                 for i in range(panel.lista.count())]
+        filas = [w for w in filas if w is not None]
+        self.assertEqual(len(filas), 12)
+        self.assertTrue(scroll.verticalScrollBar().isVisible())
+        self.assertFalse(scroll.horizontalScrollBar().isVisible())
+        self.assertEqual(scroll.horizontalScrollBarPolicy(),
+                         Qt.ScrollBarAlwaysOff)
+        self.assertTrue(all(w.height() < 100 for w in filas))
+        panel.close()
 
 
 class ProgramaTests(unittest.TestCase):

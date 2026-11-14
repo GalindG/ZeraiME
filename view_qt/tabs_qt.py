@@ -7,7 +7,8 @@ from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
                                QComboBox, QSlider, QTextEdit, QTextBrowser,
                                QScrollArea, QFileDialog, QMenu, QApplication,
-                               QListWidget, QCheckBox, QMessageBox, QSplitter)
+                               QListWidget, QCheckBox, QMessageBox, QSplitter,
+                               QSizePolicy)
 
 from model.config_manager import cargar_configuracion, guardar_configuracion
 from view_qt import motor_aero as M
@@ -575,8 +576,10 @@ class PanelProgramas(_PanelBase):
         lay.addWidget(_titulo("Programas configurados"))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         cont = QWidget()
         self.lista = QVBoxLayout(cont)
+        self.lista.setContentsMargins(3, 3, 3, 3)
         scroll.setWidget(cont)
         lay.addWidget(scroll, 1)
         self._refrescar()
@@ -618,22 +621,34 @@ class PanelProgramas(_PanelBase):
         if not programas:
             vac = QLabel("Aún no has agregado ningún programa.")
             self.lista.addWidget(vac)
+            self.lista.addStretch(1)
             return
         for alias in sorted(programas):
             fila = QWidget()
+            fila.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
             h = QHBoxLayout(fila)
             h.setContentsMargins(0, 0, 0, 0)
             col = QVBoxLayout()
-            col.addWidget(QLabel(alias))
+            col.setSpacing(2)
+            alias_lbl = QLabel(alias)
+            alias_lbl.setTextFormat(Qt.PlainText)
+            alias_lbl.setWordWrap(True)
+            col.addWidget(alias_lbl)
             ruta_lbl = QLabel(programas[alias])
+            ruta_lbl.setTextFormat(Qt.PlainText)
+            ruta_lbl.setWordWrap(True)
+            ruta_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            ruta_lbl.setToolTip(programas[alias])
             ruta_lbl.setStyleSheet("font-size:10px;")
+            ruta_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
             col.addWidget(ruta_lbl)
             h.addLayout(col, 1)
             b = M.BotonGel("Eliminar", "#B94A48", alto=24, peligro=True)
             b.setObjectName("eli_prog")
             b.clicked.connect(lambda _=False, a=alias: self._eliminar(a))
-            h.addWidget(b)
+            h.addWidget(b, 0, Qt.AlignTop | Qt.AlignRight)
             self.lista.addWidget(fila)
+        self.lista.addStretch(1)
 
     def _eliminar(self, alias):
         cfg = cargar_configuracion()
