@@ -4,7 +4,9 @@ Si algo falla al iniciar, guarda el detalle en
 ``%APPDATA%\\ZeraiME\\launcher_error.log`` y muestra un mensaje, porque al
 correr con pythonw.exe no hay terminal donde ver el error.
 """
+import ctypes
 import os
+import subprocess
 import sys
 import traceback
 
@@ -17,7 +19,44 @@ LOG_ERROR = os.path.join(
 )
 
 
+def _es_administrador():
+    if sys.platform != "win32":
+        return False
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def _relanzar_sin_administrador():
+    if os.environ.get("ZERAI_MANTENER_ADMIN") == "1":
+        return False
+    try:
+        subprocess.Popen(
+            [
+                "runas",
+                "/trustlevel:0x20000",
+                f'"{sys.executable}" "{os.path.abspath(__file__)}"',
+            ],
+            close_fds=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return True
+    except Exception as exc:
+        try:
+            os.makedirs(os.path.dirname(LOG_ERROR), exist_ok=True)
+            with open(os.path.join(os.path.dirname(LOG_ERROR),
+                                   "deelevate_error.log"),
+                      "w", encoding="utf-8") as f:
+                f.write(f"{type(exc).__name__}: {exc}")
+        except Exception:
+            pass
+        return False
+
+
 def main():
+    if _es_administrador() and _relanzar_sin_administrador():
+        return
     try:
         import main_qt
         main_qt.main()
@@ -38,7 +77,6 @@ if __name__ == "__main__":
         except Exception:
             pass
         try:
-            import ctypes
             ctypes.windll.user32.MessageBoxW(
                 0,
                 "ZeraiME no pudo iniciarse.\n\nEl detalle del error quedó en:\n"

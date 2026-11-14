@@ -276,6 +276,14 @@ class ZeraiApp(QObject):
         self.overlay.show()
         self.maestro.show()
         self.avatar.show()
+        try:
+            import ctypes
+            if ctypes.windll.shell32.IsUserAnAdmin():
+                QTimer.singleShot(
+                    1200, lambda: self.avatar.decir(
+                        "Ábreme sin administrador para arrastrar imágenes"))
+        except Exception:
+            pass
         self.listener = None
         self._escucha_activa = bool(self.config.get("escucha_continua_activa", False))
         self._pintar_mic()
