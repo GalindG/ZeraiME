@@ -504,3 +504,16 @@ Implementado:
 - Registro de usage real de API en el gestor de contexto.
 - Autocorrector: `rid` vuelve a resolver a `leer`; `abrir_archivo`
   conserva el alias histórico de lectura.
+
+
+## Iteracion final: OAuth, MCP real, LSP, tokens y UI
+
+Estado: en ejecucion.
+
+1. OAuth/SSE MCP con PKCE, refresh, DPAPI y reconexion.
+2. Instalacion real end-to-end de un MCP Godot desde la Store.
+3. LSP con autoinstalacion y diagnostico tras edicion.
+4. Calibracion automatica de tokens con usage real.
+5. UI MCP con logs, secretos, tools y progreso.
+6. Cierre de los 3 tests fallidos y suite completa.
+7. Push final de la rama, sin PR.

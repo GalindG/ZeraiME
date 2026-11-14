@@ -62,6 +62,16 @@ class GestorTests(TestCase):
         self.assertIn("PLAN GUARDADO", texto)
         self.assertIn("NOTAS DEL PROYECTO", texto)
 
+    def test_calibra_factor_con_usage_real(self):
+        self.gestor._ultimo_estimado = 100
+        self.gestor.registrar_usage({"prompt_tokens": 200,
+                                     "completion_tokens": 20})
+        self.assertAlmostEqual(self.gestor._factor, 1.2, places=2)
+        self.gestor._ultimo_estimado = 100
+        self.gestor.registrar_usage({"prompt_tokens": 100,
+                                     "completion_tokens": 20})
+        self.assertAlmostEqual(self.gestor._factor, 1.16, places=2)
+
     def test_registra_usage_real_sin_romper_contexto(self):
         self.gestor.registrar_usage({
             "prompt_tokens": 123, "completion_tokens": 45,

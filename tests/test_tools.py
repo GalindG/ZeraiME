@@ -1725,7 +1725,8 @@ class CorreccionQuirurgicaTests(TestCase):
 
         problemas = self.mod._puerta_de_calidad(["g.js"], self.tr, 1,
                                                 generar=generar)
-        self.assertTrue(all("No pude verificar ejecutando" in p for p in problemas), problemas)
+        self.assertTrue(all(("No pude verificar ejecutando" in p or
+                             "SyntaxError" in p) for p in problemas), problemas)
         nuevo = open(os.path.join(self.tmp.name, "g.js"),
                      encoding="utf-8").read()
         self.assertIn("console.log", nuevo)

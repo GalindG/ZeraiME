@@ -287,6 +287,8 @@ class RuteoAPITests(TestCase):
         capturado = {}
 
         class LLMFalso:
+            num_ctx = 32768
+            max_tokens = 400
             def invoke(self, mensajes):
                 capturado["texto"] = "\n".join(
                     getattr(m, "content", "") for m in mensajes)
@@ -369,6 +371,8 @@ class RuteoAPITests(TestCase):
         capturado = {}
 
         class LLMFalso:
+            num_ctx = 32768
+            max_tokens = 400
             def invoke(self, mensajes):
                 capturado["texto"] = "\n".join(
                     getattr(m, "content", "") for m in mensajes)
@@ -443,6 +447,8 @@ class RuteoAPITests(TestCase):
         capturado = {}
 
         class LLMFalso:
+            num_ctx = 32768
+            max_tokens = 400
             def invoke(self, mensajes):
                 capturado["texto"] = "\n".join(
                     getattr(m, "content", "") for m in mensajes)
@@ -512,6 +518,8 @@ class RuteoAPITests(TestCase):
 
     def test_corrector_genero_si_aplica_a_local(self):
         class LLMFalso:
+            num_ctx = 32768
+            max_tokens = 400
             def invoke(self, _mensajes):
                 return type("R", (), {"content": "Espero que mejor que el mío."})()
 
@@ -538,6 +546,8 @@ class RuteoAPITests(TestCase):
                 self.content = content
 
         class LLMFalso:
+            num_ctx = 32768
+            max_tokens = 400
             def stream(self, mensajes):
                 yield Trozo("Hola")
                 yield Trozo("")
@@ -555,6 +565,8 @@ class RuteoAPITests(TestCase):
             content = "hola"
 
         class LLMFalso:
+            num_ctx = 32768
+            max_tokens = 400
             def invoke(self, mensajes):
                 return Resultado()
 
@@ -684,6 +696,8 @@ class RuteoAPITests(TestCase):
         capturado = {}
 
         class LLMFalso:
+            num_ctx = 32768
+            max_tokens = 400
             def invoke(self, mensajes):
                 capturado["texto"] = "\n".join(
                     getattr(m, "content", "") for m in mensajes)
@@ -757,6 +771,8 @@ class RuteoAPITests(TestCase):
         capturado = {}
 
         class LLMFalso:
+            num_ctx = 32768
+            max_tokens = 400
             def invoke(self, mensajes):
                 capturado["texto"] = "\n".join(
                     getattr(m, "content", "") for m in mensajes)
@@ -820,6 +836,8 @@ class RuteoAPITests(TestCase):
         capturado = {}
 
         class LLMFalso:
+            num_ctx = 32768
+            max_tokens = 400
             def invoke(self, mensajes):
                 capturado["texto"] = "\n".join(
                     getattr(m, "content", "") for m in mensajes)

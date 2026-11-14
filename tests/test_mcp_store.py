@@ -25,6 +25,7 @@ class StoreTests(TestCase):
             ]},
         })()
         with tempfile.TemporaryDirectory() as td:
+            store._ULTIMO["actualizando"] = False
             with patch.object(config, "raiz", return_value=Path(td)), \
                     patch.object(store.requests, "get", return_value=respuesta):
                 datos = store.actualizar(forzar=True)
