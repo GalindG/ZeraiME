@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import time
+import uuid
 from pathlib import Path
 
 import requests
@@ -127,6 +129,15 @@ def instalar(candidato, confirmar=None):
         return {"ok": False, "cancelado": True}
     sid = config.slug(candidato.get("id") or candidato.get("titulo"))
     destino = config.directorio_servidor(sid)
+    backup = destino.with_name(f".{sid}.backup-{uuid.uuid4().hex[:8]}")
+    tenia_anterior = destino.exists()
+    if tenia_anterior:
+        try:
+            if backup.exists():
+                shutil.rmtree(backup, ignore_errors=True)
+            destino.rename(backup)
+        except OSError as exc:
+            return {"ok": False, "error": f"No pude preparar la actualización: {exc}"}
     kind = candidato.get("install_kind")
     try:
         if kind == "npm":
@@ -139,6 +150,8 @@ def instalar(candidato, confirmar=None):
             datos = {"tipo": "remote", "comando": "", "args": [],
                      "remote": candidato.get("remote") or {}}
         else:
+            if backup.exists():
+                backup.rename(destino)
             return {"ok": False,
                     "error": ("Ese MCP no tiene un paquete instalable automático. "
                               "Revisa su repositorio o busca otra versión."),
@@ -160,10 +173,25 @@ def instalar(candidato, confirmar=None):
             "enabled": True,
             "estado": "pendiente_validacion",
             "tools": [],
+            "lock": {
+                "version": candidato.get("version") or "?",
+                "kind": kind,
+                "identifier": candidato.get("identifier") or "",
+                "source": candidato.get("fuente") or "",
+                "installed_at": time.time(),
+            },
         }
         from services.mcp import catalog
         catalog.guardar(entry)
+        if backup.exists():
+            shutil.rmtree(backup, ignore_errors=True)
         return {"ok": True, "entry": entry}
     except Exception as exc:
+        try:
+            shutil.rmtree(destino, ignore_errors=True)
+            if backup.exists():
+                backup.rename(destino)
+        except OSError:
+            pass
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}",
                 "detalles": detalles}

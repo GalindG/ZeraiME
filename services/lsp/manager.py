@@ -40,6 +40,14 @@ def _servidor(extension, cfg):
     for comando, args, lenguaje in SERVIDORES.get(extension, []):
         if shutil.which(comando):
             return comando, args, lenguaje
+    try:
+        from services.lsp import installer
+        for candidato in installer.local_candidates(extension):
+            if Path(candidato).is_file():
+                return str(candidato), [], "python" if extension in (
+                    ".py", ".pyw") else "typescript"
+    except Exception:
+        pass
     return None
 
 

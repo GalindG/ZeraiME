@@ -1371,6 +1371,9 @@ def registrar_catalogo():
                    _lsp._h_referencias,
                    {"archivo": E, "linea": O, "columna": O},
                    ("lsp_references",), riesgo="auto"))
+    registrar(Tool("lsp_instalar", "Instala un servidor LSP aislado con confirmación.",
+                   _lsp._h_instalar, {"lenguaje": O}, ("lsp_install",),
+                   riesgo="confirmar"))
     from services.tools import subagent_tools as _sub
     registrar(Tool("delegar",
                    "Delega exploración o revisión de solo lectura a un subagente API.",
@@ -1446,7 +1449,7 @@ def registrar_catalogo():
                    "Si es http(s) lo abre en el navegador; si es ms-settings "
                    "abre esa configuraciÃ³n; si es ruta existente la abre.",
                    ce._h_abrir, {"ruta": O, "url": O, "nombre": O},
-                   ("open", "abrir_archivo"), riesgo="auto",
+                   ("open",), riesgo="auto",
                    requiere_uno=("ruta", "url", "nombre")))
     registrar(Tool("red", "Red del equipo. accion: estado (lista adaptadores), "
                    "config (abre ms-settings), conectar/desconectar "

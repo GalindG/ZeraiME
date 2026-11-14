@@ -53,3 +53,16 @@ def _formatear_ubicaciones(resultado):
         lineas.append(f"- {uri}:{int(inicio.get('line', 0)) + 1}:"
                       f"{int(inicio.get('character', 0)) + 1}")
     return "\n".join(lineas) or "Sin resultados LSP."
+
+
+def _h_instalar(p):
+    from services.lsp import installer
+    lenguaje = p.get("lenguaje") or p.get("lengua") or "python"
+    from services.confirmaciones import autorizar
+    res = installer.instalar(
+        lenguaje, lambda d: autorizar("instalar_lsp", d, obligatoria=True))
+    if not res.get("ok"):
+        if res.get("cancelado"):
+            return "Instalación de LSP cancelada."
+        return "ERROR LSP: " + str(res.get("error"))
+    return res.get("mensaje") or "LSP instalado."

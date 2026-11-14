@@ -21,7 +21,7 @@ CATEGORIAS = {
     },
     "codigo": {
         "aplicar_patch", "verificar", "ejecutar_python", "procesos_agente", "entorno",
-        "lsp_diagnosticos", "lsp_definicion", "lsp_referencias", "delegar",
+        "lsp_diagnosticos", "lsp_definicion", "lsp_referencias", "lsp_instalar", "delegar",
         "instalar", "descargar", "probar", "sql_ejecutar", "capturar_pagina",
         "capturar_pantalla", "ui_web", "ui_escritorio",
     },

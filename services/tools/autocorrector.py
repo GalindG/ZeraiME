@@ -34,7 +34,7 @@ _ALIAS_EXTRA = {
     "leer_archivo": "leer", "crear_archivo": "crear",
     "guardar_archivo": "guardar", "nuevo_archivo": "crear",
     "escribir_archivo": "crear", "listar_archivos": "listar",
-    "abrir_archivo": "leer", "buscar_texto": "buscar",
+    "abrir_archivo": "leer", "buscar_texto": "buscar", "rid": "leer",
     "correr": "ejecutar", "ejecuta": "ejecutar",
 }
 

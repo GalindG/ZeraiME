@@ -493,3 +493,14 @@ Implementado:
 - Secretos MCP con DPAPI de Windows.
 - Descifrado de variables al arrancar servidores.
 - Fallback a texto plano si DPAPI no está disponible.
+
+
+### Estado adicional
+
+- Instalador MCP transaccional con backup y rollback.
+- Lockfile básico por servidor.
+- LSP aislado para Python/TypeScript con `lsp_instalar`.
+- Auto-delegación de subagente explorador en repos grandes.
+- Registro de usage real de API en el gestor de contexto.
+- Autocorrector: `rid` vuelve a resolver a `leer`; `abrir_archivo`
+  conserva el alias histórico de lectura.
