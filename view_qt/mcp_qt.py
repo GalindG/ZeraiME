@@ -6,9 +6,9 @@ import threading
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QScrollArea, QSizePolicy, QMessageBox)
+                               QLineEdit, QComboBox, QScrollArea, QSizePolicy, QMessageBox)
 
-from services.mcp import assistant, catalog, config, discovery, installer, manager
+from services.mcp import assistant, catalog, config, discovery, installer, manager, store
 from view_qt import motor_aero as M
 
 
@@ -36,8 +36,15 @@ class PanelMCP(QWidget):
         self.ed_buscar.returnPressed.connect(self._buscar)
         b_buscar = M.BotonGel("Buscar MCP", t["tab"])
         b_buscar.clicked.connect(self._buscar)
+        self.combo_cat = QComboBox()
+        self.combo_cat.addItem("Todo")
+        self.combo_cat.currentTextChanged.connect(lambda _: self._refrescar())
+        fila.addWidget(self.combo_cat)
         fila.addWidget(self.ed_buscar, 1)
         fila.addWidget(b_buscar)
+        b_cat = M.BotonGel("Actualizar catálogo", t["tab"])
+        b_cat.clicked.connect(self._actualizar_catalogo)
+        fila.addWidget(b_cat)
         lay.addLayout(fila)
         self.lbl_resultado = QLabel("")
         self.lbl_resultado.setWordWrap(True)
@@ -54,6 +61,7 @@ class PanelMCP(QWidget):
         lay.addWidget(self.scroll, 1)
         self._candidatos = []
         self._refrescar()
+        self.iniciar_catalogo()
 
     def set_tema(self, nombre):
         self._nombre = nombre
@@ -117,27 +125,75 @@ class PanelMCP(QWidget):
         v.addLayout(h)
         return card
 
+    def iniciar_catalogo(self):
+        if not config.api_activa():
+            return
+        store.actualizar_en_segundo_plano(lambda _d: self.refrescar.emit())
+
+    def _actualizar_catalogo(self):
+        self.lbl_estado.setText("Actualizando catálogo MCP…")
+        store.actualizar_en_segundo_plano(lambda _d: self.refrescar.emit())
+
     def _refrescar(self):
         self._limpiar()
         self.lbl_resultado.setText("")
-        servidores = catalog.listar()
-        if not servidores:
-            self.lista.addWidget(QLabel("No hay servidores MCP instalados."))
+        api = config.api_activa()
+        self.lbl_estado.setText(
+            store.resumen() + (" · API activa" if api else
+                               " · MCP requiere API para ejecutar"))
+        categorias = ["Todo"] + store.categorias()
+        actual = self.combo_cat.currentText()
+        self.combo_cat.blockSignals(True)
+        self.combo_cat.clear()
+        self.combo_cat.addItems(categorias)
+        self.combo_cat.setCurrentText(actual if actual in categorias else "Todo")
+        self.combo_cat.blockSignals(False)
+        candidatos = store.por_categoria(self.combo_cat.currentText())
+        if candidatos:
+            self.lista.addWidget(QLabel("Tienda MCP"))
+            for cand in candidatos[:24]:
+                self.lista.addWidget(self._cabecera_candidato(cand))
         else:
+            self.lista.addWidget(QLabel("Catálogo vacío o sin internet. "
+                                        "Pulsa Actualizar catálogo."))
+        servidores = catalog.listar()
+        if servidores:
             self.lista.addWidget(QLabel("Instalados"))
             for entry in sorted(servidores, key=lambda x: x.get("titulo", x["id"])):
                 self.lista.addWidget(self._cabecera_servidor(entry))
         self.lista.addStretch(1)
-        api = config.api_activa()
-        self.lbl_estado.setText(
-            "MCP listo. Solo API por ahora."
-            if api else "MCP requiere API por ahora; puedes revisar los instalados.")
+
+    def _cabecera_candidato(self, cand):
+        card = M.TarjetaCristal()
+        v = QVBoxLayout(card)
+        titulo = QLabel(f"{cand.get('titulo')}  v{cand.get('version')}")
+        titulo.setWordWrap(True)
+        titulo.setStyleSheet("font-weight:bold;")
+        v.addWidget(titulo)
+        desc = QLabel(str(cand.get("descripcion") or "")[:220])
+        desc.setWordWrap(True)
+        desc.setStyleSheet("font-size:10px;")
+        v.addWidget(desc)
+        meta = QLabel(f"{cand.get('categoria', 'otros')} · {cand.get('fuente')} · "
+                      f"{cand.get('install_kind')}")
+        meta.setStyleSheet("font-size:9px;")
+        meta.setWordWrap(True)
+        v.addWidget(meta)
+        b = M.BotonGel("Instalar", self._t["tab"], alto=22)
+        b.clicked.connect(lambda _=False, c=cand: self._instalar(c))
+        v.addWidget(b)
+        return card
 
     def _buscar(self):
         termino = self.ed_buscar.text().strip()
         if not termino:
             return
-        self.lbl_resultado.setText("Buscando en el registro oficial…")
+        self.lbl_resultado.setText("Buscando…")
+        locales = store.buscar(termino)
+        if locales:
+            self._candidatos = locales[:3]
+            self._mostrar_resultado(discovery.formatear_candidatos(self._candidatos))
+            return
         threading.Thread(target=self._trabajo_buscar, args=(termino,),
                          daemon=True).start()
 

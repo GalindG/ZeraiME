@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import threading
 
-from services.mcp import catalog, config
+from services.mcp import catalog, config, secrets
 from services.mcp.client import MCPClient, MCPError
 from services.tools.registro import Tool, quitar, registrar
 
@@ -26,13 +26,26 @@ def _cliente(entry):
         if cliente is not None:
             return cliente
     if entry.get("tipo") == "remote":
-        raise MCPError("Los servidores MCP remotos aún no están disponibles en este runtime.")
-    if not entry.get("comando"):
-        raise MCPError("El servidor MCP no tiene comando de arranque.")
-    cliente = MCPClient(entry["comando"], entry.get("args") or [],
-                        cwd=entry.get("cwd") or None,
-                        env=entry.get("env") or {},
-                        timeout=config.ajustes().get("timeout", 30))
+        from services.mcp.remote_client import MCPRemoteClient
+        remoto = entry.get("remote") or {}
+        url = remoto.get("url") or entry.get("url") or ""
+        headers = {}
+        for item in remoto.get("headers") or []:
+            if isinstance(item, dict) and item.get("name"):
+                headers[str(item["name"])] = str(item.get("value") or "")
+        from services.mcp import secrets as _secrets
+        headers = {k: _secrets.desproteger(v) for k, v in headers.items()}
+        cliente = MCPRemoteClient(
+            url, headers=headers,
+            timeout=config.ajustes().get("timeout", 30),
+            transport=remoto.get("type") or "streamable-http")
+    else:
+        if not entry.get("comando"):
+            raise MCPError("El servidor MCP no tiene comando de arranque.")
+        cliente = MCPClient(entry["comando"], entry.get("args") or [],
+                            cwd=entry.get("cwd") or None,
+                            env=secrets.desproteger_env(entry.get("env") or {}),
+                            timeout=config.ajustes().get("timeout", 30))
     cliente.start()
     with _LOCK:
         _CLIENTES[sid] = cliente
@@ -111,8 +124,6 @@ def registrar_tools(entry):
     sid = entry["id"]
     if not entry.get("enabled", True):
         return []
-    if entry.get("tipo") == "remote":
-        return []
     validacion = validar(sid)
     if not validacion.get("ok"):
         return []
@@ -180,10 +191,11 @@ def estado(server_id):
     entry = catalog.obtener(server_id)
     if not entry:
         return {"ok": False, "error": "MCP no instalado"}
-    if entry.get("tipo") == "remote":
-        return {"ok": True, "estado": "remoto", "entry": entry}
     try:
         cliente = _cliente(entry)
+        if getattr(cliente, "tipo", "") == "remote":
+            return {"ok": True, "estado": "remoto",
+                    "logs": cliente.logs()[-20:], "entry": entry}
         return {"ok": cliente.proc is not None and cliente.proc.poll() is None,
                 "estado": "activo" if cliente.proc and cliente.proc.poll() is None else "detenido",
                 "logs": cliente.logs()[-20:], "entry": entry}

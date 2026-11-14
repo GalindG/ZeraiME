@@ -419,3 +419,66 @@ Implementado en `feature/opencode-parity`:
 - Cliente LSP stdio y diagnósticos/definición/referencias.
 - Subagentes API de solo lectura con allowlist, caché y ejecución paralela.
 - Pruebas de MCP, LSP, subagentes, parches, pestaña MCP y regresión.
+
+
+## Ampliacion: MCP Store con catalogo automatico
+
+Decision aprobada: al abrir ZeraiME, si hay internet, descargar un catalogo de
+servidores MCP y mostrarlo en la pestana MCP como una tienda navegable.
+
+### Backend
+
+- `services/mcp/store.py`
+- Cache local: `%APPDATA%/ZeraiME/mcp/store.json`.
+- Fuente principal: registro oficial MCP.
+- Consulta inicial:
+  `GET /v0.1/servers?version=latest&limit=100`.
+- Actualizacion en segundo plano al arrancar la app, sin bloquear la UI.
+- TTL configurable; si falla la red, se usa la cache anterior.
+- Categorias por palabras clave y metadatos:
+  juegos, desarrollo, web, documentos, datos, sistema, IA, productividad.
+- Busqueda local instantanea sobre la cache.
+- Boton "Actualizar catalogo".
+- Estado de ultima actualizacion y numero de servidores.
+
+### UI
+
+- La pestana MCP tendra dos vistas:
+  - **Tienda**: catalogo/categorias/buscador.
+  - **Instalados**: estado, tools, logs, actualizar, desinstalar.
+- Cada tarjeta de la tienda muestra:
+  - titulo
+  - descripcion
+  - version
+  - fuente
+  - categoria
+  - runtime
+  - boton Instalar
+- Instalacion con confirmacion y progreso.
+- Si falta un runtime, ofrecer instalarlo y continuar.
+
+### Arranque
+
+- `ZeraiApp` lanza un hilo de actualizacion del catalogo si hay internet.
+- Nunca bloquea el arranque.
+- Si no hay internet, muestra la cache y un aviso discreto.
+- Si no hay cache, muestra un estado vacio con boton Reintentar.
+
+### Seguridad
+
+- El catalogo es informativo; instalar sigue requiriendo confirmacion.
+- No se ejecuta nada al descargar el catalogo.
+- Los datos de la cache no incluyen secretos.
+
+
+### Estado de la MCP Store
+
+Implementado en la rama:
+
+- Cache `store.json`.
+- Actualizacion automatica al abrir la app.
+- Categorias y busqueda local.
+- Catalogo visible en la pestana MCP.
+- Boton Actualizar catalogo.
+- Instalacion desde las tarjetas del catalogo.
+- Fallback a cache si falla internet.

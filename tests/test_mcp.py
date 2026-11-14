@@ -1,5 +1,7 @@
 import json
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import tempfile
 from pathlib import Path
 from unittest import TestCase
@@ -114,3 +116,42 @@ class CatalogTests(TestCase):
                 }, confirmar=lambda _d: True)
                 self.assertTrue(res["ok"], res)
                 self.assertEqual(catalog.listar()[0]["tipo"], "remote")
+
+
+class RemoteClientTests(TestCase):
+    def test_handshake_remoto_http(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length", "0"))
+                req = json.loads(self.rfile.read(n) or b"{}")
+                method = req.get("method")
+                rid = req.get("id")
+                if method == "tools/list":
+                    result = {"tools": [{"name": "echo", "description": "Echo"}]}
+                elif method == "tools/call":
+                    result = {"content": [{"type": "text", "text": "remoto"}]}
+                elif method == "initialize":
+                    result = {"protocolVersion": "2025-06-18", "capabilities": {}}
+                else:
+                    result = {}
+                body = json.dumps({"jsonrpc": "2.0", "id": rid,
+                                   "result": result}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *a):
+                pass
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        hilo = threading.Thread(target=server.serve_forever, daemon=True)
+        hilo.start()
+        try:
+            from services.mcp.remote_client import MCPRemoteClient
+            cliente = MCPRemoteClient(f"http://127.0.0.1:{server.server_port}/mcp")
+            cliente.initialize()
+            self.assertEqual([t.name for t in cliente.list_tools()], ["echo"])
+            self.assertEqual(cliente.call_tool("echo"), "remoto")
+        finally:
+            server.shutdown()
+            server.server_close()
