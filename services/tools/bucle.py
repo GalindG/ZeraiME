@@ -2873,6 +2873,12 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                 texto = generar_medido(scratch)
                 if texto is None:
                     texto = ""
+                if gestor_contexto is not None:
+                    try:
+                        gestor_contexto.registrar_usage(
+                            getattr(texto, "usage", {}) or {})
+                    except Exception:
+                        pass
                 ultimo_error_gen = None
                 break
             except Exception as e:

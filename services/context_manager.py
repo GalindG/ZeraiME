@@ -240,6 +240,17 @@ class GestorContexto:
         self._turnos = 0
         self._guardar_estado()
 
+    def registrar_usage(self, usage):
+        """Registra tokens reales devueltos por la API para calibrar el gasto."""
+        usage = dict(usage or {})
+        if not usage:
+            return
+        self.evento("usage",
+                    tokens=usage.get("prompt_tokens"),
+                    antes=usage.get("prompt_cache_hit_tokens"),
+                    despues=usage.get("prompt_cache_miss_tokens"),
+                    motivo=f"completion={usage.get('completion_tokens', 0)}")
+
     def medir(self, mensajes, tools=None):
         system = sum(estimar_tokens(m) for m in mensajes
                      if isinstance(m, dict) and m.get("role") == "system")

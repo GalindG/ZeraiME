@@ -62,6 +62,15 @@ class GestorTests(TestCase):
         self.assertIn("PLAN GUARDADO", texto)
         self.assertIn("NOTAS DEL PROYECTO", texto)
 
+    def test_registra_usage_real_sin_romper_contexto(self):
+        self.gestor.registrar_usage({
+            "prompt_tokens": 123, "completion_tokens": 45,
+            "prompt_cache_hit_tokens": 100, "prompt_cache_miss_tokens": 23,
+        })
+        self.assertTrue(self.gestor._eventos_path.is_file())
+        self.assertIn('"tipo": "usage"',
+                      self.gestor._eventos_path.read_text(encoding="utf-8"))
+
     def test_resumen_de_fase_se_conserva(self):
         self.gestor.resumir_fase("proyecto", "plan_marcar: estructura lista")
         self.assertIn("plan_marcar: estructura lista", self.gestor._resumen)
