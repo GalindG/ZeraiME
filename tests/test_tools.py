@@ -292,6 +292,12 @@ class CacheProyectoTests(TestCase):
         self.assertTrue(self.mod.eliminar_nota("decision"))
         self.assertIsNone(self.mod.leer_nota("decision"))
 
+    def test_chat_nuevo_no_ve_notas_sin_sesion(self):
+        self.assertTrue(self.mod.guardar_nota("cfdi", "proyecto anterior"))
+        self.assertEqual(
+            self.mod.resumen_para_prompt(incluir_sin_sesion=False), "")
+        self.assertIn("cfdi", self.mod.resumen_para_prompt())
+
     def test_sesion(self):
         self.mod.guardar_sesion({"objetivo": "tetris",
                                  "archivos": ["tetris.js"]})

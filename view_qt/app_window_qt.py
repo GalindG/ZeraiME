@@ -1362,7 +1362,9 @@ class ZeraiApp(QObject):
 
     def _nuevo_chat(self):
         from services.tools import cache_proyecto
+        from services import ai_agent
         cache_proyecto.nueva_sesion("", "chat")
+        ai_agent.reiniciar_memoria()
         self.cajones["chat"][1]._refrescar_sesiones()
 
     def _buscar_internet(self, texto):

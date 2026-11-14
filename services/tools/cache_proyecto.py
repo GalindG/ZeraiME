@@ -721,11 +721,20 @@ def consumir_marcador_continuacion(max_edad_s: float = 7200) -> bool:
 
 # ------------------------------------------------- resumen para el prompt
 
-def resumen_para_prompt(max_chars: int = 1800) -> str:
+def resumen_para_prompt(max_chars: int = 1800,
+                        incluir_sin_sesion: bool = True) -> str:
     """Texto compacto con plan+notas+última sesión para reinyectar al modelo.
+
+    ``incluir_sin_sesion=False`` evita que un chat nuevo vea notas o
+    proyectos de sesiones anteriores. El modo código y las continuaciones
+    explícitas siguen incluyendo la memoria del proyecto.
 
     Devuelve "" si no hay nada guardado todavía.
     """
+    sesion = cargar_sesion() or {}
+    if (not incluir_sin_sesion
+            and not (sesion.get("objetivo") or sesion.get("archivos"))):
+        return ""
     partes = []
     plan = cargar_plan_dict()
     if plan and plan.get("items"):

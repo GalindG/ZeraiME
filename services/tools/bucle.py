@@ -2735,7 +2735,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     # sesión anterior, la memoria completa CONFUNDE al modelo pequeño (cree
     # que debe seguir con el proyecto viejo): se sustituye por una aclaración
     # corta de "no toques los archivos anteriores".
-    resumen_cache = cache_proyecto.resumen_para_prompt()
+    resumen_cache = cache_proyecto.resumen_para_prompt(
+        incluir_sin_sesion=bool(es_construccion or es_seguimiento))
     if es_construccion and not es_seguimiento and sesion_previa.get("archivos"):
         previos = ", ".join(str(a) for a in sesion_previa["archivos"][:6])
         scratch.append({"role": "system", "content": (
