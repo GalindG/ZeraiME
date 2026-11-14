@@ -114,3 +114,16 @@ class QtCompactoTests(TestCase):
 
     def test_ventana_maestra_usa_el_icono_de_zeraime(self):
         self.assertFalse(self.z.maestro.windowIcon().isNull())
+
+    def test_personalizar_devuelve_el_avatar_a_su_posicion_anterior(self):
+        self.z._seg_timer.stop()
+        self.z.avatar.move(110, 130)
+        self.z.personalizar_show()
+        self.z._seg_timer.stop()
+        self.z.avatar.move(600, 40)
+        self.z.personalizar.hide()
+        for _ in range(500):
+            if not self.z.avatar._walk.isActive():
+                break
+            self.z.avatar._paso_caminar()
+        self.assertEqual((self.z.avatar.x(), self.z.avatar.y()), (110, 130))

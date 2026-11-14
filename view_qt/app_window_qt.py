@@ -129,6 +129,7 @@ class ZeraiApp(QObject):
             self._ir_inicio()
         self._quick_anclado = False
         self._avatar_antes_quick = None
+        self._avatar_antes_personalizar = None
         self.avatar.geometria.connect(self._recolocar_quick)
         self.avatar.hover.connect(self._hover_avatar)
         self._construir_burbuja()
@@ -767,6 +768,11 @@ class ZeraiApp(QObject):
                 elif e.type() == QEvent.Hide:
                     if self._ventana_secundaria is ventana:
                         self._seg_timer.stop()
+                    if ventana is getattr(self, "personalizar", None):
+                        destino, self._avatar_antes_personalizar = (
+                            self._avatar_antes_personalizar, None)
+                        if destino is not None and self.avatar.isVisible():
+                            self.avatar.caminar_hasta(destino.x(), destino.y())
                 break
         return super().eventFilter(obj, e)
 
@@ -1479,6 +1485,8 @@ class ZeraiApp(QObject):
             self._quick_move_timer.start()
 
     def personalizar_show(self):
+        if not self.personalizar.isVisible() and self._avatar_antes_personalizar is None:
+            self._avatar_antes_personalizar = self.avatar.pos()
         self._registrar_ventana_secundaria(self.personalizar)
         self.personalizar.show()
         self.personalizar.raise_()
