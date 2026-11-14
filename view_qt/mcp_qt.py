@@ -1,0 +1,291 @@
+"""Pestaña MCP: buscar, instalar y administrar servidores MCP."""
+from __future__ import annotations
+
+import shutil
+import threading
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
+                               QLineEdit, QScrollArea, QSizePolicy, QMessageBox)
+
+from services.mcp import assistant, catalog, config, discovery, installer, manager
+from view_qt import motor_aero as M
+
+
+class PanelMCP(QWidget):
+    resultado = Signal(str)
+    refrescar = Signal()
+
+    def __init__(self, nombre, parent=None):
+        super().__init__(parent)
+        self._nombre = nombre
+        t = M.tok(nombre)
+        self._t = t
+        self.resultado.connect(self._mostrar_resultado)
+        self.refrescar.connect(self._refrescar)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(3, 3, 3, 3)
+        lay.setSpacing(5)
+        lay.addWidget(M.titulo_glow("MCP"))
+        self.lbl_estado = QLabel("")
+        self.lbl_estado.setWordWrap(True)
+        lay.addWidget(self.lbl_estado)
+        fila = QHBoxLayout()
+        self.ed_buscar = QLineEdit()
+        self.ed_buscar.setPlaceholderText("Godot, Blender, Proteus…")
+        self.ed_buscar.returnPressed.connect(self._buscar)
+        b_buscar = M.BotonGel("Buscar MCP", t["tab"])
+        b_buscar.clicked.connect(self._buscar)
+        fila.addWidget(self.ed_buscar, 1)
+        fila.addWidget(b_buscar)
+        lay.addLayout(fila)
+        self.lbl_resultado = QLabel("")
+        self.lbl_resultado.setWordWrap(True)
+        self.lbl_resultado.setStyleSheet("font-size:10px;")
+        lay.addWidget(self.lbl_resultado)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.contenido = QWidget()
+        self.lista = QVBoxLayout(self.contenido)
+        self.lista.setContentsMargins(2, 2, 2, 2)
+        self.lista.setSpacing(4)
+        self.scroll.setWidget(self.contenido)
+        lay.addWidget(self.scroll, 1)
+        self._candidatos = []
+        self._refrescar()
+
+    def set_tema(self, nombre):
+        self._nombre = nombre
+        self._t = M.tok(nombre)
+        for b in self.findChildren(M.BotonGel):
+            if not b.objectName().startswith("eli"):
+                b._a = M._c(self._t["tab"]).lighter(160).name()
+                b._b = self._t["tab"]
+            b.update()
+        self.update()
+
+    def _limpiar(self):
+        while self.lista.count():
+            item = self.lista.takeAt(0)
+            w = item.widget()
+            if w:
+                w.deleteLater()
+
+    def _cabecera_servidor(self, entry):
+        card = M.TarjetaCristal()
+        v = QVBoxLayout(card)
+        titulo = QLabel(f"{entry.get('titulo') or entry['id']}  v{entry.get('version', '?')}")
+        titulo.setWordWrap(True)
+        titulo.setStyleSheet("font-weight:bold;")
+        v.addWidget(titulo)
+        estado = entry.get("estado", "desconocido")
+        activo = "activo" if entry.get("enabled", True) else "deshabilitado"
+        detalle = QLabel(f"{activo} · {estado} · {entry.get('fuente', '')}")
+        detalle.setWordWrap(True)
+        detalle.setStyleSheet("font-size:10px;")
+        v.addWidget(detalle)
+        tools = ", ".join(entry.get("tools") or []) or "sin tools detectadas"
+        lbl_tools = QLabel("Tools: " + tools)
+        lbl_tools.setWordWrap(True)
+        lbl_tools.setStyleSheet("font-size:10px;")
+        v.addWidget(lbl_tools)
+        if entry.get("ultimo_error"):
+            err = QLabel(str(entry["ultimo_error"])[:500])
+            err.setWordWrap(True)
+            err.setStyleSheet("font-size:10px;color:#c0392b;")
+            v.addWidget(err)
+        h = QHBoxLayout()
+        b_toggle = M.BotonGel("Desactivar" if entry.get("enabled", True) else "Activar",
+                              self._t["tab"], alto=22)
+        b_toggle.clicked.connect(lambda _=False, e=entry: self._toggle(e))
+        h.addWidget(b_toggle)
+        b_test = M.BotonGel("Probar", self._t["tab"], alto=22)
+        b_test.clicked.connect(lambda _=False, e=entry: self._probar(e))
+        h.addWidget(b_test)
+        b_upd = M.BotonGel("Actualizar", self._t["tab"], alto=22)
+        b_upd.clicked.connect(lambda _=False, e=entry: self._actualizar(e))
+        h.addWidget(b_upd)
+        b_tools = M.BotonGel("Ver tools", self._t["tab"], alto=22)
+        b_tools.clicked.connect(lambda _=False, e=entry: self._ver_tools(e))
+        h.addWidget(b_tools)
+        b_del = M.BotonGel("Desinstalar", "#B94A48", alto=22, peligro=True)
+        b_del.setObjectName("eli_mcp")
+        b_del.clicked.connect(lambda _=False, e=entry: self._desinstalar(e))
+        h.addWidget(b_del)
+        h.addStretch(1)
+        v.addLayout(h)
+        return card
+
+    def _refrescar(self):
+        self._limpiar()
+        self.lbl_resultado.setText("")
+        servidores = catalog.listar()
+        if not servidores:
+            self.lista.addWidget(QLabel("No hay servidores MCP instalados."))
+        else:
+            self.lista.addWidget(QLabel("Instalados"))
+            for entry in sorted(servidores, key=lambda x: x.get("titulo", x["id"])):
+                self.lista.addWidget(self._cabecera_servidor(entry))
+        self.lista.addStretch(1)
+        api = config.api_activa()
+        self.lbl_estado.setText(
+            "MCP listo. Solo API por ahora."
+            if api else "MCP requiere API por ahora; puedes revisar los instalados.")
+
+    def _buscar(self):
+        termino = self.ed_buscar.text().strip()
+        if not termino:
+            return
+        self.lbl_resultado.setText("Buscando en el registro oficial…")
+        threading.Thread(target=self._trabajo_buscar, args=(termino,),
+                         daemon=True).start()
+
+    def _trabajo_buscar(self, termino):
+        try:
+            candidatos = discovery.buscar(termino, 3)
+            texto = discovery.formatear_candidatos(candidatos)
+            self._candidatos = candidatos
+            config.guardar_pendiente({"termino": termino, "candidatos": candidatos})
+            self.resultado.emit(texto)
+        except Exception as exc:
+            self.resultado.emit(f"No pude buscar MCP: {type(exc).__name__}: {exc}")
+
+    def _mostrar_resultado(self, texto):
+        self.lbl_resultado.setText(texto)
+        if self._candidatos:
+            self._limpiar()
+            for i, cand in enumerate(self._candidatos, 1):
+                card = M.TarjetaCristal()
+                v = QVBoxLayout(card)
+                titulo = QLabel(f"{i}. {cand.get('titulo')} v{cand.get('version')}")
+                titulo.setWordWrap(True)
+                titulo.setStyleSheet("font-weight:bold;")
+                v.addWidget(titulo)
+                desc = QLabel(str(cand.get("descripcion") or "")[:350])
+                desc.setWordWrap(True)
+                desc.setStyleSheet("font-size:10px;")
+                v.addWidget(desc)
+                fuente = QLabel(f"{cand.get('fuente')} · {cand.get('install_kind')} · "
+                                f"{cand.get('repositorio') or cand.get('website') or ''}")
+                fuente.setWordWrap(True)
+                fuente.setStyleSheet("font-size:9px;")
+                v.addWidget(fuente)
+                b = M.BotonGel(f"Instalar el {i}", self._t["tab"], alto=22)
+                b.clicked.connect(lambda _=False, c=cand: self._instalar(c))
+                v.addWidget(b)
+                self.lista.addWidget(card)
+            self.lista.addStretch(1)
+            self._candidatos = []
+
+    def _instalar(self, candidato):
+        detalle = (
+            f"{candidato.get('titulo')} v{candidato.get('version')}\n"
+            f"Fuente: {candidato.get('fuente')}\n"
+            f"Tipo: {candidato.get('install_kind')}\n"
+            f"Repo: {candidato.get('repositorio') or candidato.get('website') or 'n/d'}\n\n"
+            "Se instalará en una carpeta aislada de ZeraiME. ¿Continuar?")
+        if QMessageBox.question(self, "Instalar MCP", detalle) != QMessageBox.Yes:
+            return
+        faltan = installer.runtime_faltante(candidato)
+        if faltan:
+            if QMessageBox.question(
+                    self, "Runtime necesario",
+                    "Falta " + ", ".join(faltan) + " para este MCP.\n"
+                    "¿Instalarlo ahora?") != QMessageBox.Yes:
+                return
+        self.lbl_estado.setText("Instalando MCP…")
+        threading.Thread(target=self._trabajo_instalar, args=(candidato,),
+                         daemon=True).start()
+
+    def _trabajo_instalar(self, candidato):
+        try:
+            for runtime in installer.runtime_faltante(candidato):
+                res = installer.instalar_runtime(runtime, lambda _d: True)
+                if not res.get("ok"):
+                    self.resultado.emit(
+                        f"No pude instalar {runtime}: {res.get('error') or res.get('salida', '')[-400:]}")
+                    self.refrescar.emit()
+                    return
+                try:
+                    from services.tools.entorno import refrescar_path
+                    refrescar_path()
+                except Exception:
+                    pass
+            res = installer.instalar(candidato, lambda _d: True)
+            if not res.get("ok"):
+                self.resultado.emit("No pude instalar el MCP: " + str(res.get("error")))
+                self.refrescar.emit()
+                return
+            entry = res["entry"]
+            val = manager.validar(entry["id"])
+            if not val.get("ok"):
+                catalog.eliminar(entry["id"])
+                self.resultado.emit("El MCP no respondió: " + str(val.get("error")))
+                self.refrescar.emit()
+                return
+            manager.registrar_tools(entry)
+            self.resultado.emit(
+                f"Instalado {entry.get('titulo')} v{entry.get('version')}. "
+                f"Tools: {', '.join(val.get('entry', {}).get('tools') or []) or 'ninguna'}")
+            self.refrescar.emit()
+        except Exception as exc:
+            self.resultado.emit(f"Error instalando MCP: {type(exc).__name__}: {exc}")
+            self.refrescar.emit()
+
+    def _toggle(self, entry):
+        activo = not entry.get("enabled", True)
+        catalog.activar(entry["id"], activo)
+        if activo:
+            manager.registrar_tools(catalog.obtener(entry["id"]))
+        else:
+            manager.detener(entry["id"])
+            manager.desregistrar(entry["id"])
+        self._refrescar()
+
+    def _probar(self, entry):
+        res = manager.validar(entry["id"])
+        self.lbl_resultado.setText("OK: " + ", ".join(
+            t.name for t in res.get("tools", [])) if res.get("ok")
+            else "Error: " + str(res.get("error")))
+        self._refrescar()
+
+    def _actualizar(self, entry):
+        if QMessageBox.question(
+                self, "Actualizar MCP",
+                f"¿Buscar e instalar la última versión de "
+                f"{entry.get('titulo') or entry['id']}?") != QMessageBox.Yes:
+            return
+        self.lbl_estado.setText("Actualizando MCP…")
+        threading.Thread(target=self._trabajo_actualizar, args=(entry,),
+                         daemon=True).start()
+
+    def _trabajo_actualizar(self, entry):
+        try:
+            res = assistant.actualizar(entry["id"], lambda _a, _d: True)
+            if res.get("ok"):
+                self.resultado.emit(res.get("texto") or "Actualizado.")
+            else:
+                self.resultado.emit("No se pudo actualizar: " + str(res.get("texto")))
+        except Exception as exc:
+            self.resultado.emit(f"Error actualizando MCP: {type(exc).__name__}: {exc}")
+        self.refrescar.emit()
+
+    def _ver_tools(self, entry):
+        tools = manager.listar_tools(entry["id"])
+        self.lbl_resultado.setText("Tools: " + (", ".join(tools) or "ninguna"))
+
+    def _desinstalar(self, entry):
+        if QMessageBox.question(
+                self, "Desinstalar MCP",
+                f"¿Desinstalar {entry.get('titulo') or entry['id']}?") != QMessageBox.Yes:
+            return
+        manager.detener(entry["id"])
+        manager.desregistrar(entry["id"])
+        catalog.eliminar(entry["id"])
+        try:
+            shutil.rmtree(config.directorio_servidor(entry["id"]),
+                          ignore_errors=True)
+        except OSError:
+            pass
+        self._refrescar()

@@ -127,6 +127,12 @@ class QtCompactoTests(TestCase):
         a.gesto("reposo")
         self.assertEqual(a._gesto, "reposo")
 
+    def test_pestana_mcp_visible_y_con_panel(self):
+        self.assertTrue(hasattr(self.z, "tab_mcp"))
+        self.assertIn("mcp", self.z.cajones)
+        self.assertEqual(self.z.cajones["mcp"][1].__class__.__name__, "PanelMCP")
+        self.assertIn("MCP", self.z.tab_mcp._texto)
+
     def test_ventana_maestra_usa_el_icono_de_zeraime(self):
         self.assertFalse(self.z.maestro.windowIcon().isNull())
 

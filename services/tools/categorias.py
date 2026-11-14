@@ -21,6 +21,7 @@ CATEGORIAS = {
     },
     "codigo": {
         "aplicar_patch", "verificar", "ejecutar_python", "procesos_agente", "entorno",
+        "lsp_diagnosticos", "lsp_definicion", "lsp_referencias", "delegar",
         "instalar", "descargar", "probar", "sql_ejecutar", "capturar_pagina",
         "capturar_pantalla", "ui_web", "ui_escritorio",
     },
@@ -39,6 +40,10 @@ CATEGORIAS = {
         "abrir_carpeta", "abrir_programa", "buscar_programa",
         "registrar_programa", "abrir", "red", "diagnosticar",
         "control_sistema",
+    },
+    "mcp": {
+        "mcp_buscar", "mcp_instalar", "mcp_listar", "mcp_estado",
+        "mcp_desinstalar", "mcp_actualizar",
     },
     "memoria": {
         "memoria_leer", "memoria_guardar", "tarea_crear", "tarea_listar",
@@ -99,6 +104,8 @@ def categorias_para_objetivo(objetivo, es_tecnico=False):
     if any(p in texto for p in (
             "plan", "nota", "recuerda", "memoria", "recordatorio", "tarea")):
         elegidas.add("memoria")
+    if "mcp" in texto:
+        elegidas.add("mcp")
     return elegidas
 
 

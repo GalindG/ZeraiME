@@ -25,6 +25,7 @@ from view_qt.ventana_qt import VentanaAero
 from view_qt.avatar_qt import AvatarQt
 from view_qt.adjuntos_qt import VentanaAdjuntos
 from view_qt.tabs_qt import PanelGeneral, PanelProgramas, PanelChat
+from view_qt.mcp_qt import PanelMCP
 
 CAJON_COMPACTO = (308, 370)
 CAJON_CHAT = (600, 450)
@@ -120,18 +121,21 @@ class ZeraiApp(QObject):
         self.tab_general = M.TabLateral("General", "left", t, self.overlay)
         self.tab_programas = M.TabLateral("Programas", "right", t, self.overlay)
         self.tab_chat = M.TabInferior("Chat", t, self.overlay)
+        self.tab_mcp = M.TabLateral("MCP", "left", t, self.overlay)
         self.tab_general.move(0, (scr.height() - self.tab_general.height()) // 2)
         self.tab_programas.move(scr.width() - self.tab_programas.width(),
                                 (scr.height() - self.tab_programas.height()) // 2)
         self.tab_chat.move((scr.width() - self.tab_chat.width()) // 2,
                            scr.height() - self.tab_chat.height())
+        self.tab_mcp.move(0, round(0.82 * max(0, scr.height() - self.tab_mcp.height())))
         self._aplicar_posiciones_pestanas()
         self.tab_general.clic.connect(partial(self.toggle, "general"))
         self.tab_programas.clic.connect(partial(self.toggle, "programas"))
         self.tab_chat.clic.connect(partial(self.toggle, "chat"))
+        self.tab_mcp.clic.connect(partial(self.toggle, "mcp"))
         for nombre, tab in (("general", self.tab_general),
                             ("programas", self.tab_programas),
-                            ("chat", self.tab_chat)):
+                            ("chat", self.tab_chat), ("mcp", self.tab_mcp)):
             tab.setContextMenuPolicy(Qt.CustomContextMenu)
             tab.customContextMenuRequested.connect(
                 lambda pos, n=nombre: self._menu_cajon(n))
@@ -229,7 +233,7 @@ class ZeraiApp(QObject):
 
         self.cajones = {}
         for nombre, panel in (("general", PanelGeneral), ("programas", PanelProgramas),
-                              ("chat", PanelChat)):
+                              ("chat", PanelChat), ("mcp", PanelMCP)):
             v = VentanaAero(self.nombre_tema)
             cont = panel(self.nombre_tema)
             v.raiz.addWidget(cont)
@@ -237,6 +241,7 @@ class ZeraiApp(QObject):
             self.cajones[nombre] = (v, cont)
         self.cajones["general"][0].move(8, 90)
         self.cajones["programas"][0].move(scr.right() - CAJON_COMPACTO[0] - 8, 90)
+        self.cajones["mcp"][0].move(8, 300)
         self._mover_cajon("chat", "abajo")
         for nombre, (ventana, _panel) in self.cajones.items():
             self._construir_controles_cajon(ventana, nombre)
@@ -1045,7 +1050,7 @@ class ZeraiApp(QObject):
 
     def toggle(self, nombre):
         v, cont = self.cajones[nombre]
-        if nombre == "programas":
+        if nombre in ("programas", "mcp"):
             try:
                 cont._refrescar()
             except Exception:
@@ -1100,13 +1105,14 @@ class ZeraiApp(QObject):
     def _posicionar_cajon_junto_tab(self, nombre):
         v, _ = self.cajones[nombre]
         tab = {"general": self.tab_general, "programas": self.tab_programas,
-               "chat": self.tab_chat}.get(nombre)
+               "chat": self.tab_chat, "mcp": self.tab_mcp}.get(nombre)
         if tab is None:
             return
         scr = QGuiApplication.primaryScreen().availableGeometry()
         edge = (self._layout_pestanas().get(nombre.title(), {}) or {}).get("edge")
         if edge is None:
-            edge = {"general": "left", "programas": "right", "chat": "bottom"}[nombre]
+            edge = {"general": "left", "programas": "right", "chat": "bottom",
+                    "mcp": "left"}[nombre]
         geo = tab.frameGeometry()
         w, h = v.width(), v.height()
         if edge == "left":
@@ -1284,6 +1290,8 @@ class ZeraiApp(QObject):
     def _layout_pestanas(self):
         layout = self.config.get("pestanas_layout")
         if layout:
+            layout = {k: dict(v) for k, v in layout.items() if isinstance(v, dict)}
+            layout.setdefault("MCP", {"edge": "left", "offset": 82})
             return layout
         grid = self.config.get("pestanas_grid")
         if grid:
@@ -1305,13 +1313,14 @@ class ZeraiApp(QObject):
                 return convertido
         return {"General": {"edge": "left", "offset": 50},
                 "Programas": {"edge": "right", "offset": 50},
-                "Chat": {"edge": "bottom", "offset": 50}}
+                "Chat": {"edge": "bottom", "offset": 50},
+                "MCP": {"edge": "left", "offset": 82}}
 
     def _aplicar_posiciones_pestanas(self, layout=None):
         scr = QGuiApplication.primaryScreen().availableGeometry()
         layout = layout or self._layout_pestanas()
         widgets = {"General": self.tab_general, "Programas": self.tab_programas,
-                   "Chat": self.tab_chat}
+                   "Chat": self.tab_chat, "MCP": self.tab_mcp}
         for nombre, widget in widgets.items():
             try:
                 datos = layout.get(nombre, self._layout_pestanas()[nombre])
@@ -1873,7 +1882,7 @@ class ZeraiApp(QObject):
         p = self._paso_vista
         tabs_vis = p in (0, 1)
         avatar_vis = p in (0, 3)
-        for tab in (self.tab_general, self.tab_programas, self.tab_chat):
+        for tab in (self.tab_general, self.tab_programas, self.tab_chat, self.tab_mcp):
             tab.setVisible(tabs_vis)
         self.avatar.setVisible(avatar_vis)
         if not avatar_vis:
@@ -1910,7 +1919,7 @@ class ZeraiApp(QObject):
         c = M._c(t["master_a"])
         self.maestro._vidrio = (c.red(), c.green(), c.blue())
         self.maestro.update()
-        for tab in (self.tab_general, self.tab_programas):
+        for tab in (self.tab_general, self.tab_programas, self.tab_mcp):
             tab._t = t
             tab.update()
         self.tab_chat._t = t

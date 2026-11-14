@@ -1342,6 +1342,42 @@ def registrar_catalogo():
                    "(archivos, codigo, web, documentos, sistema, memoria).",
                    _h_cargar_categoria, {"nombre": E},
                    ("categoria", "tools_categoria"), riesgo="auto"))
+    from services.tools import mcp_tools as _mcp
+    registrar(Tool("mcp_buscar", "Busca servidores MCP para un programa o tema.",
+                   _mcp._h_buscar, {"consulta": E}, ("mcp_search",),
+                   riesgo="auto"))
+    registrar(Tool("mcp_instalar", "Instala un candidato MCP pendiente por número.",
+                   _mcp._h_instalar, {"indice": O}, ("mcp_install",),
+                   riesgo="confirmar"))
+    registrar(Tool("mcp_listar", "Lista los servidores MCP instalados.",
+                   _mcp._h_listar, {}, ("mcp_list",), riesgo="auto"))
+    registrar(Tool("mcp_estado", "Muestra el estado y las tools de un MCP.",
+                   _mcp._h_estado, {"id": O}, ("mcp_status",), riesgo="auto"))
+    registrar(Tool("mcp_desinstalar", "Desinstala un servidor MCP y sus tools.",
+                   _mcp._h_desinstalar, {"id": E}, ("mcp_remove",),
+                   riesgo="confirmar"))
+    registrar(Tool("mcp_actualizar", "Busca e instala la última versión de un MCP.",
+                   _mcp._h_actualizar, {"id": E}, ("mcp_update",),
+                   riesgo="confirmar"))
+    from services.tools import lsp_tools as _lsp
+    registrar(Tool("lsp_diagnosticos", "Obtiene errores y advertencias reales de un archivo con LSP.",
+                   _lsp._h_diagnosticos, {"archivo": E}, ("lsp_diag",),
+                   riesgo="auto"))
+    registrar(Tool("lsp_definicion", "Busca la definición de un símbolo con LSP.",
+                   _lsp._h_definicion,
+                   {"archivo": E, "linea": O, "columna": O},
+                   ("lsp_definition",), riesgo="auto"))
+    registrar(Tool("lsp_referencias", "Busca referencias de un símbolo con LSP.",
+                   _lsp._h_referencias,
+                   {"archivo": E, "linea": O, "columna": O},
+                   ("lsp_references",), riesgo="auto"))
+    from services.tools import subagent_tools as _sub
+    registrar(Tool("delegar",
+                   "Delega exploración o revisión de solo lectura a un subagente API.",
+                   _sub._h_delegar,
+                   {"rol": O, "tarea": E, "archivos": O, "max_pasos": O,
+                    "max_tokens": O, "max_concurrencia": O},
+                   ("subagent", "subagente"), riesgo="auto"))
     registrar(Tool("plan", "Crea/actualiza el plan (checklist). Por defecto "
                            "FUSIONA con el plan existente; usa accion: "
                            "reemplazar para uno nuevo o accion: eliminar para "

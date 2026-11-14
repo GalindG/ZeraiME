@@ -2484,6 +2484,15 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                     _gestionar_ventana_deslizante(_historial_chat)
             print(f"[HERRAMIENTAS] turno -> {etiqueta_programa}")
             return respuesta_programa
+    try:
+        from services.mcp import assistant as _mcp_assistant
+        _mcp = _mcp_assistant.procesar(mensaje_usuario, permiso_cb)
+        if _mcp.get("manejado"):
+            print("[HERRAMIENTAS] turno -> mcp")
+            return str(_mcp.get("texto") or "")
+    except Exception as _mcp_exc:
+        print(f"[MCP] ruta directa no disponible: {_mcp_exc}")
+
     if (modo_explicito in ('chat', 'simple', 'constructor')
             and not str(texto_adjunto or '').strip() and not imagenes_adjuntas
             and _es_saludo_simple(mensaje_usuario)):

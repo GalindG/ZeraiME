@@ -100,6 +100,14 @@ _REGISTRO: dict[str, Tool] = {}
 CANONICO_POR_ALIAS: dict[str, str] = {}
 
 
+def quitar(nombre: str) -> None:
+    """Desregistra una tool dinámica (MCP) sin tocar las estáticas."""
+    _REGISTRO.pop(str(nombre), None)
+    for alias, canon in list(CANONICO_POR_ALIAS.items()):
+        if canon == nombre or alias == nombre:
+            CANONICO_POR_ALIAS.pop(alias, None)
+
+
 def registrar(tool: Tool) -> Tool:
     if tool.nombre in _REGISTRO:
         raise ValueError(f"Tool duplicada: {tool.nombre}")
@@ -125,7 +133,9 @@ def _filtrar(categorias=None):
         return list(_REGISTRO.values())
     from services.tools.categorias import nombres_para
     permitidos = nombres_para(categorias)
-    return [t for t in _REGISTRO.values() if t.nombre in permitidos]
+    mcp = "mcp" in {str(c).lower() for c in (categorias or ())}
+    return [t for t in _REGISTRO.values()
+            if t.nombre in permitidos or (mcp and t.nombre.startswith("mcp__"))]
 
 
 def catalogo_texto(categorias=None) -> str:
