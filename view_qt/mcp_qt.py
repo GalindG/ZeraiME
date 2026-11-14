@@ -126,8 +126,6 @@ class PanelMCP(QWidget):
         return card
 
     def iniciar_catalogo(self):
-        if not config.api_activa():
-            return
         store.actualizar_en_segundo_plano(lambda _d: self.refrescar.emit())
 
     def _actualizar_catalogo(self):
