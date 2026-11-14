@@ -935,6 +935,15 @@ def _h_finalizar_proceso(p):
     if not objetivos:
         return ("ERROR: indícame el 'pid' o el 'nombre' exacto del proceso "
                 "(usa primero la tool procesos para verlo).")
+    try:
+        propio = psutil.Process()
+        protegidos = {propio.pid} | {p.pid for p in propio.parents()}
+    except Exception:
+        protegidos = {os.getpid()}
+    objetivos = [p for p in objetivos if p.pid not in protegidos]
+    if not objetivos:
+        return ("ERROR: el objetivo incluye el proceso del propio agente; "
+                "usa el PID exacto del programa que quieres cerrar.")
     cerrados = []
     for proc in objetivos:
         try:

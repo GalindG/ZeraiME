@@ -434,3 +434,11 @@ La voz/wake no estaban cargados durante la medición. Con todos los paneles abie
 - **RAM en vivo**: reposo ~62 MB privada / ~99 MB RSS; Chat con panel abierto ~90 MB privada / ~172 MB RSS.
 - **Pruebas**: `tests.test_qt_agente`, `tests.test_qt_compacto` y `tests.test_lectura_externa` → 10/10 OK. La suite completa mantiene los 5 fallos previos de backend documentados en la sección 13.
 
+## 15. App Python con botones, venv y requirements (Fase 5)
+
+- **PASS**: el Constructor API creó `app.py` con **customtkinter** (`Contador Fase4`, etiqueta y botones `+1`/`Reiniciar`), `requirements.txt` (`customtkinter>=5.2.2`), `.venv` e instaló las dependencias.
+- Verificación independiente con el intérprete del proyecto: título `Contador Fase4`, valor inicial `0`, botones `+1` y `Reiniciar`, tras dos clics `2`, tras reiniciar `0`; `customtkinter 6.0.0` importado desde `.venv`.
+- Capturas reales del agente: `fase5_contador_inicial.png`, `fase5_contador_dos.png` (2), `fase5_contador_reiniciado.png` (0). Informe: `docs/capturas_qt/fase5_python_app.json`.
+- **Fallo corregido**: `finalizar_proceso` por nombre `python.exe` podía incluir al propio intérprete del agente y colgar el turno. Ahora excluye el proceso actual y sus ancestros; cubierto por `tests/test_finalizar_proceso.py`.
+- Nota: el primer turno quedó esperando en `finalizar_proceso` (checkpoint conservado); la app, el entorno y las capturas ya estaban completos. El modo local no se probó, según indicación.
+
