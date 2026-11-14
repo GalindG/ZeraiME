@@ -47,6 +47,21 @@ class GestorTests(TestCase):
         self.assertTrue(any(str(m.get("content", "")).startswith("RESUMEN ACUMULADO")
                             for m in resultado))
 
+    def test_plan_y_notas_sobreviven_a_compactacion(self):
+        mensajes = [
+            {"role": "system", "content": "instrucciones"},
+            {"role": "system", "content": "PLAN GUARDADO: paso pendiente"},
+            {"role": "system", "content": "NOTAS DEL PROYECTO: dato exacto"},
+        ]
+        for i in range(10):
+            mensajes += [{"role": "user", "content": "peticion " + "x" * 150},
+                         {"role": "assistant", "content": "respuesta " + "y" * 150}]
+        mensajes.append({"role": "user", "content": "petición actual"})
+        resultado = self.gestor.preparar(mensajes, tools=[], forzar=True)
+        texto = "\n".join(str(m.get("content", "")) for m in resultado)
+        self.assertIn("PLAN GUARDADO", texto)
+        self.assertIn("NOTAS DEL PROYECTO", texto)
+
     def test_poda_salidas_viejas_y_conserva_recientes(self):
         mensajes = [{"role": "system", "content": "s"}]
         for i in range(5):
