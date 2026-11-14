@@ -14,7 +14,8 @@ from PySide6.QtGui import QGuiApplication, QCursor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
                                QMessageBox, QApplication, QComboBox, QSlider,
                                QProgressBar, QMenu, QFileDialog, QInputDialog,
-                               QTextEdit, QTextBrowser, QSizePolicy, QCheckBox)
+                               QTextEdit, QTextBrowser, QSizePolicy, QCheckBox,
+                               QPushButton)
 
 from model.config_manager import cargar_configuracion, guardar_configuracion
 from view_qt import motor_aero as M
@@ -923,7 +924,23 @@ class ZeraiApp(QObject):
     def _construir_personalizar(self):
         self.personalizar = VentanaAero(self.nombre_tema)
         p = self.personalizar.raiz
-        p.addWidget(M.titulo_glow("Tema", 13))
+        cab = QHBoxLayout()
+        cab.addWidget(M.titulo_glow("Tema", 13), 1)
+        cerrar = QPushButton("✕")
+        cerrar.setFixedSize(22, 22)
+        cerrar.setCursor(Qt.PointingHandCursor)
+        cerrar.setToolTip("Cerrar ajustes")
+        cerrar.setAccessibleName("Cerrar ajustes")
+        cerrar.setStyleSheet(
+            "QPushButton{color:#ffffff;background:transparent;border:none;"
+            "font-size:16px;font-weight:bold;}"
+            "QPushButton:hover{background:rgba(255,255,255,45);border-radius:11px;}")
+        cerrar.clicked.connect(self.personalizar.hide)
+        cab.addWidget(cerrar, 0, Qt.AlignTop)
+        p.addLayout(cab)
+        self._personalizar_escape = QShortcut(QKeySequence("Esc"), self.personalizar)
+        self._personalizar_escape.setContext(Qt.WidgetWithChildrenShortcut)
+        self._personalizar_escape.activated.connect(self.personalizar.hide)
         self.combo_tema = QComboBox()
         temas = list(M.TEMAS)
         if "Personalizado" not in temas:
