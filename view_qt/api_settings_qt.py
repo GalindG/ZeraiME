@@ -117,8 +117,18 @@ class DialogoApiQt(QDialog):
         self.ed_ctx.setText(str(cfg.get("context_window", 32768)))
         self.ed_max.setText(str(cfg.get("max_tokens", 8192)))
         self.ed_to.setText(str(cfg.get("timeout", 180)))
-        self.cb_tools.setCurrentText(cfg.get("tools_nativas", "auto"))
-        self.cb_vision.setCurrentText(cfg.get("vision", "auto"))
+        tools = cfg.get("tools_nativas", "auto")
+        if isinstance(tools, bool):
+            tools = "si" if tools else "no"
+        if tools not in ("auto", "si", "no"):
+            tools = "auto"
+        self.cb_tools.setCurrentText(tools)
+        vision = cfg.get("vision", "auto")
+        if isinstance(vision, bool):
+            vision = "activada" if vision else "desactivada"
+        if vision not in ("auto", "activada", "desactivada"):
+            vision = "auto"
+        self.cb_vision.setCurrentText(vision)
 
     def _valores(self):
         def num(v, d):

@@ -108,6 +108,7 @@ class ZeraiApp(QObject):
                                 (scr.height() - self.tab_programas.height()) // 2)
         self.tab_chat.move((scr.width() - self.tab_chat.width()) // 2,
                            scr.height() - self.tab_chat.height())
+        self._aplicar_posiciones_pestanas()
         self.tab_general.clic.connect(partial(self.toggle, "general"))
         self.tab_programas.clic.connect(partial(self.toggle, "programas"))
         self.tab_chat.clic.connect(partial(self.toggle, "chat"))
@@ -146,11 +147,21 @@ class ZeraiApp(QObject):
         self.o_mic = M.Orbe("mic", t["orb"], 24)
         self.o_play = M.Orbe("play", t["orb"], 21)
         self.o_gear = M.Orbe("gear", t["orb"], 21)
+        self.o_min = QPushButton("—")
+        self.o_min.setFixedSize(21, 21)
+        self.o_min.setCursor(Qt.PointingHandCursor)
+        self.o_min.setStyleSheet(
+            "QPushButton{color:#ffffff;background:transparent;border:none;"
+            "font-size:15px;font-weight:bold;}"
+            "QPushButton:hover{background:rgba(255,255,255,45);border-radius:10px;}")
+        self.o_min.setToolTip("Minimizar maestro")
+        self.o_min.setAccessibleName("Minimizar maestro")
         self.o_close = M.Orbe("close", "#c0392b", 21)
         hb.addWidget(self.o_mic)
         hb.addWidget(self.o_play)
         hb.addWidget(self.o_gear)
         hb.addStretch(1)
+        hb.addWidget(self.o_min)
         hb.addWidget(self.o_close)
         m.addLayout(hb)
         self.nivel_mic = QProgressBar()
@@ -173,6 +184,7 @@ class ZeraiApp(QObject):
         hb3.addWidget(self.b_inicio)
         m.addLayout(hb3)
         self.o_close.clicked.connect(QApplication.instance().quit)
+        self.o_min.clicked.connect(self.maestro.hide)
         self.o_min_action = self.maestro.hide
         self.b_preguntar.clicked.connect(self.abrir_cuadro_rapido)
         self.b_inicio.clicked.connect(self._ir_inicio)
@@ -826,6 +838,7 @@ class ZeraiApp(QObject):
 
         self._acciones.addSeparator()
         self._acciones.addAction("Hablar ahora (mic)", self._hablar_ahora)
+        self._acciones.addAction("Mostrar maestro", self._mostrar_maestro)
         self._acciones.addAction("Ajustes", self.personalizar_show)
         self._acciones.aboutToHide.connect(lambda: self._burbuja_out.start())
 
@@ -915,6 +928,11 @@ class ZeraiApp(QObject):
             pass
         QMessageBox.information(self.quick, "ZeraiME", str(texto)[:1800])
 
+    def _mostrar_maestro(self):
+        self.maestro.show()
+        self.maestro.raise_()
+        self.maestro.activateWindow()
+
     def _avisar_avanzado(self):
         QMessageBox.information(
             self.quick, "Herramientas avanzadas",
@@ -978,6 +996,9 @@ class ZeraiApp(QObject):
         b_pal = M.BotonGel("Tema personalizado…", M.tok(self.nombre_tema)["tab"])
         b_pal.clicked.connect(self._abrir_paleta)
         p.addWidget(b_pal)
+        b_tabs = M.BotonGel("Mover pestañas…", M.tok(self.nombre_tema)["tab"])
+        b_tabs.clicked.connect(self._abrir_editor_pestanas)
+        p.addWidget(b_tabs)
         self.personalizar.adjustSize()
         scr = QGuiApplication.primaryScreen().availableGeometry()
         self.personalizar.move(scr.center().x() - self.personalizar.width() // 2, scr.y() + 85)
@@ -1113,6 +1134,37 @@ class ZeraiApp(QObject):
     def _abrir_paleta(self):
         dlg = paleta_qt.DialogoPaleta(self.config, self.aplicar_tema)
         self._ejecutar_dialogo(dlg)
+
+    def _posicion_grid(self, widget, col, fila, scr):
+        w, h = widget.width(), widget.height()
+        x = (8, (scr.width() - w) // 2, scr.width() - w - 8)[col]
+        y = (90, (scr.height() - h) // 2, scr.height() - h - 50)[fila]
+        return max(0, min(x, scr.width() - w)), max(0, min(y, scr.height() - h))
+
+    def _aplicar_posiciones_pestanas(self):
+        scr = QGuiApplication.primaryScreen().availableGeometry()
+        grid = self.config.get("pestanas_grid") or {
+            "General": [0, 1], "Programas": [2, 1], "Chat": [1, 2]}
+        widgets = {"General": self.tab_general, "Programas": self.tab_programas,
+                   "Chat": self.tab_chat}
+        for nombre, widget in widgets.items():
+            try:
+                col, fila = grid.get(nombre, [0, 1])
+                col, fila = max(0, min(2, int(col))), max(0, min(2, int(fila)))
+                widget.move(*self._posicion_grid(widget, col, fila, scr))
+            except Exception:
+                pass
+
+    def _abrir_editor_pestanas(self):
+        from view_qt.pestanas_qt import DialogoPestanas
+        dlg = DialogoPestanas(self.config.get("pestanas_grid"))
+        dlg.aplicado.connect(self._guardar_grid_pestanas)
+        self._ejecutar_dialogo(dlg)
+
+    def _guardar_grid_pestanas(self, grid):
+        self.config["pestanas_grid"] = {k: list(v) for k, v in grid.items()}
+        guardar_configuracion(self.config)
+        self._aplicar_posiciones_pestanas()
 
     def _nuevo_chat(self):
         from services.tools import cache_proyecto
