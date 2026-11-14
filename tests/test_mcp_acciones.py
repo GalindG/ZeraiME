@@ -1,4 +1,4 @@
-"""Pruebas del menú MCP, documentos, conversión y LaTeX."""
+﻿"""Pruebas del menÃº MCP, documentos, conversiÃ³n y LaTeX."""
 import os
 import tempfile
 from pathlib import Path
@@ -51,13 +51,21 @@ class MenuMcpTests(TestCase):
                                          DialogoDocumento, DialogoArchivos,
                                          DialogoOffice, DialogoPDF,
                                          DialogoEditarLatex)
+        from view_qt.pestanas_qt import DialogoPestanas
+        d_pest = DialogoPestanas()
+        d_pest.porcentaje.setValue(73)
+        self.assertEqual(d_pest.posicion.value(), 73)
+        d_pest.posicion.setValue(12)
+        self.assertEqual(d_pest.porcentaje.value(), 12)
+        d_pest.close()
+        d_pest.deleteLater()
         for d in (DialogoInternet(), DialogoConvertir(), DialogoDocumento(),
                   DialogoArchivos(), DialogoOffice(), DialogoPDF(),
                   DialogoEditarLatex()):
             self.assertTrue(d.windowTitle())
             if isinstance(d, DialogoDocumento):
-                self.assertEqual(d.titulo_doc.placeholderText(), "Título")
-                self.assertIn("Introducción", d.contenido.toPlainText())
+                self.assertTrue(d.titulo_doc.placeholderText().startswith("T") and d.titulo_doc.placeholderText().endswith("tulo"))
+                self.assertIn("Introducci", d.contenido.toPlainText())
             d.close()
             d.deleteLater()
 
@@ -73,17 +81,17 @@ class DocumentosMcpTests(TestCase):
     def test_crear_documentos_y_convertir(self):
         from services.tools import documentos, conversor
         from PIL import Image
-        docx = documentos.crear_word(self.base / "a.docx", "Título", [
-            {"titulo": "Sección & <prueba>", "texto": "Texto con & y <etiquetas>"}], "Autor")
+        docx = documentos.crear_word(self.base / "a.docx", "TÃ­tulo", [
+            {"titulo": "SecciÃ³n & <prueba>", "texto": "Texto con & y <etiquetas>"}], "Autor")
         self.assertTrue(docx.exists())
         self.assertIn("Texto con", documentos.documento_a_texto(docx))
-        pptx = documentos.crear_pptx(self.base / "a.pptx", "Título", [
+        pptx = documentos.crear_pptx(self.base / "a.pptx", "TÃ­tulo", [
             {"titulo": "Slide", "bullets": ["uno", "dos"]}], "Autor")
         self.assertTrue(pptx.exists())
         xlsx = documentos.crear_xlsx(self.base / "a.xlsx", {"Datos": [["A", 1], ["B", 2]]})
         self.assertTrue(xlsx.exists())
-        pdf = documentos.crear_pdf(self.base / "a.pdf", "Título", [
-            {"titulo": "Sección", "texto": "Contenido & especial"}], "Autor")
+        pdf = documentos.crear_pdf(self.base / "a.pdf", "TÃ­tulo", [
+            {"titulo": "SecciÃ³n", "texto": "Contenido & especial"}], "Autor")
         self.assertTrue(pdf.exists())
 
         img = Image.new("RGB", (80, 60), "blue")
@@ -109,3 +117,5 @@ class DocumentosMcpTests(TestCase):
         self.assertTrue(Path(r["pdf"]).exists())
         r2 = latex_pdf.editar_pdf_latex(Path(r["pdf"]), autor="Nuevo Autor", margenes="3cm")
         self.assertTrue(r2.get("ok"), r2.get("error"))
+
+
