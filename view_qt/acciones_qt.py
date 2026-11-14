@@ -1,4 +1,4 @@
-"""DiÃ¡logos de acciones: internet, documentos, conversiÃ³n, archivos y Office."""
+"""Diálogos de acciones: internet, documentos, conversión, archivos y Office."""
 import os
 import threading
 import webbrowser
@@ -124,7 +124,7 @@ class DialogoInternet(_DialogoBase):
         self._titulo("Internet")
         self.modo = QComboBox()
         self.modo.addItems(["Buscar", "Investigar", "Leer URL", "Descargar URL", "Descargar vídeo/audio",
-                            "Buscar imÃ¡genes", "Abrir URL"])
+                            "Buscar imágenes", "Abrir URL"])
         self.modo.setCurrentText(modo)
         self._layout.addWidget(self.modo)
         self.entrada = self._entrada(placeholder="Consulta o URL")
@@ -132,7 +132,7 @@ class DialogoInternet(_DialogoBase):
         fila = QHBoxLayout()
         self.destino = QLineEdit()
         self.destino.setPlaceholderText("Vacío = Downloads/proyecto")
-        b = self._boton("Elegirâ€¦", fn=self._elegir_destino)
+        b = self._boton("Elegir…", fn=self._elegir_destino)
         fila.addWidget(self.destino, 1)
         fila.addWidget(b)
         self._layout.addLayout(fila)
@@ -159,7 +159,7 @@ class DialogoInternet(_DialogoBase):
         modo = self.modo.currentText()
         destino = self.destino.text().strip()
         self.btn.setEnabled(False)
-        self.resultado.emit("Trabajandoâ€¦")
+        self.resultado.emit("Trabajando…")
 
         def trabajo():
             if modo == "Abrir URL":
@@ -174,7 +174,7 @@ class DialogoInternet(_DialogoBase):
             if modo == "Leer URL":
                 from services.tools.catalogo import _h_leer_web
                 return _h_leer_web({"url": consulta})
-            if modo == "Buscar imÃ¡genes":
+            if modo == "Buscar imágenes":
                 from services.tools.catalogo import _h_buscar_imagenes
                 return _h_buscar_imagenes({"consulta": consulta, "cantidad": 8})
             if modo == "Descargar vídeo/audio":
@@ -208,7 +208,7 @@ class DialogoConvertir(_DialogoBase):
         fila = QHBoxLayout()
         self.lbl_origenes = QLabel("Sin archivos")
         self.lbl_origenes.setWordWrap(True)
-        b = self._boton("Elegir archivosâ€¦", fn=self._elegir)
+        b = self._boton("Elegir archivos…", fn=self._elegir)
         fila.addWidget(self.lbl_origenes, 1)
         fila.addWidget(b)
         self._layout.addLayout(fila)
@@ -222,7 +222,7 @@ class DialogoConvertir(_DialogoBase):
         self._layout.addWidget(QLabel("Carpeta de salida"))
         fila2 = QHBoxLayout()
         self.salida_dir = QLineEdit(str(_base()))
-        b2 = self._boton("Elegirâ€¦", fn=self._elegir_dir)
+        b2 = self._boton("Elegir…", fn=self._elegir_dir)
         fila2.addWidget(self.salida_dir, 1)
         fila2.addWidget(b2)
         self._layout.addLayout(fila2)
@@ -267,7 +267,7 @@ class DialogoConvertir(_DialogoBase):
         calidad = self.calidad.value()
         ancho = int(self.ancho.text()) if self.ancho.text().strip().isdigit() else None
         self.btn.setEnabled(False)
-        self.resultado.emit("Convirtiendoâ€¦")
+        self.resultado.emit("Convirtiendo…")
 
         def trabajo():
             from services.confirmaciones import confirmaciones
@@ -333,7 +333,8 @@ class DialogoDocumento(_DialogoBase):
         self._layout.addWidget(self.portada)
         fila2 = QHBoxLayout()
         self.ruta = QLineEdit(str(_base() / "documento.pdf"))
-        b = self._boton("Guardar comoâ€¦", fn=self._elegir)
+        b = self._boton("Guardar como…", fn=self._elegir)
+        b.setMinimumWidth(128)
         fila2.addWidget(self.ruta, 1)
         fila2.addWidget(b)
         self._layout.addLayout(fila2)
@@ -367,7 +368,7 @@ class DialogoDocumento(_DialogoBase):
         autor = self.autor.text().strip()
         texto = self.contenido.toPlainText()
         self.btn.setEnabled(False)
-        self.resultado.emit("Creando documentoâ€¦")
+        self.resultado.emit("Creando documento…")
 
         def trabajo():
             if tipo == "Excel":
@@ -413,7 +414,7 @@ class DialogoArchivos(_DialogoBase):
         self.carpeta = self._entrada(str(_base()), "Carpeta o archivo")
         self.buscar = self._entrada("", "Buscar texto (renombrar)")
         self.reemplazar = self._entrada("", "Reemplazar por")
-        self.destino = self._entrada("", "Destino ZIP / extracciÃ³n")
+        self.destino = self._entrada("", "Destino ZIP / extracción")
         self._resultado_box()
         acciones = QHBoxLayout()
         self.btn = self._boton("Ejecutar", fn=self._ejecutar)
@@ -429,7 +430,7 @@ class DialogoArchivos(_DialogoBase):
         accion = self.accion.currentText()
         carpeta = self.carpeta.text().strip()
         self.btn.setEnabled(False)
-        self.resultado.emit("Trabajandoâ€¦")
+        self.resultado.emit("Trabajando…")
 
         def trabajo():
             if accion == "Renombrar lote":
@@ -462,14 +463,14 @@ class DialogoOffice(_DialogoBase):
         fila = QHBoxLayout()
         self.archivo = QLineEdit()
         self.archivo.setPlaceholderText("PowerPoint, Word o Excel del proyecto")
-        b = self._boton("Elegirâ€¦", fn=self._elegir)
+        b = self._boton("Elegir…", fn=self._elegir)
         fila.addWidget(self.archivo, 1)
         fila.addWidget(b)
         self._layout.addLayout(fila)
-        self._layout.addWidget(QLabel("InstrucciÃ³n para modificar el documento"))
+        self._layout.addWidget(QLabel("Instrucción para modificar el documento"))
         self.instruccion = QTextEdit()
         self.instruccion.setMinimumHeight(100)
-        self.instruccion.setPlainText("Cambia el título de la diapositiva 1 y aÃ±ade una diapositiva con ideas.")
+        self.instruccion.setPlainText("Cambia el título de la diapositiva 1 y añade una diapositiva con ideas.")
         self._layout.addWidget(self.instruccion)
         self._resultado_box()
         acciones = QHBoxLayout()
@@ -499,7 +500,7 @@ class DialogoOffice(_DialogoBase):
             return
         texto = self.instruccion.toPlainText().strip()
         prompt = (f"Trabaja sobre el documento existente {archivo} con la herramienta "
-                  f"office_editar. InstrucciÃ³n: {texto}. Verifica el resultado y exporta "
+                  f"office_editar. Instrucción: {texto}. Verifica el resultado y exporta "
                   f"a PDF si tiene sentido.")
         self.enviar(prompt)
         self.close()
@@ -507,7 +508,7 @@ class DialogoOffice(_DialogoBase):
     def _pdf(self):
         if not self.archivo.text().strip():
             return
-        self.resultado.emit("Exportandoâ€¦")
+        self.resultado.emit("Exportando…")
 
         def trabajo():
             from services.tools.archivos_util import resolver_salida
