@@ -116,15 +116,28 @@ def crear_xlsx(ruta, hojas=None, titulo="Hoja1"):
     return destino
 
 
-def crear_pdf(ruta, titulo="Documento", secciones=None, autor="", portada=True):
+def crear_pdf(ruta, titulo="Documento", secciones=None, autor="", portada=True,
+              imagen_portada=None):
     import html
     from datetime import date
     from reportlab.lib.pagesizes import letter
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.lib.units import cm
     from reportlab.platypus import (Paragraph, SimpleDocTemplate, Spacer, PageBreak,
-                                    Table, TableStyle)
+                                    Table, TableStyle, Image as RLImage)
     from reportlab.lib import colors
+    from PIL import Image as PILImage
+
+    def _imagen_flujo(ruta_img, max_ancho=8 * cm, max_alto=5 * cm):
+        try:
+            with PILImage.open(ruta_img) as imagen:
+                ancho, alto = imagen.size
+            escala = min(max_ancho / max(1, ancho), max_alto / max(1, alto))
+            return RLImage(str(ruta_img), width=ancho * escala,
+                           height=alto * escala)
+        except Exception:
+            return None
+
     destino = resolver_salida(ruta)
     estilos = getSampleStyleSheet()
     estilos.add(ParagraphStyle(name="PortadaTitulo", parent=estilos["Title"],
@@ -146,8 +159,13 @@ def crear_pdf(ruta, titulo="Documento", secciones=None, autor="", portada=True):
                             title=titulo, author=autor)
     flujo = []
     if portada:
-        flujo += [Spacer(1, 6 * cm),
-                  Paragraph(html.escape(titulo), estilos["PortadaTitulo"]),
+        flujo += [Spacer(1, 2 * cm)]
+        if imagen_portada:
+            logo = _imagen_flujo(imagen_portada, max_ancho=7 * cm,
+                                 max_alto=5 * cm)
+            if logo is not None:
+                flujo += [logo, Spacer(1, 1.5 * cm)]
+        flujo += [Paragraph(html.escape(titulo), estilos["PortadaTitulo"]),
                   Paragraph(html.escape(autor or "ZeraiME"), estilos["PortadaAutor"]),
                   Paragraph(date.today().strftime("%d/%m/%Y"), estilos["PortadaAutor"]),
                   PageBreak()]
@@ -163,6 +181,14 @@ def crear_pdf(ruta, titulo="Documento", secciones=None, autor="", portada=True):
             if parrafo.strip():
                 flujo.append(Paragraph(html.escape(parrafo).replace("\n", "<br/>"),
                                        estilos["Cuerpo"]))
+        imagenes_seccion = list(sec.get("imagenes") or [])
+        if sec.get("imagen"):
+            imagenes_seccion.insert(0, sec["imagen"])
+        for imagen in imagenes_seccion:
+            ruta_img = imagen.get("ruta") if isinstance(imagen, dict) else imagen
+            elemento = _imagen_flujo(ruta_img) if ruta_img else None
+            if elemento is not None:
+                flujo += [Spacer(1, 6), elemento, Spacer(1, 6)]
         for item in sec.get("bullets") or []:
             flujo.append(Paragraph("• " + html.escape(_texto(item)), estilos["Cuerpo"]))
         if sec.get("tabla"):

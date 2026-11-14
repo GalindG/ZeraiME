@@ -5,7 +5,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from services.tools.archivos_util import resolver_entrada, resolver_salida
+from services.tools.archivos_util import destino_unico, resolver_entrada, resolver_salida
 
 _BIN_CANDIDATOS = (
     Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/MiKTeX/miktex/bin/x64",
@@ -83,6 +83,36 @@ def _urls(texto):
     return vistos[:30]
 
 
+_EXTENSIONES_IMAGEN = {".png", ".jpg", ".jpeg", ".pdf"}
+
+
+def _preparar_imagen(ruta, destino_dir):
+    try:
+        origen = resolver_entrada(ruta)
+        if not origen.is_file():
+            return None, False
+        destino_dir.mkdir(parents=True, exist_ok=True)
+        base = re.sub(r"[^A-Za-z0-9]+", "-", origen.stem).strip("-").lower()
+        base = base[:48] or "imagen"
+        if origen.suffix.lower() in _EXTENSIONES_IMAGEN:
+            destino = destino_dir / f"{base}{origen.suffix.lower()}"
+            if destino.exists():
+                if destino.resolve() == origen.resolve():
+                    return destino, False
+                destino = destino_unico(destino)
+            copiada = origen.resolve() != destino.resolve()
+            if copiada:
+                shutil.copy2(origen, destino)
+            return destino, copiada
+        from PIL import Image
+        destino = destino_unico(destino_dir / f"{base}.png")
+        with Image.open(origen) as imagen:
+            imagen.convert("RGB").save(destino, "PNG")
+        return destino, True
+    except Exception:
+        return None, False
+
+
 def _plantilla(titulo, autor, margenes, interlineado, portada, contenido,
                fuentes, imagen_portada=None):
     lineas = [
@@ -131,6 +161,18 @@ def _plantilla(titulo, autor, margenes, interlineado, portada, contenido,
             lineas.append(r"\section{" + _tex(titulo_sec) + "}")
             for parrafo in _parrafos(sec.get("texto")):
                 lineas.append(_tex(parrafo) + r"\par")
+            for imagen in sec.get("imagenes") or []:
+                ruta_img = imagen.get("ruta") if isinstance(imagen, dict) else imagen
+                if not ruta_img:
+                    continue
+                lineas.append(
+                    r"\begin{center}\includegraphics[width=0.78\textwidth,"
+                    r"height=0.35\textheight,keepaspectratio]{" +
+                    _tex(Path(ruta_img).name) + r"}\end{center}")
+                leyenda = imagen.get("leyenda") if isinstance(imagen, dict) else ""
+                if leyenda:
+                    lineas.append(r"\begin{center}\small " + _tex(leyenda)
+                                  + r"\end{center}")
             for item in sec.get("bullets") or []:
                 lineas.append(r"\begin{itemize}\item " + _tex(item) + r"\end{itemize}")
             if sec.get("tabla"):
@@ -209,16 +251,47 @@ def crear_pdf_latex(ruta, titulo="Documento", autor="", secciones=None,
         contenido = list(contenido) + [{"titulo": "Investigación",
                                         "texto": investigacion[:14000]}]
     tex_path = destino.with_suffix(".tex")
+    contenido = [dict(sec) if isinstance(sec, dict) else sec
+                 for sec in contenido]
+    temporales = []
+    for sec in contenido:
+        if not isinstance(sec, dict):
+            continue
+        preparadas = []
+        items_imagen = list(sec.get("imagenes") or [])
+        if sec.get("imagen"):
+            items_imagen.insert(0, sec["imagen"])
+        for item in items_imagen:
+            ruta_img = item.get("ruta") if isinstance(item, dict) else item
+            ruta_local, copiada = _preparar_imagen(ruta_img, destino.parent)
+            if ruta_local:
+                preparadas.append({
+                    "ruta": ruta_local.name,
+                    "leyenda": (item.get("leyenda") if isinstance(item, dict)
+                                else ""),
+                })
+                if copiada:
+                    temporales.append(ruta_local)
+        if preparadas:
+            sec["imagenes"] = preparadas
+        else:
+            sec.pop("imagenes", None)
     imagen = None
     if imagen_portada:
-        try:
-            imagen = resolver_entrada(imagen_portada)
-        except Exception:
-            imagen = None
+        imagen, copiada = _preparar_imagen(imagen_portada, destino.parent)
+        if imagen and copiada:
+            temporales.append(imagen)
     texto_tex = _plantilla(titulo, autor, margenes, interlineado, portada,
                            contenido, fuentes, imagen)
     tex_path.write_text(texto_tex, encoding="utf-8")
-    resultado = _compilar(tex_path)
+    try:
+        resultado = _compilar(tex_path)
+    finally:
+        for temporal in temporales:
+            try:
+                temporal.unlink(missing_ok=True)
+            except OSError:
+                pass
     resultado["pdf"] = str(destino)
     return resultado
 

@@ -56,6 +56,7 @@ CODE_MAX_TOKENS_CODIGO = 4096     # piso para generar código nuevo (no cortar)
 CODE_MAX_TOKENS_TOPE = 65536      # máximo real que acepta la API (sin recortes)
 CODE_PENALIZACION_BASE = 1.05
 MAX_CARACTERES_ARCHIVO_ADJUNTO = 3500
+_EXTENSIONES_IMAGEN = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
 STOP_API_CHAT = ("\nUsuario:", "\nTú:", "\nTu:")
 
 
@@ -2265,20 +2266,27 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                de_voz: bool = False, dictado_dudoso: bool = False,
                on_token=None, permiso_cb=None, traza_cb=None,
                progreso_cb=None, debe_detenerse=None,
-               revisar_visual_cb=None, on_reasoning_cb=None) -> str:
+               revisar_visual_cb=None, on_reasoning_cb=None,
+               adjuntos=None) -> str:
     global _turno_ligero_pendiente
     config = cargar_configuracion()
     modo_explicito = config.get('_interaccion')
-    if not str(texto_adjunto or "").strip():
+    imagenes_adjuntas = [
+        str(r) for r in (adjuntos or [])
+        if str(r).lower().endswith(_EXTENSIONES_IMAGEN)
+    ]
+    if not str(texto_adjunto or "").strip() or imagenes_adjuntas:
         from services.tareas_documentos import (detectar_tarea_desde_plan,
                                                 detectar_tarea_investigacion_pdf,
                                                 ejecutar_investigacion_pdf)
-        tarea_documento = detectar_tarea_investigacion_pdf(mensaje_usuario)
+        tarea_documento = detectar_tarea_investigacion_pdf(
+            mensaje_usuario, permitir_sin_investigacion=bool(imagenes_adjuntas))
         if not tarea_documento:
             tarea_documento = detectar_tarea_desde_plan(mensaje_usuario)
         if tarea_documento:
             respuesta_documento = ejecutar_investigacion_pdf(
-                tarea_documento, traza_cb=traza_cb, debe_detenerse=debe_detenerse)
+                tarea_documento, traza_cb=traza_cb,
+                debe_detenerse=debe_detenerse, imagenes=imagenes_adjuntas)
             if modo_explicito not in ('chat', 'simple', 'constructor'):
                 with _historial_lock:
                     if cancelado():

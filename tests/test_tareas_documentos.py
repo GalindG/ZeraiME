@@ -50,6 +50,17 @@ class DeteccionTests(unittest.TestCase):
         self.assertEqual(tarea["tema"], "Zelda Ocarina of Time")
         self.assertTrue(tarea["escritorio"])
 
+    def test_presentacion_con_imagenes_activa_el_pipeline(self):
+        mensaje = "Hazme una presentación sobre Zelda y usa logo.png y rio.png"
+        self.assertIsNone(td.detectar_tarea_investigacion_pdf(mensaje))
+        tarea = td.detectar_tarea_investigacion_pdf(
+            mensaje, permitir_sin_investigacion=True)
+        self.assertEqual(tarea["tema"], "Zelda")
+
+    def test_pdf_generico_con_imagen_no_inicia_investigacion(self):
+        self.assertIsNone(td.detectar_tarea_investigacion_pdf(
+            "Hazme un PDF con esta imagen", permitir_sin_investigacion=True))
+
     def test_no_confunde_una_busqueda_o_un_pdf_suelto(self):
         self.assertIsNone(td.detectar_tarea_investigacion_pdf(
             "investiga sobre la luna"))
@@ -95,10 +106,36 @@ class EjecucionTests(unittest.TestCase):
         self.assertTrue(any(s["titulo"] == "Fuentes consultadas"
                             for s in secciones))
 
+    def test_logo_va_a_portada_y_otras_imagenes_al_contenido(self):
+        eventos = []
+        with tempfile.TemporaryDirectory() as td_:
+            logo = Path(td_, "logo.png")
+            rio = Path(td_, "rio.png")
+            logo.write_bytes(b"png")
+            rio.write_bytes(b"png")
+            with patch.object(td, "carpeta_escritorio", return_value=Path(td_)), \
+                    patch.object(td, "canonicalizar_tema", side_effect=lambda s: s), \
+                    patch("services.investigacion.investigar",
+                          return_value=INVESTIGACION), \
+                    patch("services.tools.latex_pdf.crear_pdf_latex",
+                          side_effect=self._latex_falso) as latex:
+                respuesta = td.ejecutar_investigacion_pdf(
+                    {"tema": "Zelda", "titulo": "Zelda", "escritorio": True},
+                    traza_cb=eventos.append, imagenes=[str(logo), str(rio)])
+        self.assertIn("2 imagen(es)", respuesta)
+        self.assertEqual(Path(latex.call_args.kwargs["imagen_portada"]).name,
+                         "logo.png")
+        secciones = latex.call_args.kwargs["secciones"]
+        imagenes = [img for sec in secciones for img in sec.get("imagenes", [])]
+        self.assertTrue(any(Path(img["ruta"]).name == "rio.png" for img in imagenes))
+        self.assertTrue(any(e.get("tipo") == "tool_inicio"
+                            and e.get("nombre") == "imagenes" for e in eventos))
+
     def test_si_latex_falla_genera_pdf_simple(self):
         eventos = []
         with tempfile.TemporaryDirectory() as td_:
-            def pdf_simple(ruta, titulo, secciones, autor="", portada=True):
+            def pdf_simple(ruta, titulo, secciones, autor="", portada=True,
+                           imagen_portada=None):
                 Path(ruta).write_bytes(b"%PDF-1.4 simple")
                 return str(ruta)
 
@@ -162,6 +199,24 @@ class EjecucionTests(unittest.TestCase):
             self.assertEqual(respuesta, "PDF OK")
             ejecutar.assert_called_once()
             modo.assert_not_called()
+
+    def test_invocar_ia_pasa_imagenes_adjuntas_al_pdf(self):
+        from services import ai_agent
+        tarea = {"tipo": "investigacion_pdf", "tema": "Zelda",
+                 "titulo": "Zelda", "escritorio": True}
+        imagenes = [r"C:\fotos\logo.png", r"C:\fotos\rio.png"]
+        with patch.object(ai_agent, "cargar_configuracion",
+                          return_value={"_interaccion": "chat", "programas": {}}), \
+                patch.object(td, "detectar_tarea_investigacion_pdf",
+                             return_value=tarea), \
+                patch.object(td, "ejecutar_investigacion_pdf",
+                             return_value="PDF OK") as ejecutar:
+            respuesta = ai_agent.invocar_ia.__wrapped__(
+                "investiga sobre Zelda y crea un PDF en el escritorio",
+                texto_adjunto="descripción de imágenes",
+                adjuntos=imagenes)
+        self.assertEqual(respuesta, "PDF OK")
+        self.assertEqual(ejecutar.call_args.kwargs["imagenes"], imagenes)
 
     def test_invocar_ia_reanuda_un_plan_pendiente_de_pdf(self):
         from services import ai_agent

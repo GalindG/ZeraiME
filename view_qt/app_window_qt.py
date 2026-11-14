@@ -1933,7 +1933,8 @@ class ZeraiApp(QObject):
                     on_token=vivo(lambda t: self.puente.token.emit(t)),
                     on_reasoning_cb=vivo(lambda t: self.puente.razonamiento.emit(t)),
                     traza_cb=vivo(lambda ev: self.puente.traza.emit(ev)),
-                    permiso_cb=lambda n, d: self._permiso(n, d))
+                    permiso_cb=lambda n, d: self._permiso(n, d),
+                    adjuntos=adjuntos)
             try:
                 cache_proyecto.agregar_mensaje_sesion(sid, "ia", resp or "", "ia", canal)
             except Exception:

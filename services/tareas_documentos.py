@@ -55,7 +55,8 @@ def _cortar_acciones(texto):
         r"(?:crea|crear|crees|cr[eé]ame|haz|hazme|haces|hagas|hacer|prepara|"
         r"preparame|prepares|genera|generame|generes|guarda|guardar|guardes|"
         r"exporta|exportar|exportes|pon|ponlo|ponla|manda|mandame|env[ií]a|"
-        r"env[ií]ame|necesito|quiero|un\s+pdf|el\s+pdf|archivo\s+pdf)\b"
+        r"env[ií]ame|necesito|quiero|usa|utiliza|coloca|incluye|inserta|"
+        r"un\s+pdf|el\s+pdf|archivo\s+pdf)\b"
     )
     return re.split(patron, texto, maxsplit=1, flags=re.IGNORECASE)[0]
 
@@ -65,6 +66,10 @@ def _limpiar_tema(texto):
     s = re.sub(r"^(?:el|la|los|las)\s+(?:tema|historia|obra|juego)\s+(?:de\s+)?",
                "", s, flags=re.IGNORECASE)
     s = _cortar_acciones(s)
+    s = re.sub(r"\b[\w.-]+\.(?:png|jpe?g|gif|webp|bmp)\b", " ", s,
+               flags=re.IGNORECASE)
+    s = re.sub(r"\s+(?:y\s+)?(?:usa|utiliza|coloca|incluye|inserta)\b.*$",
+               "", s, flags=re.IGNORECASE)
     s = re.sub(r"\s+(?:en|sobre)\s+(?:mi|el)\s+escritorio\b.*$", "",
                s, flags=re.IGNORECASE)
     s = re.sub(r"\s+(?:en|al)\s+desktop\b.*$", "", s, flags=re.IGNORECASE)
@@ -103,17 +108,18 @@ def _extraer_tema(mensaje):
     return _limpiar_tema(tema)
 
 
-def detectar_tarea_investigacion_pdf(mensaje):
+def detectar_tarea_investigacion_pdf(mensaje, permitir_sin_investigacion=False):
     texto = str(mensaje or "").strip()
     if not texto:
         return None
     bajo = _normalizar(texto)
-    if "pdf" not in bajo:
+    if not any(p in bajo for p in ("pdf", "presentacion", "diapositiva")):
         return None
-    if not re.search(
-            r"\b(investiga|investigar|investigues|investigacion|averigua|averiguar|"
-            r"averigues|informate|informarme|busca\s+informacion|buscar\s+informacion)\b",
-            bajo):
+    tiene_investigacion = bool(re.search(
+        r"\b(investiga|investigar|investigues|investigacion|averigua|averiguar|"
+        r"averigues|informate|informarme|busca\s+informacion|buscar\s+informacion)\b",
+        bajo))
+    if not tiene_investigacion and not permitir_sin_investigacion:
         return None
     if not re.search(
             r"\b(crea|crear|crees|creame|haz|hazme|haces|hagas|hacer|prepara|"
@@ -123,7 +129,17 @@ def detectar_tarea_investigacion_pdf(mensaje):
             bajo):
         return None
     tema = _extraer_tema(texto)
-    if not tema:
+    tema_norm = _normalizar(tema)
+    tiene_sobre = bool(re.search(r"\b(?:sobre|acerca\s+de)\b", texto,
+                                 re.IGNORECASE))
+    if (not tiene_sobre and any(p in tema_norm.split() for p in (
+            "pdf", "imagen", "imagenes", "foto", "fotos", "archivo",
+            "presentacion", "diapositiva"))):
+        return None
+    if not tema or tema_norm in {
+            "esta imagen", "estas imagenes", "la imagen", "las imagenes",
+            "mis imagenes", "foto", "fotos", "esto", "esto de arriba",
+            "el archivo", "este archivo", "pdf"}:
         return None
     return {
         "tipo": "investigacion_pdf",
@@ -169,6 +185,48 @@ def detectar_tarea_desde_plan(mensaje):
         "titulo": tema[:1].upper() + tema[1:],
         "escritorio": "escritorio" in plan_texto or "desktop" in plan_texto,
     }
+
+
+_EXTENSIONES_IMAGEN = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+
+
+def _clasificar_imagenes(imagenes):
+    portada = None
+    contenido = []
+    for ruta in imagenes or []:
+        p = Path(str(ruta))
+        try:
+            if not p.is_file() or p.suffix.lower() not in _EXTENSIONES_IMAGEN:
+                continue
+        except OSError:
+            continue
+        clave = _normalizar(p.stem)
+        if portada is None and any(m in clave for m in (
+                "logo", "marca", "brand", "portada", "cabecera")):
+            portada = str(p)
+        else:
+            contenido.append(str(p))
+    return portada, contenido
+
+
+def _leyenda_imagen(ruta):
+    nombre = re.sub(r"[_-]+", " ", Path(ruta).stem).strip()
+    return nombre[:1].upper() + nombre[1:] if nombre else ""
+
+
+def _insertar_imagenes(secciones, imagenes):
+    destinos = [s for s in secciones
+                if s.get("titulo") not in ("Introducción", "Fuentes consultadas")]
+    if not destinos:
+        destino = {"titulo": "Imágenes", "texto": ""}
+        secciones.append(destino)
+        destinos.append(destino)
+    for i, ruta in enumerate(imagenes):
+        destino = destinos[i % len(destinos)]
+        destino.setdefault("imagenes", []).append({
+            "ruta": ruta,
+            "leyenda": _leyenda_imagen(ruta),
+        })
 
 
 def _limpiar_texto(texto):
@@ -289,7 +347,8 @@ def _limpiar_auxiliares(pdf):
             pass
 
 
-def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None):
+def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None,
+                               imagenes=None):
     from services.tools.traza import Traza
 
     traza = Traza(emitir=traza_cb)
@@ -300,12 +359,20 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None):
         titulo = tema
         traza.aviso(f"Título normalizado: «{tema}».")
     en_escritorio = bool((tarea or {}).get("escritorio"))
+    imagen_portada, imagenes_contenido = _clasificar_imagenes(imagenes)
     pasos = [
         {"texto": f"Investigar {tema} (tema y noticias recientes)", "hecho": False},
         {"texto": "Redactar el documento con las fuentes", "hecho": False},
-        {"texto": "Crear el PDF", "hecho": False},
-        {"texto": "Verificar el archivo final", "hecho": False},
     ]
+    indice_imagenes = None
+    if imagen_portada or imagenes_contenido:
+        indice_imagenes = len(pasos)
+        pasos.append({"texto": "Colocar imágenes en portada y contenido",
+                      "hecho": False})
+    indice_pdf = len(pasos)
+    pasos.append({"texto": "Crear el PDF", "hecho": False})
+    indice_verificacion = len(pasos)
+    pasos.append({"texto": "Verificar el archivo final", "hecho": False})
     traza.pensamiento(
         "Detecté una tarea compuesta de investigación y PDF. La ejecuto con "
         "herramientas reales, sin limitarme a describir los pasos.")
@@ -349,6 +416,21 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None):
                     "crearé el PDF con el material disponible.")
     secciones, fuentes = _secciones_investigacion(investigacion, tema)
     _marcar(pasos, 1, traza)
+    total_imagenes = int(bool(imagen_portada)) + len(imagenes_contenido)
+    if total_imagenes:
+        traza.tool_inicio("imagenes", {
+            "portada": Path(imagen_portada).name if imagen_portada else "",
+            "contenido": [Path(r).name for r in imagenes_contenido],
+        })
+        if imagen_portada:
+            traza.aviso(f"Logo para portada: {Path(imagen_portada).name}")
+        if imagenes_contenido:
+            _insertar_imagenes(secciones, imagenes_contenido)
+            traza.aviso("Imágenes para el contenido: " + ", ".join(
+                Path(r).name for r in imagenes_contenido))
+        traza.tool_fin("imagenes", True,
+                       f"{total_imagenes} imagen(es) preparadas", 0.0)
+        _marcar(pasos, indice_imagenes, traza)
 
     if en_escritorio:
         carpeta = carpeta_escritorio()
@@ -375,7 +457,8 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None):
         from services.tools.latex_pdf import crear_pdf_latex
         resultado = crear_pdf_latex(
             str(destino), titulo=titulo, autor="ZeraiME",
-            secciones=secciones, portada=True)
+            secciones=secciones, portada=True,
+            imagen_portada=imagen_portada)
         latex_ok = bool(resultado.get("ok"))
         latex_error = resultado.get("error") or ""
     except Exception as exc:
@@ -396,7 +479,8 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None):
         try:
             from services.tools.documentos import crear_pdf
             pdf = Path(crear_pdf(
-                str(destino), titulo, secciones, autor="ZeraiME", portada=True))
+                str(destino), titulo, secciones, autor="ZeraiME", portada=True,
+                imagen_portada=imagen_portada))
             simple_ok = pdf.is_file()
             simple_error = ""
         except Exception as exc:
@@ -410,7 +494,7 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None):
         if not simple_ok:
             traza.verificacion(False, f"No se pudo crear el PDF: {simple_error}")
             return f"No pude crear el PDF. Detalle: {simple_error}"
-    _marcar(pasos, 2, traza)
+    _marcar(pasos, indice_pdf, traza)
 
     try:
         tamano = pdf.stat().st_size
@@ -425,11 +509,12 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None):
     if verificado:
         _limpiar_auxiliares(pdf)
         traza.archivo("crear", str(pdf))
-        _marcar(pasos, 3, traza)
+        _marcar(pasos, indice_verificacion, traza)
         traza.fin("PDF creado")
+        extra = f", {total_imagenes} imagen(es)" if total_imagenes else ""
         if ok_investigacion:
             return (f"Listo. Investigué «{tema}» y creé el PDF en {pdf} "
-                    f"({len(fuentes)} fuentes).")
-        return (f"Creé el PDF en {pdf} con el material disponible, pero la "
+                    f"({len(fuentes)} fuentes{extra}).")
+        return (f"Creé el PDF en {pdf} con el material disponible{extra}, pero la "
                 f"investigación no devolvió todas las fuentes.")
     return f"No pude verificar el PDF final en {pdf}."
