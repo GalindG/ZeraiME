@@ -11,8 +11,8 @@ from functools import lru_cache
 
 from PySide6.QtCore import Qt, QRectF, QPointF, QSize, Signal
 from PySide6.QtGui import (QPainter, QColor, QLinearGradient, QRadialGradient,
-                           QPen, QFont, QFontMetrics, QPainterPath, QPolygonF)
-from PySide6.QtWidgets import QWidget, QPushButton
+                           QPen, QFont, QFontMetrics, QPainterPath, QPolygonF, QCursor)
+from PySide6.QtWidgets import QWidget, QPushButton, QToolTip
 
 RADIO_VENTANA = 14
 
@@ -208,6 +208,15 @@ class Orbe(QPushButton):
     def set_color(self, c):
         self._color = c; self.update()
 
+    def enterEvent(self, e):
+        super().enterEvent(e)
+        if self.toolTip():
+            QToolTip.showText(QCursor.pos(), self.toolTip(), self, self.rect())
+
+    def leaveEvent(self, e):
+        QToolTip.hideText()
+        super().leaveEvent(e)
+
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -234,6 +243,15 @@ class Pill(QPushButton):
 
     def minimumSizeHint(self):
         return self.sizeHint()
+
+    def enterEvent(self, e):
+        super().enterEvent(e)
+        if self.toolTip():
+            QToolTip.showText(QCursor.pos(), self.toolTip(), self, self.rect())
+
+    def leaveEvent(self, e):
+        QToolTip.hideText()
+        super().leaveEvent(e)
 
     def paintEvent(self, e):
         p = QPainter(self)

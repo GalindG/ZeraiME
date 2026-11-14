@@ -1628,8 +1628,18 @@ class ZeraiApp(QObject):
             sid = sesion_activa_id() or nueva_sesion()
         except Exception:
             sid = "qt"
-        run = RunContext.crear(sid, self.config.get("ruta_archivos") or ".", cfg)
+        ruta_workspace = self.config.get("ruta_archivos") or ""
+        if not Path(ruta_workspace).is_dir():
+            ruta_workspace = str(Path.home() / "Downloads")
+        run = RunContext.crear(sid, ruta_workspace, cfg)
         self._run_actual = run
+        canal = "tecnico" if es_codigo else "chat"
+        try:
+            from services.tools import cache_proyecto
+            cache_proyecto.agregar_mensaje_sesion(
+                sid, "usuario", texto or "[Adjuntos enviados]", "usuario", canal)
+        except Exception:
+            pass
 
         def vivo(fn):
             def wrapper(*a):
@@ -1645,9 +1655,18 @@ class ZeraiApp(QObject):
                     on_reasoning_cb=vivo(lambda t: self.puente.razonamiento.emit(t)),
                     traza_cb=vivo(lambda ev: self.puente.traza.emit(ev)),
                     permiso_cb=lambda n, d: self._permiso(n, d))
+            try:
+                cache_proyecto.agregar_mensaje_sesion(sid, "ia", resp or "", "ia", canal)
+            except Exception:
+                pass
             if rid == self._run_id:
                 self.puente.respuesta.emit(resp or "")
         except Exception as exc:
+            try:
+                cache_proyecto.agregar_mensaje_sesion(
+                    sid, "ia", f"Error: {exc}", "ia", canal)
+            except Exception:
+                pass
             if rid == self._run_id:
                 self.puente.respuesta.emit(f"Error: {exc}")
 
@@ -1737,6 +1756,22 @@ class ZeraiApp(QObject):
         except Exception:
             pass
 
+    def _hablar_respuesta(self, texto):
+        import re
+        cfg = cargar_configuracion()
+        if not cfg.get("voz_activada", True):
+            return
+        visible = re.sub(r"```.*?```", "", texto or "", flags=re.S)
+        visible = re.sub(r"[`*_#>]", "", visible).strip()
+        if len(visible) < 2:
+            return
+        try:
+            from services.voice.voice_output import hablar
+            hablar(visible, cfg.get("voz_tts"), float(cfg.get("voz_velocidad", 1.0)),
+                   float(cfg.get("voz_tono", 0)), float(cfg.get("voz_dinamismo", 1.0)))
+        except Exception:
+            pass
+
     def _on_respuesta(self, texto):
         self.cajones["chat"][1].stream_fin(texto)
         self._quick_respuesta_txt = texto or ""
@@ -1751,3 +1786,4 @@ class ZeraiApp(QObject):
             self.avatar.decir(texto[:120])
         except Exception:
             pass
+        self._hablar_respuesta(texto)

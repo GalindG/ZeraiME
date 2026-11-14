@@ -1032,14 +1032,19 @@ class PanelChat(_PanelBase):
     @staticmethod
     def _md(texto):
         import html
+        import re
         seg = html.escape(texto)
+        def inline(fragmento):
+            fragmento = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", fragmento)
+            fragmento = re.sub(r"\*(.+?)\*", r"<b>\1</b>", fragmento)
+            return fragmento.replace("\n", "<br>")
         out = []
         partes = seg.split("```")
         for i, p in enumerate(partes):
             if i % 2 == 1:
                 out.append(f"<pre style='background:rgba(0,0,0,30);border-radius:6px;padding:4px;'>{p}</pre>")
             else:
-                out.append(p.replace("\n", "<br>"))
+                out.append(inline(p))
         return "".join(out)
 
     def append_user(self, texto):
