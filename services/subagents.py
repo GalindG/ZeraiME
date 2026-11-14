@@ -96,8 +96,17 @@ def _herramientas(rol):
 
 
 def ejecutar(rol, tarea, archivos=None, *, max_pasos=12, max_tokens=6000,
-             debe_detenerse=None):
+             debe_detenerse=None, evento_cb=None):
     rol = str(rol or "explorador").lower()
+
+    def _evento(estado, paso=0, **extra):
+        if evento_cb:
+            try:
+                evento_cb({"tipo": "subagente", "rol": rol, "estado": estado,
+                           "paso": paso, **extra})
+            except Exception:
+                pass
+
     if rol not in ROLES:
         return {"ok": False, "error": f"Rol desconocido: {rol}"}
     if not _api_activa():
@@ -111,6 +120,7 @@ def ejecutar(rol, tarea, archivos=None, *, max_pasos=12, max_tokens=6000,
     ).hexdigest()[:24]
     cache = _cache_leer(clave)
     if cache and cache.get("resumen"):
+        _evento("cache", cache=True)
         return {"ok": True, "resumen": cache["resumen"], "cache": True,
                 "rol": rol}
     from services.api_client import ClienteAPIOnline
@@ -144,7 +154,9 @@ def ejecutar(rol, tarea, archivos=None, *, max_pasos=12, max_tokens=6000,
     ]
     inicio = time.monotonic()
     for paso in range(1, max(1, int(max_pasos or 12)) + 1):
+        _evento("pensando", paso, max_pasos=max_pasos)
         if debe_detenerse and debe_detenerse():
+            _evento("cancelado", paso)
             return {"ok": False, "error": "Subagente cancelado."}
         if sum(estimar_tokens(m) for m in mensajes) > 60000:
             mensajes = mensajes[:2] + mensajes[-8:]
@@ -159,6 +171,7 @@ def ejecutar(rol, tarea, archivos=None, *, max_pasos=12, max_tokens=6000,
             resumen = str(respuesta or "").strip()
             _cache_guardar(clave, {"resumen": resumen, "rol": rol,
                                    "segundos": round(time.monotonic() - inicio, 2)})
+            _evento("listo", paso, max_pasos=max_pasos)
             return {"ok": True, "resumen": resumen, "rol": rol, "cache": False}
         mensajes.append({"role": "assistant", "content": str(respuesta or ""),
                          "tool_calls": calls})
@@ -174,6 +187,7 @@ def ejecutar(rol, tarea, archivos=None, *, max_pasos=12, max_tokens=6000,
                 contenido = f"ERROR: tool {nombre} no permitida para subagente."
             else:
                 tool = next(t for t in herramientas if t.nombre == nombre)
+                _evento("tool", paso, tool=nombre)
                 try:
                     contenido = str(tool.ejecutar(argumentos or {}))
                 except Exception as exc:
@@ -192,6 +206,7 @@ def delegar_varios(tareas, *, max_concurrency=2, debe_detenerse=None):
         futuros = [pool.submit(ejecutar, t.get("rol", "explorador"),
                                t.get("tarea", ""), t.get("archivos") or [],
                                max_pasos=t.get("max_pasos", 12),
-                               debe_detenerse=debe_detenerse)
+                               debe_detenerse=debe_detenerse,
+                               evento_cb=t.get("evento_cb"))
                    for t in tareas]
         return [f.result() for f in futuros]

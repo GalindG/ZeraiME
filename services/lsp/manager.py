@@ -143,6 +143,56 @@ def referencias(ruta, linea, columna):
         return {"ok": False, "error": str(exc)}
 
 
+def hover(ruta, linea, columna):
+    try:
+        cliente, ruta = _abrir(ruta)
+        try:
+            resultado = cliente.request("textDocument/hover", {
+                "textDocument": {"uri": _uri(ruta)},
+                "position": {"line": max(0, int(linea) - 1),
+                             "character": max(0, int(columna) - 1)},
+            })
+        finally:
+            cliente.close()
+        return {"ok": True, "resultado": resultado}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def code_actions(ruta, linea, columna):
+    try:
+        cliente, ruta = _abrir(ruta)
+        try:
+            resultado = cliente.request("textDocument/codeAction", {
+                "textDocument": {"uri": _uri(ruta)},
+                "range": {"start": {"line": max(0, int(linea) - 1),
+                                    "character": max(0, int(columna) - 1)},
+                          "end": {"line": max(0, int(linea) - 1),
+                                  "character": max(0, int(columna) - 1)}},
+                "context": {"diagnostics": []},
+            })
+        finally:
+            cliente.close()
+        return {"ok": True, "resultado": resultado}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def formatear_ediciones(ruta):
+    try:
+        cliente, ruta = _abrir(ruta)
+        try:
+            resultado = cliente.request("textDocument/formatting", {
+                "textDocument": {"uri": _uri(ruta)},
+                "options": {"tabSize": 4, "insertSpaces": True},
+            })
+        finally:
+            cliente.close()
+        return {"ok": True, "resultado": resultado}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
 def formatear(diagnosticos, ruta=""):
     if not diagnosticos:
         return f"LSP sin diagnósticos para {Path(ruta).name if ruta else 'el archivo'}."

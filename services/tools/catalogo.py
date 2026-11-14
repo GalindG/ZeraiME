@@ -1374,6 +1374,16 @@ def registrar_catalogo():
     registrar(Tool("lsp_instalar", "Instala un servidor LSP aislado con confirmación.",
                    _lsp._h_instalar, {"lenguaje": O}, ("lsp_install",),
                    riesgo="confirmar"))
+    registrar(Tool("lsp_hover", "Obtiene información de un símbolo con LSP.",
+                   _lsp._h_hover, {"archivo": E, "linea": O, "columna": O},
+                   ("lsp_info",), riesgo="auto"))
+    registrar(Tool("lsp_code_actions", "Lista acciones de código LSP.",
+                   _lsp._h_code_actions,
+                   {"archivo": E, "linea": O, "columna": O},
+                   ("lsp_actions",), riesgo="auto"))
+    registrar(Tool("lsp_formatear", "Sugiere formato LSP para un archivo.",
+                   _lsp._h_formatear, {"archivo": E}, ("lsp_format",),
+                   riesgo="auto"))
     from services.tools import subagent_tools as _sub
     registrar(Tool("delegar",
                    "Delega exploración o revisión de solo lectura a un subagente API.",

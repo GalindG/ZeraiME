@@ -310,6 +310,12 @@ class PanelAgenteQt(QWidget):
             detalle = str(ev.get("resultado") or "").replace("\n", " ")[:160]
             self._linea(f"{icono} <b>{_esc(ev.get('nombre'))}</b> "
                         f"({ev.get('segundos', 0)}s) {_esc(detalle)}", color)
+        elif tipo == "subagente":
+            rol = ev.get("rol", "subagente")
+            estado = ev.get("estado", "")
+            paso = ev.get("paso") or 0
+            extra = f" paso {paso}" if paso else ""
+            self._linea(f"Subagente {_esc(rol)}: {_esc(estado)}{extra}", "#8050be")
         elif tipo == "verificacion":
             ok = bool(ev.get("ok"))
             self._linea(f"{'✓' if ok else '✗'} Verificación: {_esc(ev.get('detalle'))}",

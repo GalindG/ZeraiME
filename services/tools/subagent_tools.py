@@ -29,11 +29,13 @@ def _h_delegar(p):
     from services.run_context import actual
     run = actual()
     detener = (lambda: run.cancel_event.is_set()) if run else None
+    evento_cb = (run.config.get("_traza_cb") if run else None)
     roles = [r.strip() for r in str(rol).split(",") if r.strip()]
     if len(roles) > 1:
         resultados = delegar_varios(
             [{"rol": r, "tarea": tarea, "archivos": _archivos(p.get("archivos")),
-              "max_pasos": p.get("max_pasos") or 12} for r in roles],
+              "max_pasos": p.get("max_pasos") or 12,
+              "evento_cb": evento_cb} for r in roles],
             max_concurrency=p.get("max_concurrencia") or 2,
             debe_detenerse=detener)
         partes = []
@@ -47,7 +49,7 @@ def _h_delegar(p):
         roles[0] if roles else "explorador", tarea, _archivos(p.get("archivos")),
         max_pasos=p.get("max_pasos") or 12,
         max_tokens=p.get("max_tokens") or 6000,
-        debe_detenerse=detener)
+        debe_detenerse=detener, evento_cb=evento_cb)
     if not resultado.get("ok"):
         return "ERROR subagente: " + str(resultado.get("error"))
     extra = " (caché)" if resultado.get("cache") else ""

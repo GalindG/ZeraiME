@@ -66,3 +66,38 @@ def _h_instalar(p):
             return "Instalación de LSP cancelada."
         return "ERROR LSP: " + str(res.get("error"))
     return res.get("mensaje") or "LSP instalado."
+
+
+def _h_hover(p):
+    from services.lsp import manager
+    res = manager.hover(p.get("archivo") or p.get("nombre") or "",
+                        p.get("linea") or 1, p.get("columna") or 1)
+    if not res.get("ok"):
+        return "ERROR LSP: " + res.get("error", "")
+    contenido = (res.get("resultado") or {}).get("contents") or ""
+    if isinstance(contenido, dict):
+        contenido = contenido.get("value") or contenido
+    return str(contenido) or "Sin información LSP."
+
+
+def _h_code_actions(p):
+    from services.lsp import manager
+    res = manager.code_actions(p.get("archivo") or p.get("nombre") or "",
+                               p.get("linea") or 1, p.get("columna") or 1)
+    if not res.get("ok"):
+        return "ERROR LSP: " + res.get("error", "")
+    items = res.get("resultado") or []
+    return "\n".join(f"- {i.get('title', 'acción')}" for i in items
+                      if isinstance(i, dict)) or "Sin code actions."
+
+
+def _h_formatear(p):
+    from services.lsp import manager
+    res = manager.formatear_ediciones(p.get("archivo") or p.get("nombre") or "")
+    if not res.get("ok"):
+        return "ERROR LSP: " + res.get("error", "")
+    edits = res.get("resultado") or []
+    if not edits:
+        return "El archivo ya está formateado."
+    return (f"LSP propone {len(edits)} edición(es) de formato. "
+            "Aplícalas con editar/aplicar_patch.")

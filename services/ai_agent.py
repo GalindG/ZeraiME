@@ -1929,6 +1929,7 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
     from services.tools import asistente_local, protocolo
 
     es_api = isinstance(llm, ClienteAPIOnline)
+    config["_traza_cb"] = traza_cb
     rol_tools = 'codigo' if es_tecnico else 'chat'
     ajustes = obtener_ajustes(config)
     from services.local_model import ClienteLocal
