@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, Q
                                QComboBox, QSlider, QTextEdit, QTextBrowser,
                                QScrollArea, QFileDialog, QMenu, QApplication,
                                QListWidget, QCheckBox, QMessageBox, QSplitter,
-                               QSizePolicy)
+                               QSizePolicy, QInputDialog)
 
 from model.config_manager import cargar_configuracion, guardar_configuracion
 from view_qt import motor_aero as M
@@ -46,6 +46,7 @@ class _PanelBase(QWidget):
 
 class PanelGeneral(_PanelBase):
     avatar_cambiado = Signal()
+    perfil_cambiado = Signal()
     mic_resultado = Signal(str)
     voz_estado = Signal(str)
     escucha_cambiada = Signal(bool)
@@ -72,16 +73,19 @@ class PanelGeneral(_PanelBase):
         cl = QVBoxLayout(card)
         self.combo_perfil = QComboBox()
         self._recargar_perfiles()
+        self.combo_perfil.activated.connect(self._cambiar_perfil)
         cl.addWidget(self.combo_perfil)
         hb = QHBoxLayout()
         b_nuevo = M.BotonGel("Nuevo", t["tab"])
         b_dup = M.BotonGel("Duplicar", t["tab"])
+        b_ren = M.BotonGel("Renombrar", t["tab"])
         b_eli = M.BotonGel("Eliminar", "#B94A48", peligro=True)
         b_eli.setObjectName("eli_perfil")
         b_nuevo.clicked.connect(self._nuevo)
         b_dup.clicked.connect(self._duplicar)
+        b_ren.clicked.connect(self._renombrar)
         b_eli.clicked.connect(self._eliminar)
-        for b in (b_nuevo, b_dup, b_eli):
+        for b in (b_nuevo, b_dup, b_ren, b_eli):
             hb.addWidget(b)
         cl.addLayout(hb)
         v.addWidget(card)
@@ -287,39 +291,145 @@ class PanelGeneral(_PanelBase):
             self._recargar_voces()
 
     def _recargar_perfiles(self):
-        from model.config_manager import listar_perfiles
+        from model.config_manager import listar_perfiles, obtener_perfil_activo
+        self.combo_perfil.blockSignals(True)
         self.combo_perfil.clear()
         try:
             self.combo_perfil.addItems(listar_perfiles())
         except Exception:
             self.combo_perfil.addItem("default")
-        self.combo_perfil.setCurrentText(cargar_configuracion().get("_perfil", "default"))
+        activo = obtener_perfil_activo()
+        indice = self.combo_perfil.findText(activo)
+        if indice >= 0:
+            self.combo_perfil.setCurrentIndex(indice)
+        self.combo_perfil.blockSignals(False)
+
+    def _cargar_campos(self, cfg=None):
+        cfg = cfg or cargar_configuracion()
+        self.ed_ia.setText(cfg.get("nombre_ia", "Zerai"))
+        self.ed_user.setText(cfg.get("nombre_usuario", ""))
+        self.combo_sexo_ia.setCurrentText(cfg.get("sexo_ia", "Femenino"))
+        self.combo_sexo_user.setCurrentText(cfg.get("sexo_usuario", "Masculino"))
+        self.ed_personalidad.setPlainText(cfg.get("personalidad", ""))
+        self.ed_carpeta.setText(cfg.get("ruta_archivos", ""))
+        self.ed_msg_exito.setText(cfg.get("mensaje_exito", "\u00a1Listo!"))
+        self.ed_msg_bateria.setText(cfg.get("mensaje_bateria", ""))
+        self.ed_msg_record.setText(cfg.get("mensaje_recordatorio", ""))
+        self.ed_palabra.setText(cfg.get("palabra_activacion", ""))
+        self.combo_sens.setCurrentText(cfg.get("sensibilidad_wake", "Media"))
+        self.ck_escucha.blockSignals(True)
+        self.ck_escucha.setChecked(bool(cfg.get("escucha_continua_activa", False)))
+        self.ck_escucha.blockSignals(False)
+        self.combo_voz.blockSignals(True)
+        voz = str(cfg.get("voz_tts", "default"))
+        if self.combo_voz.findText(voz) < 0:
+            self.combo_voz.addItem(voz)
+        self.combo_voz.setCurrentText(voz)
+        self.combo_voz.blockSignals(False)
+        self.sl_voz_velocidad.blockSignals(True)
+        self.sl_voz_tono.blockSignals(True)
+        self.sl_voz_dinamismo.blockSignals(True)
+        self.sl_voz_velocidad.setValue(int(float(cfg.get("voz_velocidad", 1.0)) * 100))
+        self.sl_voz_tono.setValue(int(cfg.get("voz_tono", 0)))
+        self.sl_voz_dinamismo.setValue(int(float(cfg.get("voz_dinamismo", 1.0)) * 100))
+        self.sl_voz_velocidad.blockSignals(False)
+        self.sl_voz_tono.blockSignals(False)
+        self.sl_voz_dinamismo.blockSignals(False)
+        self.slider_avatar.blockSignals(True)
+        self.slider_avatar.setValue(_pct_escala(cfg.get("avatar_escala", 1.0)))
+        self.slider_avatar.blockSignals(False)
+        self.combo_avatar.blockSignals(True)
+        self._recargar_avatares()
+        self.combo_avatar.blockSignals(False)
+        if getattr(self, "_mics_listos", False):
+            self._recargar_mics()
+        else:
+            self.combo_mic.blockSignals(True)
+            mic = str(cfg.get("microfono_nombre") or "Predeterminado del sistema")
+            if self.combo_mic.findText(mic) < 0:
+                self.combo_mic.addItem(mic)
+            self.combo_mic.setCurrentText(mic)
+            self.combo_mic.blockSignals(False)
+        self._recargar_vocab()
+        self._recargar_mem()
+
+    def _cambiar_perfil(self, indice):
+        from model.config_manager import (cargar_configuracion,
+                                          establecer_perfil_activo,
+                                          obtener_perfil_activo)
+        nombre = self.combo_perfil.itemText(indice).strip()
+        if not nombre or nombre == obtener_perfil_activo():
+            return
+        self._guardar_identidad()
+        establecer_perfil_activo(nombre)
+        self._cargar_campos(cargar_configuracion(nombre))
+        self.perfil_cambiado.emit()
 
     def _recargar_avatares(self):
         from pathlib import Path
         raiz = Path(__file__).resolve().parents[1] / "resources" / "avatars"
+        self.combo_avatar.blockSignals(True)
         self.combo_avatar.clear()
         if raiz.is_dir():
             self.combo_avatar.addItems([p.name for p in raiz.iterdir() if p.is_dir()])
         self.combo_avatar.setCurrentText(cargar_configuracion().get("avatar_activo", "Zerai_Mini"))
+        self.combo_avatar.blockSignals(False)
 
     def _nuevo(self):
-        from model.config_manager import crear_perfil
-        crear_perfil("perfil_%d" % (self.combo_perfil.count() + 1))
+        from model.config_manager import (cargar_configuracion, crear_perfil,
+                                          establecer_perfil_activo,
+                                          nombre_perfil_unico)
+        self._guardar_identidad()
+        nombre = nombre_perfil_unico("perfil")
+        crear_perfil(nombre)
+        establecer_perfil_activo(nombre)
         self._recargar_perfiles()
+        self._cargar_campos(cargar_configuracion(nombre))
+        self.perfil_cambiado.emit()
 
     def _duplicar(self):
-        from model.config_manager import crear_perfil
-        crear_perfil(self.combo_perfil.currentText() + "_copia", cargar_configuracion())
+        from model.config_manager import (cargar_configuracion, crear_perfil,
+                                          establecer_perfil_activo,
+                                          nombre_perfil_unico,
+                                          obtener_perfil_activo)
+        actual = obtener_perfil_activo()
+        self._guardar_identidad()
+        nombre = nombre_perfil_unico(f"{actual}_copia")
+        crear_perfil(nombre, cargar_configuracion(actual))
+        establecer_perfil_activo(nombre)
         self._recargar_perfiles()
+        self._cargar_campos(cargar_configuracion(nombre))
+        self.perfil_cambiado.emit()
+
+    def _renombrar(self):
+        from model.config_manager import (cargar_configuracion,
+                                          obtener_perfil_activo,
+                                          renombrar_perfil)
+        actual = obtener_perfil_activo()
+        nuevo, aceptar = QInputDialog.getText(
+            self, "Renombrar perfil", "Nuevo nombre:", text=actual)
+        if not aceptar:
+            return
+        self._guardar_identidad()
+        try:
+            nuevo = renombrar_perfil(actual, nuevo)
+        except Exception as exc:
+            QMessageBox.warning(self, "Renombrar perfil", str(exc))
+            return
+        self._recargar_perfiles()
+        self._cargar_campos(cargar_configuracion(nuevo))
+        self.perfil_cambiado.emit()
 
     def _eliminar(self):
-        from model.config_manager import eliminar_perfil
+        from model.config_manager import cargar_configuracion, eliminar_perfil
         try:
+            self._guardar_identidad()
             eliminar_perfil(self.combo_perfil.currentText())
         except Exception:
             pass
         self._recargar_perfiles()
+        self._cargar_campos(cargar_configuracion())
+        self.perfil_cambiado.emit()
 
     def _avatar(self, nombre):
         cfg = cargar_configuracion()
@@ -709,6 +819,12 @@ class PanelChat(_PanelBase):
         self.btn_separar.clicked.connect(self.separar.emit)
         self.btn_config = M.Orbe("gear", t["orb"], 20)
         self.btn_config.clicked.connect(self.config_api.emit)
+        self.btn_roleplay = M.BotonGel("Roleplay", t["tab"], alto=20, size=10)
+        self.btn_roleplay.setCheckable(True)
+        self.btn_roleplay.setToolTip(
+            "Roleplay: conversaci?n pura sin herramientas ni actividad")
+        self.btn_roleplay.setChecked(bool(cargar_configuracion().get("roleplay_activo", False)))
+        self.btn_roleplay.toggled.connect(self._roleplay_texto)
         for w, tip in ((self.btn_voz, "Voz de Zerai: activar/silenciar"),
                        (self.btn_detener, "Detener generación"),
                        (self.btn_agente, "Mostrar/ocultar panel de pensamiento y actividad"),
@@ -737,7 +853,12 @@ class PanelChat(_PanelBase):
         for w in (self.btn_voz, self.btn_detener, self.btn_agente,
                   self.btn_adjuntar, self.btn_separar, self.btn_config):
             iconos.addWidget(w)
+        iconos.addWidget(self.btn_roleplay)
         iconos.addStretch()
+        self.btn_sesiones = M.BotonGel("Sesiones", t["tab"], alto=20, size=10)
+        self.btn_sesiones.setToolTip("Administrar sesiones guardadas en AppData")
+        self.btn_sesiones.clicked.connect(self._abrir_sesiones)
+        iconos.addWidget(self.btn_sesiones)
         self.lbl_proyecto = QLabel("Proyecto: sin carpeta")
         self.lbl_proyecto.setStyleSheet(
             f"color:{t['texto']};font-size:10px;background:transparent;")
@@ -832,6 +953,10 @@ class PanelChat(_PanelBase):
         self.combo_submodo.setToolTip(
             "Simple: markdown copiable. Constructor: proyecto, herramientas y verificación"
             if permitido else "Constructor local desactivado en Ajustes; usa API o actívalo")
+        self._dialogo_sesiones = None
+
+    def _roleplay_texto(self, activo):
+        self.btn_roleplay.setText("Roleplay ON" if activo else "Roleplay")
 
     def _modo_cambiado(self, *_):
         self._actualizar_submodo()
@@ -991,6 +1116,54 @@ class PanelChat(_PanelBase):
         plan_items = plan.get("items") if isinstance(plan, dict) else plan
         pensamiento = d.get("pensamiento") or d.get("parcial") or ""
         self.panel_agente.cargar_contexto(plan_items, pensamiento, d.get("pendientes"))
+        try:
+            from services.ai_agent import restaurar_historial_sesion
+            restaurar_historial_sesion((d.get("mensajes") or [])[-20:])
+        except Exception:
+            pass
+
+    def _abrir_sesiones(self):
+        try:
+            from view_qt.sesiones_qt import DialogoSesiones
+            if self._dialogo_sesiones is None:
+                self._dialogo_sesiones = DialogoSesiones(self, self._nombre)
+                self._dialogo_sesiones.retomar.connect(self._retomar_desde_ventana)
+                self._dialogo_sesiones.cambiada.connect(self._refrescar_sesiones)
+            self._dialogo_sesiones.show()
+            self._dialogo_sesiones.raise_()
+            self._dialogo_sesiones.activateWindow()
+        except Exception as exc:
+            QMessageBox.warning(self, "Sesiones", f"No pude abrir sesiones: {exc}")
+
+    def _retomar_desde_ventana(self, sid, modo="exacto"):
+        from services.sessions import manager
+        try:
+            d = manager.retomar(sid, modo)
+        except Exception as exc:
+            QMessageBox.warning(self, "Sesiones", f"No pude retomar: {exc}")
+            return
+        if not d:
+            QMessageBox.information(self, "Sesiones", "La sesión ya no existe.")
+            return
+        self._refrescar_sesiones()
+        self.historial.clear()
+        for mensaje in d.get("mensajes") or []:
+            if mensaje.get("rol") == "usuario":
+                self.append_user(mensaje.get("texto", ""))
+            elif mensaje.get("rol") == "ia":
+                self.append_ia(mensaje.get("texto", ""))
+        plan = d.get("plan") or {}
+        plan_items = plan.get("items") if isinstance(plan, dict) else plan
+        pensamiento = d.get("last_thought") or d.get("resumen") or ""
+        pending = (d.get("checkpoint") or {}).get("pendiente")
+        self.panel_agente.cargar_contexto(plan_items, pensamiento, pending)
+        modelo = d.get("mensajes_modelo") if modo == "exacto" else []
+        try:
+            from services.ai_agent import restaurar_historial_sesion
+            restaurar_historial_sesion(modelo or [])
+        except Exception:
+            pass
+        self.lbl_stream.setText(f"Sesión retomada: {d.get('title') or sid}")
 
     def set_traza(self, evento):
         if isinstance(evento, dict) and evento.get("tipo") == "pensamiento":
@@ -1024,6 +1197,7 @@ class PanelChat(_PanelBase):
     def _menu_sup(self):
         m = QMenu(self)
         m.addAction("Acciones avanzadas…", lambda: self.acciones.emit())
+        m.addAction("Administrar sesiones…", self._abrir_sesiones)
         m.addSeparator()
         m.addAction("Nuevo chat", self._nuevo)
         m.addAction("Código simple", lambda: self._elegir_submodo("Simple"))

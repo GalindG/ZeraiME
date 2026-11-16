@@ -31,6 +31,16 @@ def _identidad_windows():
 def main():
     _dpi()
     _identidad_windows()
+    try:
+        from services.sessions import manager as sessions_manager
+        sessions_manager.iniciar()
+    except Exception:
+        pass
+    try:
+        from services.ai_agent import registrar_reescritor_busqueda
+        registrar_reescritor_busqueda()
+    except Exception:
+        pass
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
     from utils.paths_utils import ICONO_APP

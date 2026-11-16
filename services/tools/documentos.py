@@ -167,6 +167,8 @@ def crear_pdf(ruta, titulo="Documento", secciones=None, autor="", portada=True,
                                fontSize=14, alignment=1, spaceAfter=6))
     estilos.add(ParagraphStyle(name="Cuerpo", parent=estilos["BodyText"],
                                fontSize=11, leading=16, spaceAfter=8))
+    estilos.add(ParagraphStyle(name="Tabla", parent=estilos["BodyText"],
+                               fontSize=9, leading=11, spaceAfter=0))
 
     def pie(canvas, doc):
         canvas.saveState()
@@ -192,18 +194,30 @@ def crear_pdf(ruta, titulo="Documento", secciones=None, autor="", portada=True,
                   PageBreak()]
     else:
         flujo += [Paragraph(html.escape(titulo), estilos["Title"]), Spacer(1, 10)]
-    for sec in _secciones(secciones):
-        if not isinstance(sec, dict):
-            flujo.append(Paragraph(html.escape(_texto(sec)), estilos["Cuerpo"]))
-            continue
-        if sec.get("nueva_pagina"):
-            flujo.append(PageBreak())
-        if sec.get("titulo"):
-            flujo.append(Paragraph(html.escape(_texto(sec["titulo"])), estilos["Heading2"]))
+    contenido = _secciones(secciones)
+    from services.tools.graficas import expandir_graficas
+    graficas = expandir_graficas(contenido, destino.parent)
+
+    def _agregar_tabla(filas):
+        columnas = max(1, len(filas[0])) if filas else 1
+        ancho = doc.width / columnas
+        filas = [[Paragraph(html.escape(_texto(c)), estilos["Tabla"])
+                  for c in fila] for fila in filas]
+        if filas:
+            tabla = Table(filas, colWidths=[ancho] * columnas, repeatRows=1)
+            tabla.setStyle(TableStyle([
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.grey),
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e8f2f8")),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ]))
+            flujo.extend([Spacer(1, 6), tabla, Spacer(1, 8)])
+
+    def _agregar_cuerpo(sec):
         for parrafo in _texto(sec.get("texto")).split("\n\n"):
             if parrafo.strip():
-                flujo.append(Paragraph(html.escape(parrafo).replace("\n", "<br/>"),
-                                       estilos["Cuerpo"]))
+                flujo.append(Paragraph(
+                    html.escape(parrafo).replace("\n", "<br/>"),
+                    estilos["Cuerpo"]))
         imagenes_seccion = list(sec.get("imagenes") or [])
         if sec.get("imagen"):
             imagenes_seccion.insert(0, sec["imagen"])
@@ -211,22 +225,49 @@ def crear_pdf(ruta, titulo="Documento", secciones=None, autor="", portada=True,
             ruta_img = imagen.get("ruta") if isinstance(imagen, dict) else imagen
             elemento = _imagen_flujo(ruta_img) if ruta_img else None
             if elemento is not None:
-                flujo += [Spacer(1, 6), elemento, Spacer(1, 6)]
+                flujo.extend([Spacer(1, 6), elemento, Spacer(1, 6)])
+            explicacion = (imagen.get("explicacion")
+                           if isinstance(imagen, dict) else "")
+            if explicacion:
+                flujo.append(Paragraph(html.escape(_texto(explicacion)),
+                                       estilos["Cuerpo"]))
         for item in sec.get("bullets") or []:
-            flujo.append(Paragraph("• " + html.escape(_texto(item)), estilos["Cuerpo"]))
+            flujo.append(Paragraph("• " + html.escape(_texto(item)),
+                                   estilos["Cuerpo"]))
         if sec.get("tabla"):
-            filas = [[html.escape(_texto(c)) for c in fila] for fila in sec["tabla"]]
-            if filas:
-                tabla = Table(filas, repeatRows=1)
-                tabla.setStyle(TableStyle([
-                    ("GRID", (0, 0), (-1, -1), 0.4, colors.grey),
-                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e8f2f8")),
-                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ]))
-                flujo += [Spacer(1, 6), tabla, Spacer(1, 8)]
+            _agregar_tabla(sec["tabla"])
+
+    def _agregar_seccion(sec):
+        if sec.get("nueva_pagina"):
+            flujo.append(PageBreak())
+        if sec.get("titulo"):
+            flujo.append(Paragraph(html.escape(_texto(sec["titulo"])),
+                                   estilos["Heading2"]))
+        _agregar_cuerpo(sec)
+        for sub in sec.get("subsecciones") or []:
+            if not isinstance(sub, dict):
+                continue
+            flujo.append(Paragraph(html.escape(_texto(sub.get("titulo"))),
+                                   estilos["Heading3"]))
+            _agregar_cuerpo(sub)
         flujo.append(Spacer(1, 8))
-    doc.build(flujo, onFirstPage=pie, onLaterPages=pie)
+
+    try:
+        for sec in contenido:
+            if not isinstance(sec, dict):
+                flujo.append(Paragraph(html.escape(_texto(sec)),
+                                       estilos["Cuerpo"]))
+                continue
+            _agregar_seccion(sec)
+        doc.build(flujo, onFirstPage=pie, onLaterPages=pie)
+    finally:
+        for ruta in graficas:
+            try:
+                Path(ruta).unlink(missing_ok=True)
+            except OSError:
+                pass
     return destino
+
 
 
 def crear_documento(tipo, ruta, titulo="Documento", contenido=None, autor="", portada=True):

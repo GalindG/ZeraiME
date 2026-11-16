@@ -53,6 +53,12 @@ DEFAULT_CONFIG = {
     "api_para_reacciones": False,
     "api_para_investigacion": False,
     "tools_activas": True,
+    "roleplay_activo": False,
+    "sessions": {
+        "compress_after_days": 30,
+        "compress_inactive_only": True,
+        "compress_tool_results": True,
+    },
 }
 
 def _sanitizar_nombre(nombre: str) -> str:
@@ -145,6 +151,38 @@ def guardar_configuracion(nueva_configuracion: dict, perfil: str = None) -> None
     a_guardar = {clave: valor for clave, valor in nueva_configuracion.items() if not clave.startswith("_")}
     with open(_ruta_perfil(perfil), "w", encoding="utf-8") as archivo:
         json.dump(a_guardar, archivo, indent=4, ensure_ascii=False)
+
+
+def nombre_perfil_unico(base: str) -> str:
+    nombre = _sanitizar_nombre(base)
+    existentes = set(listar_perfiles())
+    if nombre not in existentes:
+        return nombre
+    for i in range(2, 1000):
+        candidato = f"{nombre}_{i}"
+        if candidato not in existentes:
+            return candidato
+    raise ValueError("No se pudo generar un nombre de perfil \u00fanico")
+
+
+def renombrar_perfil(nombre: str, nuevo_nombre: str) -> str:
+    actual = _sanitizar_nombre(nombre)
+    nuevo = _sanitizar_nombre(nuevo_nombre)
+    if not nuevo_nombre.strip():
+        raise ValueError("El nombre del perfil no puede estar vac\u00edo")
+    if actual == nuevo:
+        return nuevo
+    origen = _ruta_perfil(actual)
+    destino = _ruta_perfil(nuevo)
+    if not os.path.exists(origen):
+        raise FileNotFoundError(f"No existe el perfil {actual}")
+    if os.path.exists(destino):
+        raise FileExistsError(f"Ya existe un perfil llamado {nuevo}")
+    era_activo = obtener_perfil_activo() == actual
+    os.rename(origen, destino)
+    if era_activo:
+        establecer_perfil_activo(nuevo)
+    return nuevo
 
 
 def crear_perfil(nombre: str, basado_en: dict = None) -> dict:

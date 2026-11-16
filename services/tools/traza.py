@@ -54,6 +54,11 @@ class Traza:
                 self._emitir(ev)
             except Exception:
                 pass
+        try:
+            from services.sessions import hooks
+            hooks.evento_actual(tipo, **datos)
+        except Exception:
+            pass
         return ev
 
     # Atajos semánticos para que el bucle no repita strings.
@@ -65,9 +70,15 @@ class Traza:
 
     def tool_fin(self, nombre: str, ok: bool, resultado: str = "", segundos=0.0,
                  paso=None):
-        return self.evento("tool_fin", nombre=nombre, ok=bool(ok),
-                           resultado=(resultado or "")[:3000],
-                           segundos=round(segundos, 2), paso=paso)
+        texto = str(resultado or "")
+        datos = {
+            "resultado": texto[:3000],
+            "segundos": round(segundos, 2),
+            "paso": paso,
+        }
+        if len(texto) > 3000:
+            datos["resultado_completo"] = texto
+        return self.evento("tool_fin", nombre=nombre, ok=bool(ok), **datos)
 
     def diff(self, archivo: str, lineas: list, paso=None):
         return self.evento("diff", archivo=archivo, lineas=lineas or [], paso=paso)

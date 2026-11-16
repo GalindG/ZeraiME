@@ -65,6 +65,36 @@ class ConfigManagerTests(TestCase):
         self.mod.establecer_perfil_activo("Dos")
         self.assertEqual(self.mod.obtener_perfil_activo(), "Dos")
 
+    def test_nombre_perfil_unico_no_sobrescribe(self):
+        self.mod.crear_perfil("ZeraiMini_copia")
+        self.assertEqual(self.mod.nombre_perfil_unico("ZeraiMini_copia"),
+                         "ZeraiMini_copia_2")
+        self.mod.crear_perfil("ZeraiMini_copia_2")
+        self.assertEqual(self.mod.nombre_perfil_unico("ZeraiMini_copia"),
+                         "ZeraiMini_copia_3")
+
+    def test_renombrar_perfil_activo_conserva_contenido(self):
+        self.mod.crear_perfil("Viejo")
+        cfg = self.mod.cargar_configuracion("Viejo")
+        cfg["personalidad"] = "personalidad intacta"
+        self.mod.guardar_configuracion(cfg, "Viejo")
+        self.mod.establecer_perfil_activo("Viejo")
+
+        nuevo = self.mod.renombrar_perfil("Viejo", "Nuevo nombre")
+
+        self.assertEqual(nuevo, "Nuevo_nombre")
+        self.assertEqual(self.mod.obtener_perfil_activo(), "Nuevo_nombre")
+        self.assertNotIn("Viejo", self.mod.listar_perfiles())
+        self.assertEqual(
+            self.mod.cargar_configuracion("Nuevo_nombre")["personalidad"],
+            "personalidad intacta")
+
+    def test_renombrar_perfil_no_sobrescribe_otro(self):
+        self.mod.crear_perfil("Uno")
+        self.mod.crear_perfil("Dos")
+        with self.assertRaises(FileExistsError):
+            self.mod.renombrar_perfil("Uno", "Dos")
+
     def test_crear_perfil_heredando_conserva_datos_del_usuario(self):
         origen = self.mod.cargar_configuracion()
         origen.update({

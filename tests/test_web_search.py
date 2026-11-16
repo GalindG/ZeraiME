@@ -199,6 +199,25 @@ class InvestigacionBusquedaTests(TestCase):
             self.mod._relevancia_simple("juegos goty ganadores",
                                         "recetas de cocina"), 0.0)
 
+    def test_fuente_de_otra_sede_se_descarta(self):
+        self.assertFalse(self.mod._fuente_es_pertinente(
+            "tecnológico de la laguna",
+            "Instituto Tecnológico de Veracruz",
+            "https://example.com/veracruz",
+            "El Tecnológico de Veracruz imparte ingeniería en sistemas."))
+        self.assertTrue(self.mod._fuente_es_pertinente(
+            "tecnológico de la laguna",
+            "Instituto Tecnológico de La Laguna",
+            "https://example.com/laguna",
+            "El Tecnológico de La Laguna se ubica en Torreón, Coahuila."))
+        with patch.object(self.mod, "_LLM_FN",
+                          return_value='{"relevante": false}'):
+            self.assertFalse(self.mod._fuente_es_pertinente(
+                "tecnológico de la laguna",
+                "Instituto Tecnológico de La Laguna",
+                "https://example.com/laguna-otra-cosa",
+                "Texto que menciona la laguna y el tecnológico de forma ambigua."))
+
     def _candidato_once(self, lista, contador):
         def _fn(*a, **k):
             contador["n"] += 1

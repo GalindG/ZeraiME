@@ -1,6 +1,6 @@
 from unittest import TestCase
 
-from services.ai_agent import _es_saludo_simple, extraer_gestos, quitar_gestos
+from services.ai_agent import _parsear_tipo_charla, extraer_gestos, quitar_gestos
 
 
 class GestosTests(TestCase):
@@ -18,8 +18,9 @@ class GestosTests(TestCase):
         self.assertEqual(quitar_gestos("Hola mundo"), "Hola mundo")
 
 
-    def test_reconoce_saludos_simples(self):
-        self.assertTrue(_es_saludo_simple("Hola Zerai, ¿cómo estás?"))
-        self.assertTrue(_es_saludo_simple("Buenos días, ¿qué tal?"))
-        self.assertFalse(_es_saludo_simple("Hola, hazme un PDF de Frutiger Aero"))
-        self.assertFalse(_es_saludo_simple("Hola, busca escritorio.py"))
+    def test_interpreta_clasificacion_semantica(self):
+        self.assertTrue(_parsear_tipo_charla('{"tipo":"charla"}'))
+        self.assertFalse(_parsear_tipo_charla('{"tipo":"peticion"}'))
+        self.assertTrue(_parsear_tipo_charla("La clasificaci?n es charla."))
+        self.assertFalse(_parsear_tipo_charla("La clasificaci?n es peticion."))
+        self.assertIsNone(_parsear_tipo_charla("respuesta inv?lida"))

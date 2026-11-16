@@ -112,7 +112,8 @@ class TestInvestigacionProfunda(unittest.TestCase):
                 patch("model.config_manager.cargar_configuracion",
                       return_value={"modo_api_chat": False}), \
                 patch("services.web_search.obtener_investigacion_profunda",
-                      return_value={"ok": True, "fuentes": fuentes}) as profunda:
+                      return_value={"ok": True, "fuentes": fuentes}) as profunda, \
+                patch.object(inv, "buscar_resumen_google", return_value=""):
             texto = inv.investigar("leyend of zelda ocarina of time",
                                    profundidad="rapida")
         self.assertIn("[1] The Legend of Zelda: Ocarina of Time", texto)
@@ -122,8 +123,10 @@ class TestInvestigacionProfunda(unittest.TestCase):
         self.assertEqual(profunda.call_args.args[0],
                          "The Legend of Zelda: Ocarina of Time")
         extra = profunda.call_args.kwargs["consultas_extra"]
-        self.assertTrue(any("noticias" in q for q, _, _ in extra))
-        self.assertTrue(any("remake" in q for q, _, _ in extra))
+        self.assertFalse(any("noticias" in q for q, _, _ in extra))
+        self.assertFalse(any("2 semanas" in q for q, _, _ in extra))
+        self.assertFalse(any("remake" in q for q, _, _ in extra))
+        self.assertFalse(any("novedades" in q for q, _, _ in extra))
         self.assertFalse(any("news" in q for q, _, _ in extra))
         self.assertFalse(any(cat == "tema_en" for _, _, cat in extra))
         self.assertFalse(profunda.call_args.kwargs["permitir_ingles"])
@@ -134,18 +137,97 @@ class TestInvestigacionProfunda(unittest.TestCase):
                 patch("model.config_manager.cargar_configuracion",
                       return_value={"modo_api_chat": True}), \
                 patch("services.web_search.obtener_investigacion_profunda",
-                      return_value={"ok": True, "fuentes": []}) as profunda:
+                      return_value={"ok": True, "fuentes": []}) as profunda, \
+                patch.object(inv, "buscar_resumen_google", return_value=""):
             inv.investigar("Zelda", profundidad="rapida")
         extra = profunda.call_args.kwargs["consultas_extra"]
         self.assertTrue(profunda.call_args.kwargs["permitir_ingles"])
-        self.assertTrue(any("news" in q for q, _, _ in extra))
-        self.assertTrue(any(cat == "tema_en" for _, _, cat in extra))
+        self.assertFalse(any("news" in q for q, _, _ in extra))
+        self.assertFalse(any(cat == "tema_en" for _, _, cat in extra))
 
     def test_consultas_recientes_incluyen_ingles_solo_en_api(self):
         local = inv._consultas_recientes("Zelda", False)
         api = inv._consultas_recientes("Zelda", True)
         self.assertFalse(any("news" in q for q, _, _ in local))
         self.assertTrue(any("news" in q for q, _, _ in api))
+
+    def test_consultas_recientes_no_hardcodean_remakes(self):
+        extra = inv._consultas_recientes("Zelda", False)
+        self.assertFalse(any("remake" in q for q, _, _ in extra))
+        self.assertFalse(any("novedades" in q for q, _, _ in extra))
+        self.assertTrue(any("2 semanas" in q for q, _, _ in extra))
+
+    def test_consultas_solicitadas_por_el_usuario(self):
+        extra = inv._consultas_solicitadas(
+            "Instituto Tecnológico de La Laguna",
+            "busca qué carreras ofrecen e incluye historia e instalaciones")
+        consultas = [q for q, _, _ in extra]
+        self.assertTrue(any("carreras" in q for q in consultas))
+        self.assertTrue(any("historia" in q for q in consultas))
+        self.assertTrue(any("instalaciones" in q for q in consultas))
+
+    def test_completa_con_resumen_google_si_falta_un_tema(self):
+        resultado = {
+            "ok": True,
+            "fuentes": [{
+                "titulo": "Instituto Tecnológico de La Laguna",
+                "url": "https://example.com/itl",
+                "fragmento": "El ITL es una institución pública de Torreón.",
+                "categoria": "tema",
+                "score": 1.0,
+            }],
+        }
+        with patch.object(inv, "buscar_resumen_google",
+                          return_value="Carreras: Ingeniería Industrial, "
+                                       "Ingeniería en Sistemas."):
+            inv._completar_con_google_ai(
+                resultado, "Instituto Tecnológico de La Laguna",
+                "busca qué carreras ofrecen", lambda _: None)
+        self.assertTrue(any("Google IA" in f.get("titulo", "")
+                            for f in resultado["fuentes"]))
+        self.assertTrue(any("Ingeniería Industrial" in f.get("fragmento", "")
+                            for f in resultado["fuentes"]))
+
+    def test_no_consulta_google_si_el_tema_ya_esta_cubierto(self):
+        resultado = {
+            "ok": True,
+            "fuentes": [{
+                "titulo": "Oferta educativa",
+                "url": "https://example.com/oferta",
+                "fragmento": "Carreras: Licenciatura en Administración, "
+                             "Ingeniería Industrial, Ingeniería en Sistemas, "
+                             "Ingeniería Mecánica e Ingeniería Electrónica.",
+                "categoria": "tema",
+                "score": 1.0,
+            }],
+        }
+        with patch.object(inv, "buscar_resumen_google") as buscar:
+            inv._completar_con_google_ai(
+                resultado, "Instituto Tecnológico de La Laguna",
+                "busca qué carreras ofrecen", lambda _: None)
+        buscar.assert_not_called()
+
+    def test_investigar_agrega_carreras_del_resumen_google(self):
+        fuentes = [{
+            "titulo": "Instituto Tecnológico de La Laguna",
+            "url": "https://example.com/itl",
+            "fragmento": "Institución pública de Torreón.",
+            "categoria": "tema", "score": 1.0,
+        }]
+        with patch("services.entidades.canonicalizar_tema",
+                   return_value="Instituto Tecnológico de La Laguna"), \
+                patch("model.config_manager.cargar_configuracion",
+                      return_value={"modo_api_chat": False}), \
+                patch("services.web_search.obtener_investigacion_profunda",
+                      return_value={"ok": True, "fuentes": fuentes}), \
+                patch.object(inv, "buscar_resumen_google",
+                             return_value="Carreras: Ingeniería Industrial."):
+            texto = inv.investigar(
+                "Instituto Tecnológico de La Laguna",
+                profundidad="rapida",
+                instruccion="busca qué carreras ofrecen")
+        self.assertIn("Resumen de Google IA", texto)
+        self.assertIn("Ingeniería Industrial", texto)
 
     def test_formatear_profundo_separa_tema_y_noticias(self):
         fuentes = [

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import threading
@@ -83,8 +84,12 @@ def _limpiar_tema(texto):
     s = re.sub(r"\s+(?:en|sobre)\s+(?:mi|el)\s+escritorio\b.*$", "",
                s, flags=re.IGNORECASE)
     s = re.sub(r"\s+(?:en|al)\s+desktop\b.*$", "", s, flags=re.IGNORECASE)
-    s = re.sub(r"\s+(?:por\s+favor|porfa|porfavor)\b.*$", "",
-               s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+(?:por\s+favor|porfa|porfavor)\b.*$", "", s,
+               flags=re.IGNORECASE)
+    s = re.split(
+        r"(?i)\b(?:pon|ponlo|ponla|poner|guardar|guarda|crear|crea|"
+        r"hacer|hazme|pdf|portada|escritorio|porfa|por\s+favor)\b",
+        s, maxsplit=1)[0]
     s = re.sub(r"\s+", " ", s).strip(" \t\r\n.,;:¡!¿?\"'")
     if len(s) > 180:
         s = s[:180].rsplit(" ", 1)[0].strip()
@@ -116,6 +121,71 @@ def _extraer_tema(mensaje):
         r"^(?:una\s+)?investigaci[oó]n\s+(?:y\s+)?", "", tema, flags=re.IGNORECASE)
     tema = re.sub(r"^(?:de|del|sobre)\s+", "", tema, flags=re.IGNORECASE)
     return _limpiar_tema(tema)
+
+
+def _detectar_estructura(texto):
+    bajo = _normalizar(texto)
+    secciones = [
+        ("Portada", r"\bportada\b"),
+        ("Introducción", r"\bintroduccion\b"),
+        ("Objetivos", r"\bobjetivos?\b"),
+        ("Marco teórico", r"\bmarco\s+teorico\b"),
+        ("Metodología", r"\bmetodologia\b"),
+        ("Desarrollo", r"\bdesarrollo\b"),
+        ("Resultados", r"\bresultados?\b"),
+        ("Discusión", r"\bdiscusion\b"),
+        ("Conclusión", r"\bconclusion(?:es)?\b"),
+        ("Bibliografía", r"\bbibliografia\b|\breferencias\b"),
+        ("Anexos", r"\banexos?\b"),
+    ]
+    encontradas = []
+    vistos = set()
+    for titulo, patron in secciones:
+        m = re.search(patron, bajo)
+        if m and titulo not in vistos:
+            encontradas.append((m.start(), titulo))
+            vistos.add(titulo)
+    encontradas.sort(key=lambda item: item[0])
+    titulos = [titulo for _, titulo in encontradas]
+    destinos = []
+    for m in re.finditer(
+            r"\bimagen(?:es)?\s+(?:en|dentro\s+de|despues\s+de|antes\s+de|"
+            r"al\s+final\s+de)\s+(?:el|la|los|las)?\s*"
+            r"(marco\s+teorico|introduccion|desarrollo|resultados|"
+            r"discusion|conclusion|metodologia|objetivos)\b", bajo):
+        destino = m.group(1).replace("teorico", "teórico")
+        destino = destino[:1].upper() + destino[1:]
+        if destino not in destinos:
+            destinos.append(destino)
+    temas = []
+    for tema, patron in (
+            ("carreras", r"\bcarreras?\b|\boferta\s+educativa\b"),
+            ("historia", r"\bhistoria\b"),
+            ("misión y visión", r"\bmision\b|\bvision\b"),
+            ("instalaciones", r"\binstalaciones\b"),
+            ("contacto", r"\bcontacto\b|\bubicacion\b"),
+            ("servicios", r"\bservicios\b")):
+        if re.search(patron, bajo) and tema not in temas:
+            temas.append(tema)
+    redactar = bool(re.search(
+        r"\b(?:bastante|mucha|completa|detallada|amplia)\s+informacion\b|"
+        r"\b(?:busca|incluye|incluir|agrega|anade|habla\s+de|escribe\s+sobre|"
+        r"que\s+carreras|oferta\s+educativa|carreras|historia|mision|vision|"
+        r"instalaciones|contacto|servicios)\b", bajo))
+    return {
+        "pedida": bool(titulos),
+        "redactar": redactar,
+        "portada": "Portada" in titulos,
+        "secciones": [t for t in titulos if t != "Portada"],
+        "temas": temas,
+        "tablas": bool(re.search(r"\btablas?\b", bajo)),
+        "imagenes": bool(re.search(r"\bimagen(?:es)?\b", bajo)),
+        "explicar_imagenes": bool(re.search(
+            r"\bimagen(?:es)?\b.*\b(?:explica|explicar|descripcion|describir)\b|"
+            r"\b(?:explica|explicar|descripcion|describir)\b.*\bimagen(?:es)?\b",
+            bajo)),
+        "imagenes_en": destinos,
+    }
 
 
 def detectar_tarea_investigacion_pdf(mensaje, permitir_sin_investigacion=False):
@@ -155,14 +225,20 @@ def detectar_tarea_investigacion_pdf(mensaje, permitir_sin_investigacion=False):
         return None
     autor = ""
     m = re.search(
-        r"(?:mi\s+)?nombre(?:\s+en\s+la\s+portada)?\s*:\s*"
-        r"(?P<autor>.+?)(?=\s+y\s+mi\s+(?:n[uú]mero|numero)|$)",
+        r"(?:mi\s+)?nombre(?:\s+(?:en\s+la\s+portada|al\s+documento|"
+        r"en\s+el\s+documento))?\s*:?\s*"
+        r"(?P<autor>.+?)"
+        r"(?=\s*,?\s*(?:y\s+)?(?:mi\s+)?(?:n[uú]mero|numero)\s+de\s+control|"
+        r"\s*,?\s*porfa\b|\s*$)",
         texto, re.IGNORECASE)
     if m:
         autor = _limpiar_tema(m.group("autor"))
+        autor = re.sub(r"\s*[,;]\s*$", "", autor).strip()
+        autor = re.sub(r"^(?:,?\s*(?:que\s+es|es|soy)\s+)", "", autor,
+                       flags=re.IGNORECASE).strip()
     control = ""
     m = re.search(
-        r"(?:mi\s+)?(?:n[uú]mero|numero)\s+de\s+control\s*:\s*"
+        r"(?:mi\s+)?(?:n[uú]mero|numero)\s+de\s+control\s*:?\s*"
         r"(?P<control>[A-Za-z0-9-]+)", texto, re.IGNORECASE)
     if m:
         control = m.group("control")
@@ -179,6 +255,8 @@ def detectar_tarea_investigacion_pdf(mensaje, permitir_sin_investigacion=False):
         "formato_apa": bool(re.search(r"\bapa\s*7?\b", bajo)),
         "imagen_portada": bool(re.search(
             r"\bportada\b.*\bimagen\b|\bimagen\b.*\bportada\b", bajo)),
+        "instruccion": texto,
+        "estructura": _detectar_estructura(texto),
     }
 
 
@@ -247,19 +325,52 @@ def _leyenda_imagen(ruta):
     return nombre[:1].upper() + nombre[1:] if nombre else ""
 
 
-def _insertar_imagenes(secciones, imagenes):
+def _explicar_imagen(ruta):
+    try:
+        from model.config_manager import cargar_configuracion
+        from services import image_vision as iv
+        config = cargar_configuracion()
+        perfil = iv.preparar_vision("chat", bool(config.get("modo_api_chat")))
+        return iv.analizar_imagen_elegida(
+            str(ruta),
+            "Describe brevemente qué muestra la imagen y qué aporta al tema del documento.",
+            perfil)
+    except Exception:
+        return ""
+
+
+def _insertar_imagenes(secciones, imagenes, estructura=None):
+    estructura = estructura or {}
     destinos = [s for s in secciones
-                if s.get("titulo") not in ("Introducción", "Bibliografía")]
+                if _normalizar(s.get("titulo") or "") not in (
+                    "bibliografia", "referencias")]
+    pedidos = [p for p in estructura.get("imagenes_en") or [] if p]
     if not destinos:
         destino = {"titulo": "Imágenes", "texto": ""}
         secciones.append(destino)
         destinos.append(destino)
     for i, ruta in enumerate(imagenes):
-        destino = destinos[i % len(destinos)]
-        destino.setdefault("imagenes", []).append({
+        destino = None
+        if pedidos:
+            pedido = _normalizar(pedidos[i % len(pedidos)])
+            destino = next(
+                (s for s in destinos
+                 if pedido and pedido in _normalizar(s.get("titulo") or "")),
+                None)
+        if destino is None:
+            candidatos = [s for s in destinos
+                          if _normalizar(s.get("titulo") or "") != "introduccion"] \
+                or destinos
+            destino = candidatos[i % len(candidatos)]
+        entrada = {
             "ruta": ruta,
             "leyenda": _leyenda_imagen(ruta),
-        })
+        }
+        if estructura.get("explicar_imagenes"):
+            explicacion = _explicar_imagen(ruta)
+            if explicacion:
+                entrada["explicacion"] = explicacion
+        destino.setdefault("imagenes", []).append(entrada)
 
 
 def detectar_tarea_documento_imagen(mensaje):
@@ -365,6 +476,440 @@ def _secciones_investigacion(investigacion, tema):
         referencias = list(fuentes)
     if referencias:
         secciones.append({"titulo": "Bibliografía", "bullets": referencias})
+    return secciones, fuentes
+
+
+def _referencias_investigacion(investigacion):
+    refs = []
+    patron = re.compile(
+        r"\[(\d+)\]\s*(.*?)\nURL:\s*(\S+)", re.DOTALL)
+    for m in patron.finditer(str(investigacion or "")):
+        titulo = (m.group(2) or "").strip().splitlines()[0]
+        url = (m.group(3) or "").strip()
+        ref = f"{titulo or url}. {url}"
+        if ref not in refs:
+            refs.append(ref)
+    return refs
+
+
+def _perfil_redaccion():
+    try:
+        from model.provider_config import api_disponible, obtener_config_api
+        for rol in ("chat", "codigo"):
+            perfil = obtener_config_api(rol)
+            if api_disponible(perfil):
+                return perfil
+    except Exception:
+        pass
+    return None
+
+
+def _parsear_json_documento(texto):
+    texto = str(texto or "").strip()
+    texto = re.sub(r"^```(?:json)?\s*", "", texto, flags=re.I)
+    texto = re.sub(r"\s*```$", "", texto)
+    inicio = texto.find("{")
+    fin = texto.rfind("}")
+    if inicio < 0 or fin <= inicio:
+        return None
+    try:
+        datos = json.loads(texto[inicio:fin + 1])
+    except (TypeError, ValueError):
+        return None
+    return datos if isinstance(datos, dict) else None
+
+
+def _titulo_es_fuente(titulo):
+    normalizado = _normalizar(titulo)
+    return bool(re.match(
+        r"^(?:fuente|noticia|source|article)\s*(?:\d+\b|:)", normalizado))
+
+
+def _normalizar_tabla(tabla):
+    if not isinstance(tabla, list) or len(tabla) < 2:
+        return None
+    filas = []
+    ancho = 0
+    for fila in tabla:
+        if not isinstance(fila, list):
+            return None
+        celdas = [str(celda).strip() for celda in fila]
+        if len(celdas) < 2 or not any(celdas):
+            return None
+        if not ancho:
+            ancho = len(celdas)
+        if len(celdas) != ancho:
+            return None
+        filas.append(celdas)
+    return filas if len(filas) >= 2 else None
+
+
+def _normalizar_grafica(grafica):
+    if not isinstance(grafica, dict):
+        return None
+    etiquetas = grafica.get("etiquetas") or grafica.get("labels")
+    valores = grafica.get("valores") or grafica.get("values")
+    if not isinstance(etiquetas, list) or not isinstance(valores, list):
+        return None
+    if not (2 <= len(etiquetas) <= 12) or len(etiquetas) != len(valores):
+        return None
+    etiquetas_limpias = [str(e).strip() for e in etiquetas]
+    if not all(etiquetas_limpias):
+        return None
+    numeros = []
+    for valor in valores:
+        try:
+            numero = float(str(valor).replace(",", "."))
+        except (TypeError, ValueError):
+            return None
+        if numero != numero or numero in (float("inf"), float("-inf")):
+            return None
+        numeros.append(numero)
+    return {
+        "titulo": str(grafica.get("titulo") or grafica.get("title") or "").strip(),
+        "etiquetas": etiquetas_limpias,
+        "valores": numeros,
+        "unidad": str(grafica.get("unidad") or "").strip(),
+        "fuente": str(grafica.get("fuente") or "").strip(),
+    }
+
+
+def _normalizar_subseccion(item):
+    if not isinstance(item, dict):
+        return None
+    titulo = str(item.get("titulo") or item.get("title") or "").strip()
+    if not titulo or _normalizar(titulo) == "portada" or _titulo_es_fuente(titulo):
+        return None
+    texto = _limpiar_texto(item.get("texto") or item.get("text") or "")
+    bullets = item.get("bullets")
+    bullets = [str(b).strip() for b in bullets if str(b).strip()] \
+        if isinstance(bullets, list) else []
+    tabla = _normalizar_tabla(item.get("tabla") or item.get("table"))
+    grafica = _normalizar_grafica(item.get("grafica") or item.get("chart"))
+    if not texto and not bullets and not tabla and not grafica:
+        return None
+    subseccion = {"titulo": titulo[:160]}
+    if texto:
+        subseccion["texto"] = texto
+    if bullets:
+        subseccion["bullets"] = bullets
+    if tabla:
+        subseccion["tabla"] = tabla
+    if grafica:
+        subseccion["grafica"] = grafica
+    return subseccion
+
+
+def _normalizar_seccion(item):
+    if not isinstance(item, dict):
+        return None
+    titulo = str(item.get("titulo") or item.get("title") or "").strip()
+    if not titulo or _normalizar(titulo) == "portada" or _titulo_es_fuente(titulo):
+        return None
+    texto = _limpiar_texto(item.get("texto") or item.get("text") or "")
+    subsecciones = []
+    for sub in item.get("subsecciones") or item.get("subsections") or []:
+        normalizada = _normalizar_subseccion(sub)
+        if normalizada:
+            subsecciones.append(normalizada)
+    bullets = item.get("bullets")
+    bullets = [str(b).strip() for b in bullets if str(b).strip()] \
+        if isinstance(bullets, list) else []
+    tabla = _normalizar_tabla(item.get("tabla") or item.get("table"))
+    grafica = _normalizar_grafica(item.get("grafica") or item.get("chart"))
+    if not texto and not bullets and not tabla and not grafica and not subsecciones:
+        return None
+    seccion = {"titulo": titulo[:160]}
+    if texto:
+        seccion["texto"] = texto
+    if bullets:
+        seccion["bullets"] = bullets
+    if tabla:
+        seccion["tabla"] = tabla
+    if grafica:
+        seccion["grafica"] = grafica
+    if subsecciones:
+        seccion["subsecciones"] = subsecciones
+    return seccion
+
+
+def _titulo_limpio(tema, instruccion=""):
+    texto = _limpiar_tema(tema or "")
+    texto = re.sub(r"^(?:por\s+qu\w*|porque|como|c\w*mo|cu\w*l|que)\s+",
+                   "", texto, flags=re.IGNORECASE)
+    texto = re.split(
+        r"(?i)\b(?:pon|ponlo|ponla|guarda|guardar|crea|crear|hazme|hacer|"
+        r"pdf|portada|escritorio|porfa|por\s+favor)\b", texto, maxsplit=1)[0]
+    texto = re.sub(r"\s+", " ", texto).strip(" .,;:-")
+    if not texto:
+        texto = "Investigacion"
+    palabras = texto.split()
+    texto = " ".join(palabras[:12]).strip()
+    return texto[:1].upper() + texto[1:] if texto else "Investigacion"
+
+
+def _titulo_final(tema, instruccion, investigacion):
+    """Genera un titulo editorial a partir de las fuentes, no del prompt."""
+    perfil = _perfil_redaccion()
+    if not perfil:
+        return ""
+    modelo = perfil.get("modelo_chat") or perfil.get("modelo_codigo")
+    if not modelo:
+        return ""
+    try:
+        from services.api_client import ClienteAPIOnline
+        cliente = ClienteAPIOnline(
+            api_key=perfil.get("api_key", ""),
+            base_url=perfil.get("base_url", ""), modelo=modelo,
+            temperature=0.2, max_tokens=120, timeout=60,
+            token_param=perfil.get("token_param", "max_tokens"),
+            context_window=int(perfil.get("context_window") or 32768),
+            rol="chat")
+        material = str(investigacion or "")[:6000]
+        respuesta = cliente.invoke([
+            {"role": "system", "content": (
+                "Eres editor de documentos. Crea un titulo breve y especifico "
+                "para el informe, basado en el contenido investigado. No copies "
+                "la peticion del usuario, no incluyas instrucciones de entrega, "
+                "nombres de personas, 'PDF', 'escritorio', 'porfa' ni el formato. "
+                "Devuelve solo el titulo, sin comillas ni explicacion.")},
+            {"role": "user", "content": (
+                f"Tema: {tema}\nPeticion: {str(instruccion or '')[:1200]}\n\n"
+                f"Material investigado:\n{material}")},
+        ])
+        titulo = str(getattr(respuesta, "content", respuesta) or "").strip()
+        titulo = titulo.splitlines()[0].strip().strip('"\'` ')
+        titulo = re.sub(r"^#+\s*", "", titulo).strip()
+        bajo = _normalizar(titulo)
+        prohibidos = ("pon el pdf", "porfa", "escritorio", "numero de control",
+                      "nombre en la portada")
+        if (not titulo or len(titulo) > 120 or len(titulo.split()) > 14
+                or any(p in bajo for p in prohibidos)
+                or bajo.endswith(" pdf")):
+            return ""
+        return titulo
+    except Exception:
+        return ""
+
+
+def _secciones_con_llm(tema, instruccion, estructura, investigacion):
+    perfil = _perfil_redaccion()
+    if not perfil:
+        return None
+    modelo = perfil.get("modelo_chat") or perfil.get("modelo_codigo")
+    if not modelo:
+        return None
+    try:
+        from services.api_client import ClienteAPIOnline
+        cliente = ClienteAPIOnline(
+            api_key=perfil.get("api_key", ""),
+            base_url=perfil.get("base_url", ""),
+            modelo=modelo,
+            temperature=0.25,
+            max_tokens=min(16000, int(perfil.get("max_tokens") or 8192)),
+            timeout=180,
+            token_param=perfil.get("token_param", "max_tokens"),
+            context_window=int(perfil.get("context_window") or 32768),
+            rol="chat",
+        )
+        estructura_txt = "\n".join(
+            f"- {titulo}" for titulo in (estructura or {}).get("secciones") or [])
+        temas_txt = ", ".join((estructura or {}).get("temas") or [])
+        material = str(investigacion or "")[:24000]
+        sistema = (
+            "Eres un redactor académico y verificador de fuentes. Escribes "
+            "documentos claros usando SOLO el material aportado. No inventas "
+            "datos, URLs, fechas, cifras ni citas. Manten el idioma de la "
+            "peticion del usuario y redacta en tercera persona. Si una fuente no corresponde "
+            "exactamente al tema o a la entidad/ubicación solicitada, la "
+            "descartas. Devuelves JSON válido."
+        )
+        usuario = (
+            f"Tema solicitado: {tema}\n"
+            f"Petición completa del usuario: {instruccion or tema}\n\n"
+            "Estructura solicitada (respeta el orden y los títulos; si está "
+            "vacía diseña tú la estructura más adecuada para la petición, sin "
+            "plantilla fija):\n"
+            f"{estructura_txt or '(libre)'}\n\n"
+            f"Contenido que el usuario pidió incluir: "
+            f"{temas_txt or '(decide tú lo relevante)'}\n\n"
+            "Reglas de contenido:\n"
+            "1. Antes de usar una fuente, comprueba que sea del mismo tema y de "
+            "la misma institución, ciudad o persona. Descarta homónimos y otras "
+            "sedes (por ejemplo, no mezcles Tecnológico de La Laguna con "
+            "Tecnológico de Veracruz).\n"
+            "2. No rellenes con información general ni con fuentes dudosas.\n"
+            "3. Las noticias recientes de las últimas dos semanas solo se usan "
+            "si son relevantes. En temas físicos, técnicos, científicos o "
+            "legales, úsalas únicamente si aportan un cambio importante; no las "
+            "incluyas como relleno.\n"
+            "4. Respeta las peticiones del usuario sobre portada, marco "
+            "teórico, imágenes, explicaciones de imágenes, tablas, orden de "
+            "secciones y bibliografía.\n"
+            "5. Si el usuario pide bastante información, desarrolla el tema a "
+            "fondo y organiza secciones completas; no te limites a copiar "
+            "fragmentos de las fuentes.\n"
+            "6. Redacta con tus propias palabras; puedes sintetizar y ordenar, "
+            "pero no inventes datos ni atribuyas afirmaciones a una fuente que "
+            "no las contiene.\n"
+            "7. La bibliografía debe usar solo URLs presentes en el material.\n"
+            "8. Todo el documento debe estar escrito en el mismo idioma de la "
+            "petición completa del usuario. Si una fuente está en otro idioma, "
+            "traduce y parafrasea su contenido; no dejes titulares, frases ni "
+            "párrafos en el idioma original.\n"
+            "9. Crea tú todos los títulos de las secciones. No uses como título "
+            "la primera frase o línea del texto, el titular de la fuente ni un "
+            "fragmento copiado. El título debe describir el contenido con tus "
+            "propias palabras.\n"
+            "10. Redacta como documento expositivo en tercera persona. No "
+            "incorpores testimonios en primera persona, opiniones de empleados, "
+            "blogueros o usuarios como si fueran texto propio. Si una cita "
+            "textual fuera imprescindible, ponla entre comillas y añade el autor "
+            "o la fuente entre paréntesis; si no es imprescindible, "
+            "parafraséala o descártala.\n"
+            "11. No copies menús, navegación, avisos legales, datos bursátiles "
+            "en bruto ni fragmentos de páginas. Sintetiza y redacta.\n"
+            "12. Organiza el documento por temas y subtemas, nunca por fuentes. "
+            "No crees secciones llamadas 'Fuente 1', 'Noticia 2', 'Fuente: ...' "
+            "ni uses la URL o el nombre del sitio como título. Las fuentes se "
+            "integran en el texto y se ordenan en la bibliografía final.\n"
+            "13. Cada sección debe funcionar como un apartado de informe: "
+            "párrafo introductorio, desarrollo analítico y, si hay varios "
+            "aspectos, subsecciones. No unas párrafos de distintas fuentes sin "
+            "transición ni repitas la misma idea en secciones distintas.\n"
+            "14. Integra la evidencia en la narración: menciona la fuente en el "
+            "texto (por ejemplo, 'según el portal institucional' o "
+            "'(Autor, año)') y remite a la bibliografía. No pongas bloques de "
+            "'Fuente 1: texto'.\n"
+            "15. Usa listas con viñetas para enumeraciones y tablas comparativas "
+            "cuando compares conceptos, opciones, periodos, características o "
+            "cifras. Las tablas deben tener encabezados y datos del material.\n"
+            "16. Incluye una gráfica solo si hay datos numéricos comparables. "
+            "Debe tener título, etiquetas, valores, unidad y fuente; no inventes "
+            "cifras ni proporciones. Si no hay datos, usa una tabla o texto y "
+            "omite la gráfica.\n"
+            "17. La estructura global debe tener introducción, cuerpo temático "
+            "con subsecciones, síntesis o conclusión y bibliografía. No dejes "
+            "secciones vacías ni conviertas el documento en un volcado de "
+            "fuentes.\n"
+            "18. Si el material contiene un resumen de Google IA, usalo como "
+            "fuente principal. No escribas una seccion sobre falta de fuentes "
+            "ni limites el documento si hay contenido util en el material. Si "
+            "hay evidencia parcial, redacta lo verificado sin inventar y sin "
+            "declarar que la investigacion fue imposible.\n"
+            "19. Antes de responder, revisa el JSON completo: mismo idioma que "
+            "la petición, títulos originales, sin primera persona cruda, sin "
+            "secciones 'Fuente N' o 'Noticia N', sin frases en otro idioma y "
+            "con bibliografía. Si algo falla, corrígelo antes de devolverlo.\n\n"
+            "Devuelve SOLO este JSON:\n"
+            '{"secciones":[{"titulo":"...","texto":"...",'
+            '"bullets":["..."],"tabla":[["celda","celda"]],'
+            '"subsecciones":[{"titulo":"...","texto":"...",'
+            '"bullets":["..."],"tabla":[["celda","celda"]]}],'
+            '"grafica":{"titulo":"...","etiquetas":["..."],"valores":[0],'
+            '"unidad":"...","fuente":"..."}}],'
+            '"bibliografia":[{"titulo":"...","url":"..."}]}\n\n'
+            "MATERIAL DE FUENTES:\n" + material
+        )
+        respuesta = cliente.invoke([
+            {"role": "system", "content": sistema},
+            {"role": "user", "content": usuario},
+        ])
+        datos = _parsear_json_documento(getattr(respuesta, "content", respuesta))
+        if not datos:
+            return None
+        secciones = []
+        for item in datos.get("secciones") or datos.get("sections") or []:
+            seccion = _normalizar_seccion(item)
+            if seccion:
+                secciones.append(seccion)
+        if not secciones:
+            return None
+        bibliografia = []
+        for item in datos.get("bibliografia") or datos.get("bibliography") or []:
+            if isinstance(item, dict):
+                titulo = str(item.get("titulo") or item.get("title") or "").strip()
+                url = str(item.get("url") or "").strip()
+                if url:
+                    bibliografia.append(f"{titulo + '. ' if titulo else ''}{url}")
+            elif str(item).strip():
+                bibliografia.append(str(item).strip())
+        return secciones, bibliografia
+    except Exception as exc:
+        print(f"[DOCUMENTO] Síntesis con IA no disponible: {type(exc).__name__}")
+        return None
+
+
+def _titulos_temas(estructura):
+    mapa = {
+        "carreras": "Carreras ofrecidas",
+        "historia": "Historia",
+        "instalaciones": "Instalaciones",
+        "servicios": "Servicios",
+        "misión y visión": "Misión y visión",
+        "contacto": "Contacto y ubicación",
+    }
+    return [mapa.get(tema, str(tema).capitalize())
+            for tema in (estructura or {}).get("temas") or []]
+
+
+def _reorganizar_secciones(secciones, tema, estructura, fuentes):
+    pedidas = [t for t in (estructura or {}).get("secciones") or []
+               if _normalizar(t) not in ("bibliografia", "referencias")
+               and not _titulo_es_fuente(t)]
+    if not pedidas:
+        pedidas = ["Introducción"]
+        for titulo in _titulos_temas(estructura):
+            if titulo not in pedidas:
+                pedidas.append(titulo)
+        pedidas.extend(["Desarrollo", "Conclusión"])
+    if not pedidas:
+        return secciones, fuentes
+    textos = [_limpiar_texto(s.get("texto") or "")[:2600]
+              for s in secciones
+              if s.get("texto") and _normalizar(s.get("titulo") or "") not in (
+                  "introduccion", "bibliografia")]
+    nuevas = []
+    for i, titulo in enumerate(pedidas):
+        if _normalizar(titulo) == "introduccion":
+            cuerpo = (f"Este documento presenta una investigación sobre {tema}. "
+                      "La información se organiza según la estructura solicitada.")
+            if textos:
+                cuerpo += "\n\n" + textos[0]
+        elif _normalizar(titulo) == "conclusion":
+            base = "Con base en la información recopilada, "
+            cuerpo = (base + (textos[-1] if textos else
+                              f"se presenta el tema {tema} con los datos disponibles."))
+        elif "carrera" in _normalizar(titulo):
+            candidatos = [t for t in textos
+                          if re.search(r"\b(carrera|ingenier|licenciatura|"
+                                       r"posgrado|maestria|doctorado)\b",
+                                       _normalizar(t))]
+            cuerpo = "\n\n".join(candidatos[:2]) if candidatos else (
+                "\n\n".join(textos[:2]) if textos else
+                f"No se encontró un listado completo de carreras de {tema}.")
+        elif textos:
+            inicio = i % len(textos)
+            cuerpo = "\n\n".join(textos[inicio:inicio + 2])
+        else:
+            cuerpo = f"Información disponible sobre {tema}."
+        nuevas.append({"titulo": titulo, "texto": cuerpo})
+    return nuevas, fuentes
+
+
+def _secciones_documento(investigacion, tema, instruccion, estructura):
+    secciones, fuentes = _secciones_investigacion(investigacion, tema)
+    sintetizadas = _secciones_con_llm(tema, instruccion, estructura, investigacion)
+    if sintetizadas:
+        secciones, bibliografia = sintetizadas
+    else:
+        secciones, fuentes = _reorganizar_secciones(
+            secciones, tema, estructura, fuentes)
+        bibliografia = _referencias_investigacion(investigacion)
+    if bibliografia and not any(
+            _normalizar(s.get("titulo") or "") in (
+                "bibliografia", "referencias") for s in secciones):
+        secciones.append({"titulo": "Bibliografía", "bullets": bibliografia})
     return secciones, fuentes
 
 
@@ -530,6 +1075,78 @@ def ejecutar_documento_imagenes(tarea, imagenes, descripcion="", traza_cb=None,
             f"última página: {pdf}")
 
 
+def _leer_texto_pdf(pdf):
+    try:
+        try:
+            import pymupdf as fitz
+        except ImportError:
+            import fitz
+        with fitz.open(str(pdf)) as documento:
+            return "\n".join(pagina.get_text() for pagina in documento)
+    except Exception:
+        return ""
+
+
+def _problemas_documento(pdf, tarea, estructura):
+    from services.investigacion import _tema_esta_cubierto, _temas_solicitados
+
+    texto = _leer_texto_pdf(pdf)
+    problemas = []
+    if len(texto.strip()) < 900:
+        problemas.append("el documento tiene muy poco contenido")
+    autor = str((tarea or {}).get("autor") or "").strip()
+    control = str((tarea or {}).get("numero_control") or "").strip()
+    texto_plano = re.sub(r"\s+", " ", texto)
+    if autor and autor not in texto_plano:
+        problemas.append("falta el nombre del autor")
+    if control and control not in texto_plano:
+        problemas.append("falta el número de control")
+    if not re.search(r"\b(Bibliograf[ií]a|Referencias)\b", texto, re.I):
+        problemas.append("falta la bibliografía")
+    if re.search(
+            r"no se pudo completar|no se localiz|no guarda relaci|"
+            r"fuentes (?:no relacionadas|ajenas)|limitaci[oó]n de (?:las )?fuentes|"
+            r"no existe evidencia|no hay informaci[oó]n suficiente",
+            texto, re.I):
+        problemas.append("el documento declara que no pudo completar la investigación")
+    if re.search(
+            r"(?m)^\s*(?:\d+\.\s*)?(?:Fuente|Noticia|Source)\s*(?:\d+\b|:)",
+            texto, re.I):
+        problemas.append("hay secciones de fuentes sin organizar")
+    instruccion = str((tarea or {}).get("instruccion") or "")
+    normalizado = _normalizar(texto)
+    for clave, etiqueta, cobertura in _temas_solicitados(instruccion):
+        if not _tema_esta_cubierto(clave, cobertura, normalizado):
+            problemas.append(f"falta información sobre {etiqueta}")
+    for titulo in (estructura or {}).get("secciones") or []:
+        if _normalizar(titulo) not in normalizado:
+            problemas.append(f"falta la sección {titulo}")
+    return problemas
+
+
+def _crear_pdf_secciones(destino, titulo, autor, secciones, portada,
+                         imagen_portada):
+    try:
+        from services.tools.latex_pdf import crear_pdf_latex
+        resultado = crear_pdf_latex(
+            str(destino), titulo=titulo, autor=autor,
+            secciones=secciones, portada=portada,
+            imagen_portada=imagen_portada)
+        if resultado.get("ok"):
+            return Path(destino), True, ""
+        error = resultado.get("error") or "LaTeX no pudo crear el PDF"
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+    try:
+        from services.tools.documentos import crear_pdf
+        pdf = Path(crear_pdf(
+            str(destino), titulo, secciones, autor=autor, portada=portada,
+            imagen_portada=imagen_portada))
+        return pdf, pdf.is_file(), "" if pdf.is_file() else "PDF simple vacío"
+    except Exception as exc:
+        return Path(destino), False, f"{error}; {type(exc).__name__}: {exc}"
+
+
 def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None,
                                imagenes=None):
     from services.tools.traza import Traza
@@ -538,6 +1155,9 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None,
     tema_original = (tarea or {}).get("tema") or ""
     tema = canonicalizar_tema(tema_original)
     titulo = (tarea or {}).get("titulo") or tema or "Investigación"
+    instruccion = (tarea or {}).get("instruccion") or ""
+    estructura = (tarea or {}).get("estructura") or {}
+    portada = not bool(re.search(r"\bsin\s+portada\b", instruccion, re.I))
     if tema and tema != tema_original:
         titulo = tema
         traza.aviso(f"Título normalizado: «{tema}».")
@@ -587,7 +1207,7 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None,
     try:
         from services.investigacion import investigar
         investigacion = investigar(
-            tema, profundidad="rapida",
+            tema, profundidad="rapida", instruccion=instruccion,
             aviso_cb=lambda texto: traza.aviso(texto))
         inicio_texto = (investigacion or "").strip().lower()
         ok_investigacion = (bool(investigacion)
@@ -606,9 +1226,18 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None,
         return "Acción cancelada."
 
     if not ok_investigacion:
-        traza.aviso("La investigación no devolvió fuentes completas; "
-                    "crearé el PDF con el material disponible.")
-    secciones, fuentes = _secciones_investigacion(investigacion, tema)
+        return ("No encontré información fiable sobre el tema después de "
+                "intentar Google IA, Modo IA y varias búsquedas. No generé un "
+                "PDF con material irrelevante. Puedes darme otra formulación o "
+                "más contexto para reintentarlo.")
+    titulo_final = _titulo_final(tema, instruccion, investigacion)
+    if titulo_final:
+        titulo = titulo_final
+    elif (len(str(titulo).split()) > 10
+          or re.search(r"\b(?:pon|pdf|porfa|escritorio)\b", str(titulo), re.I)):
+        titulo = _titulo_limpio(tema, instruccion)
+    secciones, fuentes = _secciones_documento(
+        investigacion, tema, instruccion, estructura)
     _marcar(pasos, 1, traza)
     total_imagenes = int(bool(imagen_portada)) + len(imagenes_contenido)
     if total_imagenes:
@@ -619,7 +1248,7 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None,
         if imagen_portada:
             traza.aviso(f"Logo para portada: {Path(imagen_portada).name}")
         if imagenes_contenido:
-            _insertar_imagenes(secciones, imagenes_contenido)
+            _insertar_imagenes(secciones, imagenes_contenido, estructura)
             traza.aviso("Imágenes para el contenido: " + ", ".join(
                 Path(r).name for r in imagenes_contenido))
         traza.tool_fin("imagenes", True,
@@ -651,7 +1280,7 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None,
         from services.tools.latex_pdf import crear_pdf_latex
         resultado = crear_pdf_latex(
             str(destino), titulo=titulo, autor=autor,
-            secciones=secciones, portada=True,
+            secciones=secciones, portada=portada,
             imagen_portada=imagen_portada)
         latex_ok = bool(resultado.get("ok"))
         latex_error = resultado.get("error") or ""
@@ -673,7 +1302,7 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None,
         try:
             from services.tools.documentos import crear_pdf
             pdf = Path(crear_pdf(
-                str(destino), titulo, secciones, autor=autor, portada=True,
+                str(destino), titulo, secciones, autor=autor, portada=portada,
                 imagen_portada=imagen_portada))
             simple_ok = pdf.is_file()
             simple_error = ""
@@ -689,6 +1318,35 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None,
             traza.verificacion(False, f"No se pudo crear el PDF: {simple_error}")
             return f"No pude crear el PDF. Detalle: {simple_error}"
     _marcar(pasos, indice_pdf, traza)
+
+    problemas_pdf = []
+    if pdf.is_file():
+        for intento in range(2):
+            problemas_pdf = _problemas_documento(pdf, tarea, estructura)
+            if not problemas_pdf:
+                break
+            traza.aviso("Revisión del PDF: " + "; ".join(problemas_pdf)
+                        + ". Corrigiendo y regenerando.")
+            correccion = (
+                instruccion
+                + "\n\nCORRECCIÓN OBLIGATORIA DEL DOCUMENTO: "
+                + "; ".join(problemas_pdf)
+                + ". Reorganiza por temas, no por fuentes. No copies secciones "
+                  "crudas tipo 'Fuente 1' ni 'Noticia 2'; usa subsecciones, "
+                  "listas y tablas cuando ayuden a leer. Incluye todos los "
+                  "temas pedidos y la bibliografía."
+            )
+            secciones_corr, fuentes_corr = _secciones_documento(
+                investigacion, tema, correccion, estructura)
+            if total_imagenes:
+                _insertar_imagenes(secciones_corr, imagenes_contenido, estructura)
+            pdf, corregido, error_correccion = _crear_pdf_secciones(
+                destino, titulo, autor, secciones_corr, portada, imagen_portada)
+            if not corregido:
+                traza.aviso(f"No pude regenerar el PDF: {error_correccion}")
+                break
+            fuentes = fuentes_corr or fuentes
+        problemas_pdf = _problemas_documento(pdf, tarea, estructura)
 
     try:
         tamano = pdf.stat().st_size
@@ -706,9 +1364,11 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None,
         _marcar(pasos, indice_verificacion, traza)
         traza.fin("PDF creado")
         extra = f", {total_imagenes} imagen(es)" if total_imagenes else ""
+        revision = (" Revisión pendiente: " + "; ".join(problemas_pdf)
+                    if problemas_pdf else "")
         if ok_investigacion:
             return (f"Listo. Investigué «{tema}» y creé el PDF en {pdf} "
-                    f"({len(fuentes)} fuentes{extra}).")
+                    f"({len(fuentes)} fuentes{extra}).{revision}")
         return (f"Creé el PDF en {pdf} con el material disponible{extra}, pero la "
-                f"investigación no devolvió todas las fuentes.")
+                f"investigación no devolvió todas las fuentes.{revision}")
     return f"No pude verificar el PDF final en {pdf}."

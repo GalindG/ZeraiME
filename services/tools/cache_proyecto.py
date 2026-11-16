@@ -10,6 +10,7 @@ No toca Tkinter. Nunca lanza: todo fallo se degrada a dict vacío / False.
 
 import json
 import os
+import shutil
 import threading
 import time
 import functools
@@ -46,6 +47,31 @@ def _ruta_archivo(nombre: str) -> str:
     return os.path.join(ruta_cache(), nombre)
 
 
+def _hook(tipo: str, valor, sid=None) -> None:
+    try:
+        from services.sessions import hooks
+        sid = sid or _leer_sesion_activa_id()
+        if tipo == "plan":
+            hooks.plan(sid, valor)
+        elif tipo == "notas":
+            hooks.notas(sid, valor)
+        elif tipo == "mensajes":
+            hooks.mensajes(sid, valor)
+        elif tipo == "archivos":
+            hooks.archivos(sid, valor)
+        elif tipo == "pensamiento":
+            hooks.pensamiento(sid, valor)
+        elif tipo == "nueva":
+            hooks.crear_desde_cache(
+                sid, titulo=(valor or {}).get("titulo") or "",
+                objetivo=(valor or {}).get("objetivo_proyecto") or "",
+                workspace=(valor or {}).get("workspace") or "")
+        elif tipo == "sesion":
+            hooks.sincronizar_cache(valor, sid=sid)
+    except Exception:
+        pass
+
+
 def _leer_json(nombre: str):
     try:
         with open(_ruta_archivo(nombre), "r", encoding="utf-8") as f:
@@ -75,7 +101,10 @@ def guardar_plan(plan) -> bool:
     try:
         datos = plan.to_dict() if hasattr(plan, "to_dict") else dict(plan or {})
         datos["actualizado"] = time.time()
-        return _escribir_json(ARCHIVO_PLAN, datos)
+        ok = _escribir_json(ARCHIVO_PLAN, datos)
+        if ok:
+            _hook("plan", datos)
+        return ok
     except Exception:
         return False
 
@@ -113,7 +142,10 @@ def guardar_nota(clave: str, valor: str) -> bool:
         recientes = sorted(notas.items(), key=lambda kv: kv[1].get("ts", 0),
                            reverse=True)[:MAX_NOTAS]
         notas = dict(recientes)
-    return _escribir_json(ARCHIVO_NOTAS, notas)
+    ok = _escribir_json(ARCHIVO_NOTAS, notas)
+    if ok:
+        _hook("notas", notas)
+    return ok
 
 
 def leer_nota(clave: str = ""):
@@ -137,7 +169,10 @@ def eliminar_nota(clave: str) -> bool:
         return False
     for k in bajas:
         notas.pop(k, None)
-    return _escribir_json(ARCHIVO_NOTAS, notas)
+    ok = _escribir_json(ARCHIVO_NOTAS, notas)
+    if ok:
+        _hook("notas", notas)
+    return ok
 
 
 # ------------------------------------------------- rendimiento (presupuesto)
@@ -233,7 +268,8 @@ def guardar_sesion(resumen: dict) -> bool:
         ok = _escribir_json(ARCHIVO_SESION, datos)
         # Guardado AUTOMÁTICO en el historial de sesiones (para el combobox).
         try:
-            _registrar_en_sesiones(datos)
+            sid = _registrar_en_sesiones(datos)
+            _hook("sesion", datos, sid=sid)
         except Exception:
             pass
         return ok
@@ -430,7 +466,7 @@ def guardar_mensajes_sesion(sid, mensajes: list) -> bool:
     if not sid:
         return False
     limpios = []
-    for m in (mensajes or [])[-MAX_MENSAJES_SESION:]:
+    for m in (mensajes or []):
         if not isinstance(m, dict):
             continue
         texto = str(m.get("texto") or "")
@@ -448,6 +484,7 @@ def guardar_mensajes_sesion(sid, mensajes: list) -> bool:
             ruta_cache()
             ruta = _ruta_mensajes(str(sid))
             escribir_json(ruta, limpios, backup=True)
+            _hook("mensajes", limpios, sid=str(sid))
             return True
         except Exception:
             return False
@@ -527,6 +564,7 @@ def registrar_archivo_sesion(rel: str) -> bool:
         actual["archivos"] = archivos
         actual["ts"] = time.time()
         _escribir_json(ARCHIVO_SESION, actual)
+    _hook("archivos", archivos, sid=sid)
     return True
 
 
@@ -550,6 +588,7 @@ def actualizar_plan_sesion(plan) -> bool:
         actual["plan"] = datos
         actual["ts"] = time.time()
         _escribir_json(ARCHIVO_SESION, actual)
+    _hook("plan", datos, sid=sid)
     return True
 
 
@@ -572,6 +611,7 @@ def guardar_pensamiento_sesion(texto: str) -> bool:
         actual["ultimo_pensamiento"] = texto
         actual["ts"] = time.time()
         _escribir_json(ARCHIVO_SESION, actual)
+    _hook("pensamiento", texto, sid=sid)
     return True
 
 
@@ -605,6 +645,7 @@ def nueva_sesion(objetivo: str = "", canal: str = "chat") -> str:
     _escribir_sesion_activa_id(sid)
     _escribir_json(ARCHIVO_SESION, {'objetivo': objetivo, 'archivos': [], 'plan': {}, 'resumen': ''})
     borrar_plan()
+    _hook("nueva", d[sid], sid=sid)
     if (objetivo or "").strip():
         guardar_mensajes_sesion(sid, [{
             "rol": "usuario",
@@ -654,6 +695,102 @@ def cargar_sesion_por_id(sid):
 
 def sesion_activa_id() -> str:
     return _leer_sesion_activa_id()
+
+
+def olvidar_sesion(sid) -> bool:
+    """Elimina una sesión del cache del workspace, no solo del índice global."""
+    sid = str(sid or "")
+    if not re.fullmatch(r"[\w-]{1,80}", sid):
+        return False
+    d = _leer_sesiones_dict()
+    d.pop(sid, None)
+    _escribir_json(ARCHIVO_SESIONES, d)
+    try:
+        ruta_mensajes = _ruta_mensajes(sid)
+        if os.path.exists(ruta_mensajes):
+            os.remove(ruta_mensajes)
+    except Exception:
+        pass
+    try:
+        carpeta_contexto = os.path.join(ruta_cache(), "context", sid)
+        if os.path.isdir(carpeta_contexto):
+            shutil.rmtree(carpeta_contexto, ignore_errors=True)
+    except Exception:
+        pass
+    try:
+        ruta_checkpoint = os.path.join(ruta_cache(), "checkpoints", f"{sid}.json")
+        if os.path.exists(ruta_checkpoint):
+            os.remove(ruta_checkpoint)
+    except Exception:
+        pass
+    if _leer_sesion_activa_id_archivo() == sid:
+        _escribir_sesion_activa_id("")
+        _escribir_json(ARCHIVO_SESION, {
+            "objetivo": "", "archivos": [], "plan": {}, "resumen": "",
+        })
+        _escribir_json(ARCHIVO_PLAN, {
+            "items": [], "pendientes": 0, "actualizado": time.time(),
+        })
+    return True
+
+
+def importar_sesion(sid, datos=None, mensajes=None, plan=None,
+                    notas=None, checkpoint=None) -> bool:
+    """Importa una sesión global al cache del workspace actual."""
+    sid = str(sid or "")
+    if not re.fullmatch(r"[\w-]{1,80}", sid):
+        return False
+    s = dict(datos or {})
+    archivos = list(s.get("files") or s.get("archivos") or [])
+    resumen = str(s.get("last_summary") or s.get("resumen") or "")
+    titulo = str(s.get("title") or s.get("titulo")
+                 or s.get("objective") or "Sesión")[:120]
+    objetivo = str(s.get("objective") or s.get("objetivo_proyecto")
+                   or s.get("objetivo") or "")
+    now = time.time()
+    reg = {
+        "titulo": titulo,
+        "objetivo_proyecto": objetivo,
+        "archivos": archivos,
+        "resumen": resumen,
+        "plan": plan if isinstance(plan, dict) else {},
+        "ultimo_pensamiento": str(s.get("last_thought") or ""),
+        "rutas": {},
+        "ts_inicio": s.get("created_at") or now,
+        "ts_ultimo": now,
+        "workspace": _workspace_actual(),
+        "agotado": bool(s.get("agotado") or False),
+    }
+    d = _leer_sesiones_dict()
+    d[sid] = reg
+    _escribir_json(ARCHIVO_SESIONES, d)
+    _escribir_sesion_activa_id(sid)
+    actual = {
+        "objetivo": objetivo,
+        "objetivo_proyecto": objetivo,
+        "archivos": archivos,
+        "resumen": resumen,
+        "plan": reg["plan"],
+        "ultimo_pensamiento": reg["ultimo_pensamiento"],
+        "agotado": reg["agotado"],
+        "ts": now,
+    }
+    _escribir_json(ARCHIVO_SESION, actual)
+    if plan is not None:
+        _escribir_json(ARCHIVO_PLAN, plan if isinstance(plan, dict) else {})
+    if notas is not None:
+        _escribir_json(ARCHIVO_NOTAS, notas if isinstance(notas, dict) else {})
+    if mensajes is not None:
+        guardar_mensajes_sesion(sid, mensajes)
+    if isinstance(checkpoint, dict) and checkpoint:
+        try:
+            carpeta = os.path.join(ruta_cache(), "checkpoints")
+            os.makedirs(carpeta, exist_ok=True)
+            escribir_json(os.path.join(carpeta, f"{sid}.json"), checkpoint,
+                          backup=True)
+        except Exception:
+            pass
+    return True
 
 
 def retomar_sesion(sid) -> dict:

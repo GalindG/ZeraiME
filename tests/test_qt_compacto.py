@@ -21,7 +21,7 @@ class QtCompactoTests(TestCase):
                 patch("services.voice.voice_output.suscribirse_a_habla"):
             self.z = ZeraiApp()
         self.z._atajo_timer.stop()
-        self.z.avatar.move(110, 130)
+        self.z.avatar.move(500, 130)
         self.app.processEvents()
 
     def tearDown(self):
@@ -32,7 +32,7 @@ class QtCompactoTests(TestCase):
             ventana.close()
         for ventana in (self.z.quick, self.z.burbuja, self.z.avatar, self.z.maestro,
                         self.z.overlay, self.z.personalizar, self.z.adjuntos_ventana,
-                        self.z.avatar.globo):
+                        self.z.actividad_avatar, self.z.avatar.globo):
             ventana.close()
             ventana.deleteLater()
         self.z.deleteLater()
@@ -44,18 +44,20 @@ class QtCompactoTests(TestCase):
         from PySide6.QtTest import QTest
         z = self.z
         z._mostrar_burbuja()
-        self.assertLessEqual(z.burbuja.height(), 38)
+        self.assertLessEqual(z.burbuja.height(), 60)
         self.assertFalse(z.burbuja_menu.isVisible())
+        self.assertEqual(z.burbuja_nueva.text(), "Nueva sesi\u00f3n")
+        self.assertEqual(z.burbuja_actividad.text(), "Abrir actividad")
 
         QTest.mouseClick(z.avatar, Qt.RightButton)
         self.assertTrue(z.burbuja_menu.isVisible())
         self.assertFalse(z.quick.isVisible())
         QTest.mouseClick(z.avatar, Qt.RightButton)
         self.assertFalse(z.burbuja_menu.isVisible())
-        self.assertLessEqual(z.burbuja.height(), 38)
+        self.assertLessEqual(z.burbuja.height(), 60)
 
         z.burbuja_entrada.setPlainText("Borrador")
-        self.assertLessEqual(z.burbuja.height(), 38)
+        self.assertLessEqual(z.burbuja.height(), 60)
         with patch("view_qt.app_window_qt.QCursor.pos", return_value=QPoint(0, 0)):
             z._ocultar_burbuja()
         self.assertFalse(z.burbuja.isVisible())
@@ -133,6 +135,191 @@ class QtCompactoTests(TestCase):
         self.assertEqual(self.z.cajones["mcp"][1].__class__.__name__, "PanelMCP")
         self.assertIn("MCP", self.z.tab_mcp._texto)
 
+    def test_mcp_busqueda_y_agrandar_funcionan(self):
+        self.z.toggle("mcp")
+        self.app.processEvents()
+        panel = self.z.cajones["mcp"][1]
+        ventana = self.z.cajones["mcp"][0]
+        self.assertGreaterEqual(panel.ed_buscar.width(), 120)
+        antes = ventana.geometry()
+        self.z._maximizar_cajon("mcp")
+        self.app.processEvents()
+        self.assertTrue(ventana._agrandado)
+        self.assertGreater(ventana.width(), antes.width())
+        self.z._maximizar_cajon("mcp")
+        self.app.processEvents()
+        self.assertFalse(ventana._agrandado)
+        self.assertEqual(ventana.geometry(), antes)
+
+    def test_actividad_flotante_junto_al_avatar(self):
+        from PySide6.QtCore import QEvent
+        from PySide6.QtWidgets import QApplication
+        z = self.z
+        for ventana, _ in z.cajones.values():
+            ventana.hide()
+        z.quick.hide()
+        z.avatar.move(500, 300)
+        z.avatar.show()
+        z._actividad_avatar_manual = False
+        z._actividad_avatar_solicitada = True
+        z._sincronizar_actividad_avatar()
+        self.assertTrue(z.actividad_avatar.isVisible())
+        self.assertLessEqual(z.actividad_avatar.width(), 260)
+        x, _y = z._junto_actividad_avatar()
+        self.assertLess(x + z.actividad_avatar.width(),
+                        z.avatar.rect_sprite().left())
+        self.assertAlmostEqual(z.actividad_avatar.windowOpacity(), 0.45, places=2)
+        QApplication.sendEvent(z.actividad_avatar, QEvent(QEvent.Enter))
+        self.assertAlmostEqual(z.actividad_avatar.windowOpacity(), 1.0, places=2)
+        QApplication.sendEvent(z.actividad_avatar, QEvent(QEvent.Leave))
+        self.assertAlmostEqual(z.actividad_avatar.windowOpacity(), 0.45, places=2)
+        z._on_traza({"tipo": "plan", "items": [
+            {"texto": "Investigar el tema", "hecho": True},
+            {"texto": "Crear el PDF", "hecho": False},
+        ]})
+        z._on_razonamiento("Estoy revisando las fuentes.")
+        self.assertIn("Investigar el tema",
+                      z.actividad_avatar.panel.lbl_etapas.toPlainText())
+        self.assertIn("revisando las fuentes",
+                      z.actividad_avatar.panel.txt_razon.toPlainText())
+        self.assertIn("Plan actualizado",
+                      z.actividad_avatar.panel.txt_actividad.toPlainText())
+        z.actividad_avatar._cerrar()
+        self.assertFalse(z.actividad_avatar.isVisible())
+        self.assertTrue(z._actividad_avatar_manual)
+        z._sincronizar_actividad_avatar()
+        self.assertFalse(z.actividad_avatar.isVisible())
+
+    def test_actividad_hace_espacio_y_restaura_al_cerrar(self):
+        z = self.z
+        for ventana, _ in z.cajones.values():
+            ventana.hide()
+        z.quick.hide()
+        z.avatar.move(5, 160)
+        z.avatar.show()
+        original = z.avatar.pos()
+        z._actividad_avatar_solicitada = True
+        z._sincronizar_actividad_avatar()
+        self.app.processEvents()
+        self.assertTrue(z.actividad_avatar.isVisible())
+        x, _y = z._junto_actividad_avatar()
+        self.assertGreaterEqual(x, z.avatar.screen().availableGeometry().left())
+        self.assertLessEqual(x + z.actividad_avatar.width(),
+                             z.avatar.rect_sprite().left())
+        z._actividad_avatar_cerrada()
+        self.app.processEvents()
+        self.assertFalse(z.actividad_avatar.isVisible())
+        self.assertEqual(z.avatar.pos(), original)
+
+    def test_burbuja_crea_nueva_sesion_sin_abrir_chat(self):
+        z = self.z
+        z.quick.hide()
+        z.burbuja_entrada.setPlainText("Borrador")
+        with patch("services.tools.cache_proyecto.nueva_sesion") as nueva, \
+                patch("services.ai_agent.reiniciar_memoria") as reiniciar:
+            z.burbuja_nueva.click()
+        nueva.assert_called_once_with("", "chat")
+        reiniciar.assert_called_once()
+        self.assertEqual(z.burbuja_entrada.toPlainText(), "")
+        self.assertIn("Nueva sesi\u00f3n", z.burbuja_aviso.text())
+
+    def test_tarea_abre_actividad_y_cierre_restaura_posicion(self):
+        z = self.z
+        for ventana, _ in z.cajones.values():
+            ventana.hide()
+        z.quick.hide()
+        z.avatar.move(5, 160)
+        z.avatar.show()
+        original = z.avatar.pos()
+        with patch("view_qt.app_window_qt.threading.Thread"):
+            z._enviar_chat("Hola", False, [], "chat")
+        self.app.processEvents()
+        self.assertFalse(z.actividad_avatar.isVisible())
+        z._on_traza({"tipo": "plan", "items": [
+            {"texto": "Investigar el tema", "hecho": False},
+        ]})
+        self.app.processEvents()
+        self.assertTrue(z.actividad_avatar.isVisible())
+        self.assertNotEqual(z.avatar.pos(), original)
+        self.assertLessEqual(z.actividad_avatar.x() + z.actividad_avatar.width(),
+                             z.avatar.rect_sprite().left())
+        z._actividad_avatar_cerrada()
+        self.app.processEvents()
+        self.assertFalse(z.actividad_avatar.isVisible())
+        self.assertEqual(z.avatar.pos(), original)
+
+    def test_preguntar_no_abre_la_actividad(self):
+        z = self.z
+        for ventana, _ in z.cajones.values():
+            ventana.hide()
+        z._actividad_avatar_solicitada = False
+        z._actividad_avatar_manual = False
+        z.quick_show()
+        self.app.processEvents()
+        self.assertTrue(z.quick.isVisible())
+        self.assertFalse(z.actividad_avatar.isVisible())
+
+    def test_perfiles_aislan_personalidad_y_renombran(self):
+        import tempfile
+        from pathlib import Path as _Path
+        import model.config_manager as cm
+        from view_qt.tabs_qt import PanelGeneral
+
+        with tempfile.TemporaryDirectory() as td:
+            with patch.object(cm, "PERFILES_DIR", str(_Path(td) / "perfiles")), \
+                    patch.object(cm, "ACTIVO_PATH", str(_Path(td) / "activo.txt")):
+                cm.crear_perfil("A", {"personalidad": "personalidad A",
+                                      "nombre_ia": "A"})
+                cm.crear_perfil("B", {"personalidad": "personalidad B",
+                                      "nombre_ia": "B"})
+                cm.establecer_perfil_activo("A")
+                panel = PanelGeneral("Frutiger Aero")
+                panel._cambiar_perfil(panel.combo_perfil.findText("B"))
+                self.assertEqual(cm.obtener_perfil_activo(), "B")
+                self.assertEqual(panel.ed_personalidad.toPlainText(),
+                                 "personalidad B")
+                panel.ed_personalidad.setPlainText("B editada")
+                panel._guardar_identidad()
+                self.assertEqual(cm.cargar_configuracion("A")["personalidad"],
+                                 "personalidad A")
+                self.assertEqual(cm.cargar_configuracion("B")["personalidad"],
+                                 "B editada")
+
+                panel._nuevo()
+                self.assertEqual(cm.obtener_perfil_activo(),
+                                 panel.combo_perfil.currentText())
+                self.assertNotIn(cm.obtener_perfil_activo(), ("A", "B"))
+
+                panel._duplicar()
+                copia = cm.obtener_perfil_activo()
+                self.assertTrue(copia.endswith("_copia"))
+                self.assertEqual(panel.combo_perfil.currentText(), copia)
+
+                with patch("view_qt.tabs_qt.QInputDialog.getText",
+                           return_value=("Nombre nuevo", True)):
+                    panel._renombrar()
+                self.assertEqual(cm.obtener_perfil_activo(), "Nombre_nuevo")
+                self.assertEqual(panel.combo_perfil.currentText(),
+                                 "Nombre_nuevo")
+                self.assertNotIn(copia, cm.listar_perfiles())
+                panel.deleteLater()
+                self.app.processEvents()
+
+    def test_roleplay_se_sincroniza_y_no_abre_actividad(self):
+        z = self.z
+        chat = z.cajones["chat"][1]
+        chat.btn_roleplay.setChecked(True)
+        self.assertTrue(z.config.get("roleplay_activo"))
+        self.assertTrue(z.burbuja_roleplay.isChecked())
+        self.assertEqual(chat.btn_roleplay.text(), "Roleplay ON")
+        z._on_traza({"tipo": "plan", "items": [
+            {"texto": "Paso que no debe abrir actividad", "hecho": False},
+        ]})
+        self.assertFalse(z.actividad_avatar.isVisible())
+        z.burbuja_roleplay.setChecked(False)
+        self.assertFalse(z.config.get("roleplay_activo"))
+        self.assertFalse(chat.btn_roleplay.isChecked())
+
     def test_ventana_maestra_usa_el_icono_de_zeraime(self):
         self.assertFalse(self.z.maestro.windowIcon().isNull())
 
@@ -205,18 +392,18 @@ class QtCompactoTests(TestCase):
 
     def test_personalizar_devuelve_el_avatar_a_su_posicion_anterior(self):
         self.z._seg_timer.stop()
-        self.z.avatar.move(110, 130)
+        self.z.avatar.move(500, 130)
         self.z.personalizar_show()
         self.z._seg_timer.stop()
         self.z.avatar.move(600, 40)
         self.z.personalizar.hide()
         self._completar_caminata(self.z.avatar)
-        self.assertEqual((self.z.avatar.x(), self.z.avatar.y()), (110, 130))
+        self.assertEqual((self.z.avatar.x(), self.z.avatar.y()), (500, 130))
 
     def test_preguntar_y_personalizar_restauran_en_orden_correcto(self):
         z = self.z
         z._seg_timer.stop()
-        z.avatar.move(110, 130)
+        z.avatar.move(500, 130)
         z.quick_show()
         z._seg_timer.stop()
         lado_ajustes = z.avatar._ubicar(*z._lado_libre(z.personalizar),
@@ -231,12 +418,12 @@ class QtCompactoTests(TestCase):
         z.personalizar.hide()
         z._seg_timer.stop()
         self._completar_caminata(z.avatar)
-        self.assertEqual((z.avatar.x(), z.avatar.y()), (110, 130))
+        self.assertEqual((z.avatar.x(), z.avatar.y()), (500, 130))
 
     def test_personalizar_y_preguntar_restauran_en_orden_inverso(self):
         z = self.z
         z._seg_timer.stop()
-        z.avatar.move(110, 130)
+        z.avatar.move(500, 130)
         z.quick_show()
         z._seg_timer.stop()
         lado_quick = z.avatar._ubicar(*z._lado_libre(z.quick),
@@ -253,7 +440,7 @@ class QtCompactoTests(TestCase):
         z.quick.hide()
         z._seg_timer.stop()
         self._completar_caminata(z.avatar)
-        self.assertEqual((z.avatar.x(), z.avatar.y()), (110, 130))
+        self.assertEqual((z.avatar.x(), z.avatar.y()), (500, 130))
 
     def _completar_caminata(self, avatar):
         for _ in range(1000):

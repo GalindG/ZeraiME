@@ -49,6 +49,11 @@ def actualizar(**fields):
                     sesion=run.session_id, workspace=run.workspace, actualizado=time.time())
         data.update(fields)
         escribir_json(_path(run.workspace, run.session_id), data, backup=True)
+        try:
+            from services.sessions import hooks
+            hooks.checkpoint(run.session_id, data)
+        except Exception:
+            pass
         return True
 
 

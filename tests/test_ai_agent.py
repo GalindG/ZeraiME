@@ -17,6 +17,49 @@ class AIAgentPureTests(TestCase):
         self.assertTrue(self.mod._tiene_tema_definido(
             "qué es The Legend of Zelda Ocarina Of Time"))
 
+    def test_saludo_no_usa_historial_ni_herramientas(self):
+        with patch.object(self.mod, "cargar_configuracion",
+                          return_value={"_interaccion": "chat",
+                                        "programas": {}}), \
+                patch.object(self.mod, "_clasificar_charla",
+                             return_value=True), \
+                patch.object(self.mod, "_invocar_modo_explicito",
+                             return_value="Hola") as modo:
+            respuesta = self.mod.invocar_ia.__wrapped__(
+                "Hola hermosa, como estas?")
+        self.assertEqual(respuesta, "Hola")
+        self.assertFalse(modo.call_args.kwargs["permitir_tools"])
+        self.assertFalse(modo.call_args.kwargs["usar_historial"])
+
+    def test_clasificador_semantico_usa_el_modelo_sin_herramientas(self):
+        class Resultado:
+            def __init__(self, texto):
+                self.texto = texto
+            def __str__(self):
+                return self.texto
+
+        with patch.object(self.mod, "_obtener_llm", return_value=object()), \
+                patch.object(self.mod, "_invocar_con_stream",
+                             return_value=Resultado('{"tipo":"charla"}')) as stream:
+            self.assertTrue(self.mod._clasificar_charla("Hola, ?c?mo est?s?"))
+        mensajes = stream.call_args.args[1]
+        self.assertIn("Clasifica", mensajes[0].content)
+        self.assertNotIn("herramientas", mensajes[1].content.lower())
+
+    def test_roleplay_fuerza_chat_sin_herramientas(self):
+        with patch.object(self.mod, "cargar_configuracion",
+                          return_value={"_interaccion": "chat",
+                                        "roleplay_activo": True,
+                                        "programas": {}}), \
+                patch.object(self.mod, "_invocar_modo_explicito",
+                             return_value="Roleplay") as modo:
+            respuesta = self.mod.invocar_ia.__wrapped__(
+                "Hola, hazme un PDF de prueba")
+        self.assertEqual(respuesta, "Roleplay")
+        self.assertEqual(modo.call_args.args[0], "chat")
+        self.assertFalse(modo.call_args.kwargs["permitir_tools"])
+        self.assertTrue(modo.call_args.kwargs["usar_historial"])
+
     def test_marca_gesto_se_oculta_aunque_no_haya_salto(self):
         for texto in ("[gesto:saludar] Hola.",
                       "[gesto:saludar]\nHola.",

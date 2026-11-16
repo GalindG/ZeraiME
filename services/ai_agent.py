@@ -188,24 +188,64 @@ def _quitar_saludo_vocativo(texto: str, nombre_ia: str) -> str:
     return patron.sub('', texto).strip()
 
 
-_SALUDO_TOKENS = frozenset({
-    "hola", "buenas", "buenos", "dias", "tardes", "noches", "hey", "oye",
-    "que", "tal", "como", "estas", "esta", "andas", "haces", "haciendo",
-    "cuentas", "novedades", "todo", "bien", "me", "ayudas", "ayudar",
-    "puedes", "favor", "porfa", "quien", "eres", "llamas",
-    "saludos", "saludar", "encantado", "encantada", "gusto", "zerai",
-    "zera", "asistente", "amiga", "amigo", "y", "tu", "vos",
-})
+def _parsear_tipo_charla(texto):
+    """Interpreta la respuesta del clasificador sem?ntico."""
+    respuesta = str(texto or "")
+    match = re.search(r'"tipo"\s*:\s*"(charla|peticion)"', respuesta, re.I)
+    if match:
+        return match.group(1).lower() == "charla"
+    bajo = respuesta.lower()
+    if "charla" in bajo and "peticion" not in bajo:
+        return True
+    if "peticion" in bajo:
+        return False
+    return None
 
 
-def _es_saludo_simple(texto: str) -> bool:
-    """True solo para saludos/small talk; nunca para una tarea."""
-    limpio = "".join(
-        c for c in unicodedata.normalize("NFKD", str(texto or "").lower())
-        if not unicodedata.combining(c))
-    tokens = re.findall(r"[a-z]+", limpio)
-    return bool(tokens) and len(tokens) <= 8 and all(
-        token in _SALUDO_TOKENS for token in tokens)
+def _clasificar_charla(mensaje, debe_detenerse=None):
+    """Clasifica sem?nticamente charla social frente a una petici?n.
+
+    No enumera saludos ni sin?nimos: deja la decisi?n al modelo, sin
+    historial y sin herramientas. Devuelve None si no se puede clasificar.
+    """
+    try:
+        llm = _obtener_llm(MODELO_CHAT, 0.0, max_tokens=32, num_ctx=1024)
+        instruccion = (
+            "Clasifica ?nicamente el mensaje del usuario como 'charla' o "
+            "'peticion'. 'charla' significa saludo, cortes?a, emoci?n, "
+            "opini?n social, broma o conversaci?n sin pedir datos, acciones, "
+            "archivos, c?digo, informaci?n factual ni continuar una tarea. "
+            "'peticion' significa pedir informaci?n, una acci?n, una "
+            "herramienta, un archivo, c?digo o continuar/retomar algo. "
+            "No respondas al mensaje ni ejecutes nada. Devuelve solo JSON: "
+            '{"tipo":"charla"} o {"tipo":"peticion"}.'
+        )
+        with _generacion_lock:
+            resultado = _invocar_con_stream(
+                llm,
+                [SystemMessage(content=instruccion),
+                 HumanMessage(content=str(mensaje or "")[:1200])],
+                None, debe_detenerse)
+        return _parsear_tipo_charla(resultado)
+    except Exception:
+        return None
+
+
+def _charla_sin_modelo(mensaje):
+    """Respaldo estructural: mensaje corto sin se?ales de tarea."""
+    texto = str(mensaje or "").strip()
+    if not texto:
+        return False
+    if detectar_intencion(texto).capacidad != "chat":
+        return False
+    if (_PATRON_HORA.search(texto.lower())
+            or _PATRON_FECHA.search(texto.lower())
+            or _es_consulta_clima(texto.lower())
+            or _es_consulta_ubicacion(texto.lower())
+            or _es_consulta_bateria(texto.lower())):
+        return False
+    tokens = re.findall(r"\w+", texto, flags=re.UNICODE)
+    return 0 < len(tokens) <= 12
 
 
 VERBOS_APERTURA = (
@@ -1970,6 +2010,20 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             workspace=None,
             session_id=(actual().session_id if actual() else None),
             resumir_cb=_resumir_contexto, emitir=traza_cb)
+    else:
+        from services.context_manager import GestorContexto, PoliticaContexto
+        ventana_local = max(2048, int(ajustes.get('codigo_ctx') or 8192))
+        salida_local = max(256, int(ajustes.get('codigo_salida') or 2048))
+        gestor_contexto = GestorContexto(
+            PoliticaContexto(
+                ventana=ventana_local,
+                reserva_salida=min(salida_local, max(256, ventana_local // 4)),
+                umbral_compactacion=1.0,
+            ),
+            workspace=None,
+            session_id=(actual().session_id if actual() else None),
+            resumir_cb=None,
+            emitir=traza_cb)
     prompt_tools = prompt_override if prompt_override is not None else _prompt_tools(es_api=es_api, guiado=not es_api and isinstance(llm, ClienteLocal) and ajustes['acciones_estructuradas'], categorias=categorias_iniciales if es_api else None)
     scratch = ([{"role": "system", "content": prompt_tools}]
                if prompt_tools else [])
@@ -2110,7 +2164,12 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
         api_cfg = obtener_config_api(rol_tools) if es_api else {}
         context = api_cfg.get('context_window', 32768) if es_api else ajustes['codigo_ctx']
         output = (llm.max_tokens or 8192) if es_api else ajustes['codigo_salida']
-        msgs = preparar_contexto(msgs, context, output, tools=llm.tools if es_api else None, objetivo=objetivo_contextual)
+        if gestor_contexto is not None:
+            msgs = gestor_contexto.preparar(
+                msgs, tools=llm.tools if es_api else None,
+                objetivo=objetivo_contextual)
+        else:
+            msgs = preparar_contexto(msgs, context, output, tools=llm.tools if es_api else None, objetivo=objetivo_contextual)
         lc = msgs if es_api else [_dict_a_langchain(x) for x in msgs]
         t0_paso = time.monotonic()
         cortar = threading.Event()
@@ -2304,12 +2363,15 @@ def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None,
 
 def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb,
                            traza_cb, debe_detenerse, revisar_visual_cb,
-                           on_reasoning_cb, imagenes=None, permitir_tools=True):
+                           on_reasoning_cb, imagenes=None, permitir_tools=True,
+                           usar_historial=True):
     """Ruta explícita de la UI. Solo Constructor entrega herramientas al modelo."""
     from services.run_context import actual
     from services.tools.cache_proyecto import cargar_mensajes_sesion
 
     codigo = modo != 'chat'
+    if config.get('roleplay_activo') and not codigo:
+        permitir_tools = False
     rol = 'codigo' if codigo else 'chat'
     ajustes = obtener_ajustes(config)
     perfil = obtener_config_api(rol) if config.get('modo_api_' + rol) else None
@@ -2340,14 +2402,15 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
         )
     mensajes = [SystemMessage(content=instruccion)]
     canal = 'tecnico' if codigo else 'chat'
-    previos = [m for m in cargar_mensajes_sesion(actual().session_id)
-               if m.get('canal', 'chat') == canal and m.get('rol') in ('usuario', 'ia')
-               and m.get('tipo') != 'interrumpido']
-    if previos and previos[-1]['rol'] == 'usuario':
-        previos.pop()
-    for previo in previos[-12:]:
-        clase = HumanMessage if previo['rol'] == 'usuario' else AIMessage
-        mensajes.append(clase(content=previo['texto']))
+    if usar_historial:
+        previos = [m for m in cargar_mensajes_sesion(actual().session_id)
+                   if m.get('canal', 'chat') == canal and m.get('rol') in ('usuario', 'ia')
+                   and m.get('tipo') != 'interrumpido']
+        if previos and previos[-1]['rol'] == 'usuario':
+            previos.pop()
+        for previo in previos[-12:]:
+            clase = HumanMessage if previo['rol'] == 'usuario' else AIMessage
+            mensajes.append(clase(content=previo['texto']))
     modelo = MODELO_CODIGO if codigo else MODELO_CHAT
     salida = (perfil.get('max_tokens', 8192) if perfil else ajustes['codigo_salida']) if codigo else 400
     ventana = int(perfil.get('context_window', 32768)) if perfil else ajustes['codigo_ctx' if codigo else 'chat_ctx']
@@ -2437,6 +2500,13 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
         str(r) for r in (adjuntos or [])
         if str(r).lower().endswith(_EXTENSIONES_IMAGEN)
     ]
+    if (config.get("roleplay_activo")
+            and modo_explicito in ("chat", "simple") and not modo_codigo):
+        return _invocar_modo_explicito(
+            "chat", mensaje_usuario, texto_adjunto, config, on_token, permiso_cb,
+            traza_cb, debe_detenerse, revisar_visual_cb, on_reasoning_cb,
+            imagenes=imagenes_adjuntas, permitir_tools=False,
+            usar_historial=True)
     if not str(texto_adjunto or "").strip() or imagenes_adjuntas:
         from services.tareas_documentos import (
             detectar_tarea_desde_plan, detectar_tarea_documento_imagen,
@@ -2516,13 +2586,16 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     except Exception as _mcp_exc:
         print(f"[MCP] ruta directa no disponible: {_mcp_exc}")
 
-    if (modo_explicito in ('chat', 'simple', 'constructor')
-            and not str(texto_adjunto or '').strip() and not imagenes_adjuntas
-            and _es_saludo_simple(mensaje_usuario)):
-        return _invocar_modo_explicito(
-            'chat', mensaje_usuario, '', config, on_token, permiso_cb, traza_cb,
-            debe_detenerse, revisar_visual_cb, on_reasoning_cb,
-            imagenes=None, permitir_tools=False)
+    if (modo_explicito in ('chat', 'simple')
+            and not str(texto_adjunto or '').strip() and not imagenes_adjuntas):
+        charla = _clasificar_charla(mensaje_usuario, debe_detenerse)
+        if charla is None:
+            charla = _charla_sin_modelo(mensaje_usuario)
+        if charla:
+            return _invocar_modo_explicito(
+                'chat', mensaje_usuario, '', config, on_token, permiso_cb,
+                traza_cb, debe_detenerse, revisar_visual_cb, on_reasoning_cb,
+                imagenes=None, permitir_tools=False, usar_historial=False)
 
     if modo_explicito in ('chat', 'simple', 'constructor'):
         return _invocar_modo_explicito(modo_explicito, mensaje_usuario, texto_adjunto,

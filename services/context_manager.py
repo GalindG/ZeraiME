@@ -223,6 +223,11 @@ class GestorContexto:
                 flujo.write(json.dumps(entrada, ensure_ascii=False) + "\n")
         except OSError:
             pass
+        try:
+            from services.sessions import hooks
+            hooks.evento(self.session_id, "contexto_" + str(tipo), **datos)
+        except Exception:
+            pass
         if self.emitir:
             try:
                 self.emitir({"tipo": "contexto", "texto": self._texto_evento(tipo, datos)})
@@ -264,6 +269,11 @@ class GestorContexto:
                     despues=usage.get("prompt_cache_miss_tokens"),
                     motivo=f"completion={usage.get('completion_tokens', 0)} "
                            f"factor={self._factor:.2f}")
+        try:
+            from services.sessions import hooks
+            hooks.usage(self.session_id, usage, self._ultimo_estimado)
+        except Exception:
+            pass
 
     def medir(self, mensajes, tools=None):
         system = sum(self._t(m) for m in mensajes
@@ -367,6 +377,12 @@ class GestorContexto:
         self._firma_resumen = firma
         self._guardar_estado()
         self.evento("resumen", tokens=estimar_tokens(resumen))
+        try:
+            from services.sessions import hooks
+            hooks.resumen(self.session_id, resumen, motivo="incremental",
+                          tokens=estimar_tokens(resumen))
+        except Exception:
+            pass
         return resumen
 
     def resumir_fase(self, objetivo, hecho):
@@ -385,6 +401,12 @@ class GestorContexto:
                 self._resumen, self.politica.max_resumen)
         self._guardar_estado()
         self.evento("resumen_fase", tokens=estimar_tokens(hecho))
+        try:
+            from services.sessions import hooks
+            hooks.resumen(self.session_id, self._resumen, motivo="fase",
+                          tokens=estimar_tokens(self._resumen), fase=hecho[:200])
+        except Exception:
+            pass
 
     def podar_salidas(self, mensajes, protegidos=None):
         """Sustituye resultados de tools antiguos; conserva llamada y argumentos."""

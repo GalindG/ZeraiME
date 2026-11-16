@@ -34,7 +34,7 @@ class QtAgenteTests(TestCase):
             ventana.close()
         for ventana in (self.z.quick, self.z.burbuja, self.z.avatar, self.z.maestro,
                         self.z.overlay, self.z.personalizar, self.z.adjuntos_ventana,
-                        self.z.avatar.globo):
+                        self.z.actividad_avatar, self.z.avatar.globo):
             ventana.close()
             ventana.deleteLater()
         self.z.deleteLater()
@@ -119,6 +119,16 @@ class QtAgenteTests(TestCase):
                    return_value={"programas": programas}):
             self.z._sincronizar_programas()
         self.assertEqual(self.z.config["programas"], programas)
+
+    def test_si_el_permiso_no_abre_no_bloquea_al_worker(self):
+        import threading
+        ev = threading.Event()
+        res = {}
+        with patch("view_qt.app_window_qt.QMessageBox",
+                   side_effect=RuntimeError("sin ventana")):
+            self.z._ask_permiso("crear", (ev, res, {"nombre": "x"}))
+        self.assertTrue(ev.is_set())
+        self.assertFalse(res.get("ok"))
 
     def test_investigacion_pdf_se_ve_paso_a_paso_en_el_panel(self):
         import tempfile

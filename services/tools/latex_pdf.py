@@ -47,6 +47,25 @@ def _parrafos(texto):
     return [p.strip() for p in str(texto or "").split("\n\n") if p.strip()]
 
 
+def _bloque_tabla(filas):
+    if not filas:
+        return []
+    columnas = max(1, len(filas[0]))
+    ancho = 0.88 / columnas
+    especificacion = "".join(
+        r"p{" + f"{ancho:.3f}" + r"\textwidth}" for _ in range(columnas))
+    lineas = [
+        r"\begin{center}\begin{tabular}{" + especificacion + "}",
+        r"\toprule",
+        " & ".join(_tex(c) for c in filas[0]) + r" \\",
+        r"\midrule",
+    ]
+    for fila in filas[1:]:
+        lineas.append(" & ".join(_tex(c) for c in fila) + r" \\")
+    lineas += [r"\bottomrule", r"\end{tabular}\end{center}"]
+    return lineas
+
+
 def _normalizar_contenido(secciones):
     if not secciones:
         return []
@@ -175,18 +194,39 @@ def _plantilla(titulo, autor, margenes, interlineado, portada, contenido,
                 if leyenda:
                     lineas.append(r"\begin{center}\small " + _tex(leyenda)
                                   + r"\end{center}")
+                explicacion = (imagen.get("explicacion")
+                               if isinstance(imagen, dict) else "")
+                if explicacion:
+                    lineas.append(r"\begin{center}\small "
+                                  + _tex(explicacion) + r"\end{center}")
             for item in sec.get("bullets") or []:
                 lineas.append(r"\begin{itemize}\item " + _tex(item) + r"\end{itemize}")
             if sec.get("tabla"):
-                filas = sec["tabla"]
-                if filas:
-                    lineas += [r"\begin{center}\begin{tabular}{" + "l" * len(filas[0]) + "}",
-                               r"\toprule"]
-                    lineas.append(" & ".join(_tex(c) for c in filas[0]) + r" \\")
-                    lineas.append(r"\midrule")
-                    for fila in filas[1:]:
-                        lineas.append(" & ".join(_tex(c) for c in fila) + r" \\")
-                    lineas += [r"\bottomrule", r"\end{tabular}\end{center}"]
+                lineas += _bloque_tabla(sec["tabla"])
+            for sub in sec.get("subsecciones") or []:
+                if not isinstance(sub, dict):
+                    continue
+                lineas.append(r"\subsection{" + _tex(sub.get("titulo") or "Apartado") + "}")
+                for parrafo in _parrafos(sub.get("texto")):
+                    lineas.append(_tex(parrafo) + r"\par")
+                for imagen in sub.get("imagenes") or []:
+                    ruta_img = imagen.get("ruta") if isinstance(imagen, dict) else imagen
+                    if not ruta_img:
+                        continue
+                    lineas.append(
+                        r"\begin{center}\includegraphics[width=0.72\textwidth,"
+                        r"height=0.32\textheight,keepaspectratio]{" +
+                        _tex(Path(ruta_img).name) + r"}\end{center}")
+                    leyenda = (imagen.get("leyenda")
+                               if isinstance(imagen, dict) else "")
+                    if leyenda:
+                        lineas.append(r"\begin{center}\small " + _tex(leyenda)
+                                      + r"\end{center}")
+                for item in sub.get("bullets") or []:
+                    lineas.append(r"\begin{itemize}\item " + _tex(item)
+                                  + r"\end{itemize}")
+                if sub.get("tabla"):
+                    lineas += _bloque_tabla(sub["tabla"])
         else:
             lineas.append(r"\section{Contenido}")
             for parrafo in _parrafos(sec):
@@ -255,7 +295,8 @@ def crear_pdf_latex(ruta, titulo="Documento", autor="", secciones=None,
     tex_path = destino.with_suffix(".tex")
     contenido = [dict(sec) if isinstance(sec, dict) else sec
                  for sec in contenido]
-    temporales = []
+    from services.tools.graficas import expandir_graficas
+    temporales = expandir_graficas(contenido, destino.parent)
     for sec in contenido:
         if not isinstance(sec, dict):
             continue

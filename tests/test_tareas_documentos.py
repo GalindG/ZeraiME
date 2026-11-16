@@ -95,6 +95,33 @@ class DeteccionTests(unittest.TestCase):
             mensaje, permitir_sin_investigacion=True)
         self.assertEqual(tarea["tema"], "Zelda")
 
+    def test_detecta_estructura_solicitada_por_el_usuario(self):
+        tarea = td.detectar_tarea_investigacion_pdf(
+            "Hazme un PDF sobre el tecnológico de La Laguna con portada, "
+            "marco teórico, imágenes en el desarrollo, una tabla comparativa, "
+            "explica las imágenes y bibliografía.", True)
+        self.assertIsNotNone(tarea)
+        estructura = tarea["estructura"]
+        self.assertTrue(estructura["pedida"])
+        self.assertTrue(estructura["portada"])
+        self.assertTrue(estructura["tablas"])
+        self.assertTrue(estructura["explicar_imagenes"])
+        self.assertIn("Marco teórico", estructura["secciones"])
+        self.assertIn("Desarrollo", estructura["secciones"])
+        self.assertIn("Desarrollo", estructura["imagenes_en"])
+
+    def test_extrae_nombre_control_y_peticion_de_redaccion(self):
+        tarea = td.detectar_tarea_investigacion_pdf(
+            "Zerai, hazme un pdf de investigación sobre el Tecnológico de La "
+            "Laguna, ponle bastante información, busca que carreras ofrecen y "
+            "ponle mi nombre al documento Guillermo Galindo López, Numero de "
+            "control 24130790 porfa, ah y ponle la fecha de hoy")
+        self.assertIsNotNone(tarea)
+        self.assertEqual(tarea["autor"], "Guillermo Galindo López")
+        self.assertEqual(tarea["numero_control"], "24130790")
+        self.assertTrue(tarea["estructura"]["redactar"])
+        self.assertIn("carreras", tarea["estructura"]["temas"])
+
     def test_pdf_generico_con_imagen_no_inicia_investigacion(self):
         self.assertIsNone(td.detectar_tarea_investigacion_pdf(
             "Hazme un PDF con esta imagen", permitir_sin_investigacion=True))
@@ -140,9 +167,15 @@ class EjecucionTests(unittest.TestCase):
         self.assertTrue(any(e.get("tipo") == "verificacion" and e.get("ok")
                             for e in eventos))
         secciones = latex.call_args.kwargs["secciones"]
-        self.assertTrue(any("Fuente 1" in s["titulo"] for s in secciones))
-        self.assertTrue(any(s["titulo"] in ("Bibliografía", "Bibliograf��a")
+        titulos = [s["titulo"] for s in secciones]
+        self.assertTrue(any(t in ("Introducción", "Introducci��n")
+                            for t in titulos))
+        self.assertFalse(any(t.startswith(("Fuente ", "Noticia "))
+                             for t in titulos))
+        self.assertTrue(any(s["titulo"] in ("Bibliografía", "Bibliograf��a",
+                                            "Bibliograf������a")
                             for s in secciones))
+
 
     def test_logo_va_a_portada_y_otras_imagenes_al_contenido(self):
         eventos = []
@@ -259,6 +292,212 @@ class EjecucionTests(unittest.TestCase):
         self.assertNotIn("[1]", limpio)
         self.assertIn("Developer: Nintendo EAD", limpio)
         self.assertIn("Mode: Single-player", limpio)
+
+    def test_documento_sin_llm_respeta_estructura_y_mete_imagen(self):
+        with tempfile.TemporaryDirectory() as td_:
+            imagen = Path(td_, "foto.png")
+            imagen.write_bytes(b"png")
+            with patch.object(td, "_secciones_con_llm", return_value=None):
+                secciones, _ = td._secciones_documento(
+                    INVESTIGACION, "Zelda",
+                    "portada, marco teórico, desarrollo, imágenes en el desarrollo, "
+                    "bibliografía",
+                    {"pedida": True, "secciones": [
+                        "Marco teórico", "Desarrollo", "Bibliografía"],
+                     "imagenes_en": ["Desarrollo"], "explicar_imagenes": False})
+            titulos = [s["titulo"] for s in secciones]
+            self.assertEqual(titulos[:2], ["Marco teórico", "Desarrollo"])
+            self.assertIn("Bibliografía", titulos)
+            td._insertar_imagenes(
+                secciones, [str(imagen)],
+                {"imagenes_en": ["Desarrollo"], "explicar_imagenes": False})
+            desarrollo = next(s for s in secciones if s["titulo"] == "Desarrollo")
+            self.assertEqual(Path(desarrollo["imagenes"][0]["ruta"]).name, "foto.png")
+
+    def test_pide_redaccion_amplia_usa_la_ia(self):
+        with patch.object(
+                td, "_secciones_con_llm",
+                return_value=([{"titulo": "Carreras", "texto": "Oferta académica."}],
+                              ["https://example.com"])) as redactar:
+            secciones, _ = td._secciones_documento(
+                INVESTIGACION, "Zelda",
+                "ponle bastante información y busca qué carreras ofrecen",
+                {"pedida": False, "redactar": True, "temas": ["carreras"]})
+        redactar.assert_called_once()
+        self.assertEqual(secciones[0]["titulo"], "Carreras")
+
+    def test_prompt_exige_idioma_titulos_originales_y_tercera_persona(self):
+        capturado = {}
+
+        class ClienteFalso:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def invoke(self, mensajes):
+                capturado["prompt"] = "\n".join(
+                    str(m.get("content") or "") for m in mensajes)
+                return type("R", (), {
+                    "content": ('{"secciones":[{"titulo":"Infosys",'
+                                '"texto":"Texto."}],"bibliografia":[]}')
+                })()
+
+        with patch.object(td, "_perfil_redaccion",
+                          return_value={"modelo_chat": "m", "api_key": "k",
+                                        "base_url": "https://x/v1"}):
+            with patch("services.api_client.ClienteAPIOnline", ClienteFalso):
+                td._secciones_con_llm(
+                    "Infosys", "Haz un documento en español sobre Infosys",
+                    {}, "Material en inglés.")
+        prompt = capturado["prompt"]
+        self.assertIn("mismo idioma", prompt)
+        self.assertIn("Crea tú todos los títulos", prompt)
+        self.assertIn("tercera persona", prompt)
+        self.assertIn("entre comillas", prompt)
+        self.assertIn("no dejes titulares", prompt)
+        self.assertIn("nunca por fuentes", prompt)
+        self.assertIn("No crees secciones llamadas 'Fuente 1'", prompt)
+        self.assertIn("subsecciones", prompt)
+        self.assertIn("tablas comparativas", prompt)
+        self.assertIn("gráfica solo si hay datos numéricos", prompt)
+
+    def test_llm_parsea_subsecciones_tabla_y_grafica(self):
+        class ClienteFalso:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def invoke(self, mensajes):
+                return type("R", (), {
+                    "content": (
+                        '{"secciones":[{"titulo":"Oferta educativa",'
+                        '"texto":"La institución ofrece varias carreras.",'
+                        '"subsecciones":[{"titulo":"Ingenierías",'
+                        '"texto":"Se agrupan por área.",'
+                        '"bullets":["Electrónica","Mecánica"],'
+                        '"tabla":[["Área","Programa"],'
+                        '["Ingeniería","Mecánica"]]}],'
+                        '"grafica":{"titulo":"Programas por área",'
+                        '"etiquetas":["Ingeniería","Licenciatura"],'
+                        '"valores":[9,1],"unidad":"Programas",'
+                        '"fuente":"Portal institucional"}}],'
+                        '"bibliografia":[{"titulo":"Portal",'
+                        '"url":"https://example.com"}]}')
+                })()
+
+        with patch.object(td, "_perfil_redaccion",
+                          return_value={"modelo_chat": "m", "api_key": "k",
+                                        "base_url": "https://x/v1"}), \
+                patch("services.api_client.ClienteAPIOnline", ClienteFalso):
+            secciones, bibliografia = td._secciones_con_llm(
+                "ITL", "Haz un documento completo", {}, "Material.")
+        self.assertEqual(secciones[0]["titulo"], "Oferta educativa")
+        self.assertEqual(secciones[0]["subsecciones"][0]["titulo"],
+                         "Ingenierías")
+        self.assertEqual(secciones[0]["grafica"]["valores"], [9.0, 1.0])
+        self.assertEqual(len(bibliografia), 1)
+
+    def test_llm_rechaza_titulos_de_fuentes(self):
+        class ClienteFalso:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def invoke(self, mensajes):
+                return type("R", (), {
+                    "content": ('{"secciones":[{"titulo":"Fuente 1: Infosys",'
+                                '"texto":"Texto."}],"bibliografia":[]}')
+                })()
+
+        with patch.object(td, "_perfil_redaccion",
+                          return_value={"modelo_chat": "m", "api_key": "k",
+                                        "base_url": "https://x/v1"}), \
+                patch("services.api_client.ClienteAPIOnline", ClienteFalso):
+            self.assertIsNone(td._secciones_con_llm(
+                "Infosys", "Haz un documento completo", {}, "Material."))
+
+    def test_documento_sin_estructura_tambien_usa_la_ia(self):
+        with patch.object(
+                td, "_secciones_con_llm",
+                return_value=([{"titulo": "Temas", "texto": "Texto."}],
+                              ["https://example.com"])) as redactar:
+            secciones, _ = td._secciones_documento(
+                INVESTIGACION, "Infosys",
+                "Hazme un pdf de investigación sobre la empresa Infosys porfa completa",
+                {"pedida": False, "redactar": False, "secciones": []})
+        redactar.assert_called_once()
+        self.assertEqual(secciones[0]["titulo"], "Temas")
+
+    def test_titulo_limpio_no_conserva_instrucciones(self):
+        tema = ("porque firefox no esta basado en chromium y que ventajas y "
+                "desventajas tiene")
+        titulo = td._titulo_limpio(
+            tema, "hazme un pdf, pon el pdf en el escritorio porfa")
+        self.assertNotIn("pdf", titulo.lower())
+        self.assertNotIn("escritorio", titulo.lower())
+        self.assertIn("Firefox", titulo)
+
+    def test_titulo_final_se_basa_en_el_material(self):
+        class ClienteFalso:
+            def __init__(self, *args, **kwargs):
+                pass
+            def invoke(self, mensajes):
+                return type("R", (), {
+                    "content": "Firefox frente a Chromium: independencia t?cnica"
+                })()
+
+        with patch.object(td, "_perfil_redaccion",
+                          return_value={"modelo_chat": "m", "api_key": "k",
+                                        "base_url": "https://x/v1"}), \
+                patch("services.api_client.ClienteAPIOnline", ClienteFalso):
+            titulo = td._titulo_final(
+                "Firefox y Chromium",
+                "Hazme un PDF y ponle mi nombre en la portada: Guillermo",
+                "Firefox usa Gecko; Chromium usa Blink. Ventajas y desventajas.")
+        self.assertEqual(titulo, "Firefox frente a Chromium: independencia t?cnica")
+
+    def test_sin_fuentes_fiables_no_crea_pdf(self):
+        with tempfile.TemporaryDirectory() as td_:
+            with patch.object(td, "carpeta_escritorio", return_value=Path(td_)), \
+                    patch("services.investigacion.investigar",
+                          return_value="No pude completar la investigaci?n de ?X?."), \
+                    patch("services.tools.latex_pdf.crear_pdf_latex") as latex:
+                respuesta = td.ejecutar_investigacion_pdf(
+                    {"tema": "X", "titulo": "X", "escritorio": True})
+        self.assertIn("No encontr\u00e9 informaci\u00f3n fiable", respuesta)
+        latex.assert_not_called()
+
+    def test_problemas_detecta_documento_que_se_rinde(self):
+        tarea = {"autor": "A", "numero_control": "1",
+                 "instruccion": "investiga Firefox"}
+        texto = ("A ? N.? control 1\nBibliograf?a\n"
+                 "No se pudo completar la investigaci?n por falta de fuentes.")
+        with patch.object(td, "_leer_texto_pdf", return_value=texto):
+            problemas = td._problemas_documento("x.pdf", tarea, {})
+        self.assertTrue(any("no pudo completar" in p for p in problemas))
+
+    def test_problemas_detecta_pdf_crudo_y_faltantes(self):
+        tarea = {"autor": "Guillermo Galindo López",
+                 "numero_control": "24130790",
+                 "instruccion": "busca qué carreras ofrecen"}
+        with patch.object(td, "_leer_texto_pdf",
+                          return_value="1. Fuente 1: algo\nTexto sin carreras."):
+            problemas = td._problemas_documento("x.pdf", tarea, {})
+        self.assertTrue(any("autor" in p for p in problemas))
+        self.assertTrue(any("control" in p for p in problemas))
+        self.assertTrue(any("bibliografía" in p for p in problemas))
+        self.assertTrue(any("sin organizar" in p for p in problemas))
+        self.assertTrue(any("carreras" in p for p in problemas))
+
+    def test_fallback_redactar_organiza_en_secciones(self):
+        with patch.object(td, "_secciones_con_llm", return_value=None):
+            secciones, _ = td._secciones_documento(
+                INVESTIGACION, "Zelda",
+                "ponle bastante información y busca qué carreras ofrecen",
+                {"pedida": False, "redactar": True,
+                 "temas": ["carreras"], "secciones": []})
+        titulos = [s["titulo"] for s in secciones]
+        self.assertIn("Introducción", titulos)
+        self.assertIn("Carreras ofrecidas", titulos)
+        self.assertIn("Conclusión", titulos)
+        self.assertFalse(any(t.startswith("Fuente ") for t in titulos))
 
     def test_invocar_ia_ejecuta_antes_del_modelo(self):
         from services import ai_agent

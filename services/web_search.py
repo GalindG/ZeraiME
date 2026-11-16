@@ -2,6 +2,7 @@ import re
 import time
 import socket
 import threading
+import unicodedata
 import requests
 import difflib
 import json
@@ -1612,6 +1613,13 @@ def _buscar_wikipedia_investigacion(
                 if not fragmento:
                     continue
 
+                if not _fuente_es_pertinente(consulta, titulo, url, fragmento):
+                    print(
+                        f"[INVESTIGACION] Wikipedia candidato #{indice} descartado "
+                        f"por no corresponder al tema exacto: {titulo}"
+                    )
+                    continue
+
                 fuentes.append({
                     "titulo": titulo,
                     "url": url,
@@ -1674,13 +1682,85 @@ def _agregar_fuente_investigacion(
 
 
 _UMBRAL_RELEVANCIA_INVESTIGACION = 0.34
+_RELEVANCIA_CACHE = {}
+
+
+def _normalizar_relevancia(texto):
+    s = unicodedata.normalize("NFKD", str(texto or ""))
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    s = re.sub(r"[^a-z0-9]+", " ", s.casefold())
+    return " ".join(s.split())
+
+
+def _claves_relevancia(consulta):
+    return {
+        p for p in _normalizar_relevancia(consulta).split()
+        if len(p) > 2 and p not in _STOPWORDS_INVESTIGACION
+    }
+
+
+def _relevancia_llm(consulta, titulo, url, texto):
+    """Pregunta al LLM corto si la fuente trata del tema exacto solicitado."""
+    if _LLM_FN is None:
+        return None
+    clave = (consulta, url)
+    if clave in _RELEVANCIA_CACHE:
+        return _RELEVANCIA_CACHE[clave]
+    prompt = (
+        "Eres un verificador de fuentes. Decide si la fuente trata EXACTAMENTE "
+        "del tema solicitado, incluida la misma entidad, institución, persona, "
+        "ciudad o ubicación. Rechaza homónimos, otra sede, otra institución con "
+        "nombre parecido y páginas genéricas.\n\n"
+        f"Tema solicitado: {consulta}\n"
+        f"Título: {titulo}\n"
+        f"URL: {url}\n"
+        f"Texto: {str(texto or '')[:1200]}\n\n"
+        'Responde SOLO JSON: {"relevante": true} o {"relevante": false}.'
+    )
+    try:
+        respuesta = str(_LLM_FN(prompt) or "").strip()
+    except Exception:
+        return None
+    m = re.search(r'"relevante"\s*:\s*(true|false)', respuesta, re.I)
+    if m:
+        valor = m.group(1).lower() == "true"
+    else:
+        bajo = respuesta.lower()
+        if re.match(r"^\s*(no|nunca|falso)\b", bajo):
+            valor = False
+        elif re.match(r"^\s*(s[ií]|verdadero)\b", bajo):
+            valor = True
+        else:
+            valor = None
+    if valor is not None:
+        _RELEVANCIA_CACHE[clave] = valor
+    return valor
+
+
+def _fuente_es_pertinente(consulta, titulo, url, texto, claves_core=None):
+    """Gate estricto por entidad y, si hay API, confirmación del LLM."""
+    claves = _claves_relevancia(consulta) or set(claves_core or ())
+    if not claves:
+        return True
+    cuerpo = _normalizar_relevancia(f"{titulo} {url} {texto}")
+    presentes = sum(1 for clave in claves if clave in cuerpo)
+    necesarias = max(1, (len(claves) * 3 + 3) // 4)
+    if presentes == 0:
+        return False
+    if _LLM_FN is None and presentes < necesarias:
+        return False
+    veredicto = _relevancia_llm(consulta, titulo, url, texto)
+    if veredicto is None:
+        return presentes >= necesarias
+    return veredicto
 
 
 def _relevancia_claves(claves, texto: str) -> float:
     if not claves:
         return 1.0
-    presentes = set(re.findall(r'[a-záéíóúñ0-9]+', (texto or "").lower()))
-    return len(set(claves) & presentes) / len(set(claves))
+    claves_norm = {_normalizar_relevancia(c) for c in claves if c}
+    presentes = set(_normalizar_relevancia(texto).split())
+    return len(claves_norm & presentes) / len(claves_norm)
 
 
 def _score_candidato_inv(titulo: str, url: str, snippet: str, claves) -> float:
@@ -1834,7 +1914,7 @@ def obtener_investigacion_profunda(
 
     consulta = (consulta or "").strip()
     max_fuentes_total = max_fuentes
-    reserva_recientes = min(5, max(2, max_fuentes // 2)) if consultas_extra else 0
+    reserva_recientes = min(2, max(1, max_fuentes // 4)) if consultas_extra else 0
     max_fuentes_tema = max(2, max_fuentes - reserva_recientes)
 
     def _avisar(texto: str):
@@ -1979,6 +2059,10 @@ def obtener_investigacion_profunda(
                         titulo, frag_snip, href, consulta)
                         + puntaje_snippet * 0.25 + penalizacion - 2.0),
                 }
+                if not _fuente_es_pertinente(
+                        consulta, titulo, href, frag_snip, claves_core):
+                    print(f"[INVESTIGACION] Fuente descartada por tema: {href}")
+                    continue
                 if _agregar_fuente_investigacion(
                         fuentes, urls_vistas, candidato, max_fuentes):
                     snippets_usados[0] += 1
@@ -2008,6 +2092,13 @@ def obtener_investigacion_profunda(
             }
             if lectura_completa:
                 candidato["contenido"] = texto_pagina
+            elif texto_pagina:
+                candidato["contenido"] = texto_pagina[:12000]
+
+            if not _fuente_es_pertinente(
+                    consulta, titulo, href, fragmento, claves_core):
+                print(f"[INVESTIGACION] Fuente descartada por tema: {href}")
+                continue
 
             if _agregar_fuente_investigacion(
                     fuentes, urls_vistas, candidato, max_fuentes):

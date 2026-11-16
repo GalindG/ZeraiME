@@ -138,6 +138,11 @@ class AvatarQt(QWidget):
             self._inicio = time.monotonic()
             self._tick()
 
+    def detener_caminata(self):
+        self._walk.stop()
+        self._destino = None
+        self._llegada = None
+
     def caminar_hasta(self, x, y, *, al_llegar=None, pantalla=None):
         destino = self._ubicar(x, y, pantalla=pantalla)
         if self._walk.isActive() and destino == self._destino:

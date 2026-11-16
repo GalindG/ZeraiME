@@ -24,6 +24,7 @@ from view_qt import paleta_qt
 from view_qt.ventana_qt import VentanaAero
 from view_qt.avatar_qt import AvatarQt
 from view_qt.adjuntos_qt import VentanaAdjuntos
+from view_qt.actividad_avatar_qt import VentanaActividadAvatar
 from view_qt.tabs_qt import PanelGeneral, PanelProgramas, PanelChat
 from view_qt.mcp_qt import PanelMCP
 
@@ -246,6 +247,9 @@ class ZeraiApp(QObject):
         for nombre, (ventana, _panel) in self.cajones.items():
             self._construir_controles_cajon(ventana, nombre)
         self.cajones["general"][1].avatar_cambiado.connect(self.avatar.cargar)
+        self.cajones["general"][1].perfil_cambiado.connect(self._perfil_cambiado)
+        self.cajones["chat"][1].btn_roleplay.toggled.connect(self._set_roleplay)
+        self.burbuja_roleplay.toggled.connect(self._set_roleplay)
         self.cajones["general"][1].escucha_cambiada.connect(self._set_escucha)
         self.cajones["general"][1].probar_activacion.connect(self._probar_activacion)
         self.cajones["chat"][1].enviar.connect(self._enviar_chat)
@@ -276,7 +280,9 @@ class ZeraiApp(QObject):
         self.avatar.archivos_soltados.connect(self._soltar_archivos_avatar)
 
         self._construir_quick()
+        self._construir_actividad_avatar()
         self._construir_personalizar()
+        self._aplicar_roleplay_ui()
 
         self.overlay.show()
         self.maestro.show()
@@ -305,7 +311,7 @@ class ZeraiApp(QObject):
         t = M.tok(self.nombre_tema)
         self.burbuja = VentanaAero(self.nombre_tema)
         self.burbuja.setAttribute(Qt.WA_ShowWithoutActivating, True)
-        self.burbuja.setFixedWidth(246)
+        self.burbuja.setFixedWidth(310)
         b = self.burbuja.raiz
         b.setContentsMargins(6, 5, 6, 5)
         b.setSpacing(3)
@@ -328,6 +334,22 @@ class ZeraiApp(QObject):
         cerrar.clicked.connect(self._plegar_burbuja)
         fila.addWidget(cerrar, 0, Qt.AlignTop)
         b.addLayout(fila)
+        acciones_burbuja = QHBoxLayout()
+        acciones_burbuja.setSpacing(3)
+        self.burbuja_nueva = M.BotonGel("Nueva sesión", t["tab"], alto=21)
+        self.burbuja_nueva.setToolTip("Crear una sesión nueva sin abrir la pestaña de chat")
+        self.burbuja_nueva.clicked.connect(self._burbuja_nueva_sesion)
+        self.burbuja_actividad = M.BotonGel("Abrir actividad", t["tab"], alto=21)
+        self.burbuja_actividad.setToolTip("Mostrar el panel de actividad de Zerai")
+        self.burbuja_actividad.clicked.connect(self._burbuja_abrir_actividad)
+        self.burbuja_roleplay = M.BotonGel("Roleplay", t["tab"], alto=21)
+        self.burbuja_roleplay.setCheckable(True)
+        self.burbuja_roleplay.setToolTip(
+            "Roleplay: conversaci?n pura sin herramientas ni actividad")
+        acciones_burbuja.addWidget(self.burbuja_nueva, 1)
+        acciones_burbuja.addWidget(self.burbuja_actividad, 1)
+        acciones_burbuja.addWidget(self.burbuja_roleplay, 1)
+        b.addLayout(acciones_burbuja)
         self.burbuja_menu = QWidget()
         opciones = QVBoxLayout(self.burbuja_menu)
         opciones.setContentsMargins(0, 0, 0, 0)
@@ -479,6 +501,23 @@ class ZeraiApp(QObject):
         self.burbuja_aviso.setText(texto)
         self.burbuja_aviso.setVisible(bool(texto))
         self._ajustar_burbuja()
+
+    def _burbuja_nueva_sesion(self):
+        self.burbuja_entrada.clear()
+        self._aviso_burbuja("")
+        self._nuevo_chat()
+        self._aviso_burbuja("Nueva sesión")
+
+    def _burbuja_abrir_actividad(self):
+        if self._roleplay_activo():
+            return
+        self._actividad_avatar_solicitada = True
+        self._actividad_avatar_manual = False
+        self._sincronizar_actividad_avatar()
+        try:
+            self.actividad_avatar.raise_()
+        except Exception:
+            pass
 
     def _burbuja_enviar(self):
         texto = self.burbuja_entrada.toPlainText().strip()
@@ -651,6 +690,144 @@ class ZeraiApp(QObject):
         self._quick_traza = []
         self._quick_respuesta_txt = ""
         self.quick.adjustSize()
+
+    def _construir_actividad_avatar(self):
+        self._actividad_avatar_manual = False
+        self._actividad_avatar_solicitada = False
+        self._actividad_avatar_desplazamiento = None
+        self.actividad_avatar = VentanaActividadAvatar(self.nombre_tema)
+        self.actividad_avatar.panel.detener.connect(self._detener)
+        self.actividad_avatar.cerrada.connect(self._actividad_avatar_cerrada)
+        self._actividad_reintento = QTimer(self)
+        self._actividad_reintento.setSingleShot(True)
+        self._actividad_reintento.setInterval(180)
+        self._actividad_reintento.timeout.connect(self._sincronizar_actividad_avatar)
+
+    def _actividad_avatar_cerrada(self):
+        self._actividad_avatar_manual = True
+        self._actividad_avatar_solicitada = False
+        self._actividad_reintento.stop()
+        self.actividad_avatar.hide()
+        self._restaurar_actividad()
+
+    def _posicion_actividad_avatar(self, a_la_derecha=False):
+        scr = self.avatar.screen().availableGeometry()
+        figura = self.avatar.rect_sprite()
+        w, h = self.actividad_avatar.width(), self.actividad_avatar.height()
+        if a_la_derecha:
+            x = figura.right() + 6
+        else:
+            x = figura.left() - w - 6
+            if x < scr.left():
+                return None
+        x = max(scr.x(), min(x, scr.right() + 1 - w))
+        y = max(scr.y(), min(figura.y() + 3, scr.bottom() + 1 - h))
+        return x, y
+
+    def _ventanas_grupo_actividad(self):
+        return [v for v in (getattr(self, "quick", None),
+                            getattr(self, "burbuja", None))
+                if v is not None and v.isVisible()]
+
+    def _desplazar_grupo_actividad(self):
+        if self._actividad_avatar_desplazamiento is not None:
+            return True
+        if not self.avatar.isVisible() or self.avatar._walk.isActive():
+            return False
+        scr = self.avatar.screen().availableGeometry()
+        figura = self.avatar.rect_sprite()
+        w = self.actividad_avatar.width()
+        delta = scr.left() + w + 6 - figura.left()
+        if delta <= 0:
+            return True
+        marco = self.avatar.frameGeometry()
+        grupo = self._ventanas_grupo_actividad()
+        if marco.right() + delta > scr.right() + 1:
+            return False
+        if any(v.frameGeometry().right() + delta > scr.right() + 1
+               for v in grupo):
+            return False
+        self._actividad_avatar_desplazamiento = {
+            "avatar": self.avatar.pos(),
+            "ventanas": [(v, v.pos()) for v in grupo],
+        }
+        self._actividad_reintento.stop()
+        self._quick_move_timer.stop()
+        self._seg_timer.stop()
+        self._acomodando_actividad = True
+        try:
+            self.avatar.detener_caminata()
+            self.avatar.move(marco.left() + delta, marco.top())
+            for v in grupo:
+                v.move(v.x() + delta, v.y())
+        finally:
+            self._acomodando_actividad = False
+        return True
+
+    def _restaurar_actividad(self):
+        self._actividad_reintento.stop()
+        desplazamiento = self._actividad_avatar_desplazamiento
+        self._actividad_avatar_desplazamiento = None
+        if not desplazamiento:
+            return
+        destino = desplazamiento.get("avatar")
+        ventanas = desplazamiento.get("ventanas") or []
+        if (self._avatar_base_transitorios is not None
+                and not any(v is self.quick and v.isVisible()
+                            for v, _ in ventanas)
+                and not self.burbuja.isVisible()):
+            destino = self._avatar_base_transitorios
+            self._avatar_base_transitorios = None
+        self._acomodando_actividad = True
+        try:
+            if destino is not None:
+                self.avatar.move(destino)
+            for ventana, posicion in ventanas:
+                if ventana.isVisible():
+                    ventana.move(posicion)
+        finally:
+            self._acomodando_actividad = False
+
+    def _junto_actividad_avatar(self):
+        posicion = self._posicion_actividad_avatar()
+        if posicion is None:
+            posicion = self._posicion_actividad_avatar(a_la_derecha=True)
+        return posicion
+
+    def _sincronizar_actividad_avatar(self):
+        if not hasattr(self, "actividad_avatar"):
+            return
+        chat_visible = self.cajones["chat"][0].isVisible()
+        mostrar = (self.avatar.isVisible() and not chat_visible
+                   and not self._actividad_avatar_manual
+                   and not self._roleplay_activo()
+                   and self._actividad_avatar_solicitada)
+        if not mostrar:
+            self._actividad_reintento.stop()
+            if self.actividad_avatar.isVisible():
+                self.actividad_avatar.hide()
+            if self._actividad_avatar_desplazamiento is not None:
+                self._restaurar_actividad()
+            return
+        if self.actividad_avatar.isVisible():
+            posicion = (self._posicion_actividad_avatar()
+                        or self._posicion_actividad_avatar(a_la_derecha=True))
+            self.actividad_avatar.move(*posicion)
+            self.actividad_avatar.raise_()
+            return
+        posicion = self._posicion_actividad_avatar()
+        if posicion is None:
+            if self._desplazar_grupo_actividad():
+                posicion = self._posicion_actividad_avatar()
+            if posicion is None and self.avatar._walk.isActive():
+                self._actividad_reintento.start()
+                return
+            if posicion is None:
+                posicion = self._posicion_actividad_avatar(a_la_derecha=True)
+        self.actividad_avatar.move(*posicion)
+        self.actividad_avatar.show()
+        self.actividad_avatar.raise_()
+        self._actividad_reintento.stop()
 
     def _quick_altura(self):
         ajustar_editor(self.quick_entrada, 26)
@@ -1057,6 +1234,7 @@ class ZeraiApp(QObject):
                 pass
         if v.isVisible():
             if self.config.get(f"cajon_fijado_{nombre}", False):
+                self._sincronizar_actividad_avatar()
                 return
             self._restablecer_cajon(nombre)
             v.hide()
@@ -1069,6 +1247,7 @@ class ZeraiApp(QObject):
                 self._posicionar_cajon_junto_tab(nombre)
             v.show()
             v.raise_()
+        self._sincronizar_actividad_avatar()
 
     def _construir_controles_cajon(self, ventana, nombre):
         barra = QWidget()
@@ -1140,7 +1319,7 @@ class ZeraiApp(QObject):
             return
         v._geo_anterior = v.geometry()
         tam = {"general": (560, 680), "programas": (520, 680),
-               "chat": (820, 580)}[nombre]
+               "chat": (820, 580), "mcp": (620, 720)}[nombre]
         w, h = min(tam[0], scr.width() - 20), min(tam[1], scr.height() - 20)
         v.resize(w, h)
         v.move(scr.center().x() - w // 2, scr.center().y() - h // 2)
@@ -1378,6 +1557,14 @@ class ZeraiApp(QObject):
         from services import ai_agent
         cache_proyecto.nueva_sesion("", "chat")
         ai_agent.reiniciar_memoria()
+        try:
+            self.actividad_avatar.hide()
+            self._actividad_avatar_solicitada = False
+            self._actividad_avatar_manual = False
+            self._actividad_reintento.stop()
+            self._restaurar_actividad()
+        except Exception:
+            pass
         self.cajones["chat"][1]._refrescar_sesiones()
 
     def _buscar_internet(self, texto):
@@ -1455,6 +1642,7 @@ class ZeraiApp(QObject):
         self.quick.raise_()
         self.quick.activateWindow()
         self._marcar_ventana(self.quick)
+        self._sincronizar_actividad_avatar()
         self.quick_entrada.setFocus()
         if not anclado:
             self._zerai_junto_quick(al_llegar="abrir")
@@ -1479,6 +1667,10 @@ class ZeraiApp(QObject):
                 and self.adjuntos_ventana.isVisible()):
             self.adjuntos_ventana.move(
                 *self._junto_avatar(self.adjuntos_ventana))
+        if (hasattr(self, "actividad_avatar")
+                and self.actividad_avatar.isVisible()
+                and self.avatar.isVisible()):
+            self.actividad_avatar.move(*self._junto_actividad_avatar())
         if self.burbuja.isVisible():
             if self.avatar.isVisible():
                 self.burbuja.move(*self._junto_burbuja())
@@ -1606,6 +1798,10 @@ class ZeraiApp(QObject):
                 self.avatar.caminar_hasta(*self._lado_libre(restante),
                                           pantalla=restante.screen())
             return
+        if (self.actividad_avatar.isVisible()
+                and self._actividad_avatar_desplazamiento is not None):
+            self._seg_timer.stop()
+            return
         destino, self._avatar_base_transitorios = self._avatar_base_transitorios, None
         self._seg_timer.stop()
         if destino is not None and self.avatar.isVisible():
@@ -1640,6 +1836,10 @@ class ZeraiApp(QObject):
         self._marcar_ventana(self.quick)
         if not self._quick_anclado:
             self._quick_move_timer.start()
+        if (hasattr(self, "actividad_avatar")
+                and self.actividad_avatar.isVisible()
+                and self.avatar.isVisible()):
+            self.actividad_avatar.move(*self._junto_actividad_avatar())
 
     def personalizar_show(self):
         if not self.personalizar.isVisible():
@@ -1738,11 +1938,65 @@ class ZeraiApp(QObject):
             self.avatar.hide()
             self._cerrar_burbuja()
             self.adjuntos_ventana.hide()
+            try:
+                self.actividad_avatar.hide()
+            except Exception:
+                pass
         else:
             self.avatar.show()
             if self.adjuntos_ventana.rutas:
                 self._actualizar_adjuntos_ventana(
                     self.cajones["chat"][1].adjuntos_actuales())
+
+    def _roleplay_activo(self):
+        return bool(self.config.get("roleplay_activo", False))
+
+    def _aplicar_roleplay_ui(self):
+        activo = self._roleplay_activo()
+        botones = [self.cajones["chat"][1].btn_roleplay, self.burbuja_roleplay]
+        for boton in botones:
+            boton.blockSignals(True)
+            boton.setChecked(activo)
+            boton.setText("Roleplay ON" if activo else "Roleplay")
+            boton.blockSignals(False)
+
+    def _set_roleplay(self, activo):
+        activo = bool(activo)
+        if self._roleplay_activo() != activo:
+            self.config["roleplay_activo"] = activo
+            guardar_configuracion(self.config)
+        self._aplicar_roleplay_ui()
+        if activo:
+            self._actividad_avatar_solicitada = False
+            self._actividad_avatar_manual = True
+            self._actividad_reintento.stop()
+            self.actividad_avatar.hide()
+            self._restaurar_actividad()
+        else:
+            self._actividad_avatar_manual = False
+
+    def _perfil_cambiado(self):
+        try:
+            self.config = cargar_configuracion()
+        except Exception:
+            return
+        try:
+            self.avatar.cargar()
+        except Exception:
+            pass
+        try:
+            from services import ai_agent
+            ai_agent.reiniciar_memoria()
+        except Exception:
+            pass
+        try:
+            self.cajones["programas"][1]._refrescar()
+        except Exception:
+            pass
+        self._sync_api_labels()
+        self._actualizar_gating_rapido()
+        self._set_roleplay(self._roleplay_activo())
+        self._set_escucha(bool(self.config.get("escucha_continua_activa", False)))
 
     def _toggle_escucha(self):
         self._set_escucha(not getattr(self, "_escucha_activa", False))
@@ -2001,6 +2255,14 @@ class ZeraiApp(QObject):
             self.cajones["chat"][1].preparar_turno()
         except Exception:
             pass
+        self._actividad_avatar_manual = False
+        self._actividad_avatar_solicitada = False
+        try:
+            self.actividad_avatar.panel.reiniciar()
+            self.actividad_avatar.panel.estado("Generando")
+        except Exception:
+            pass
+        self._sincronizar_actividad_avatar()
         threading.Thread(target=self._worker_chat,
                          args=(texto, es_codigo, adjuntos or [], modo, rid),
                          daemon=True).start()
@@ -2104,6 +2366,10 @@ class ZeraiApp(QObject):
                 run.cancel()
             except Exception:
                 pass
+        try:
+            self.actividad_avatar.panel.fin("Detenido")
+        except Exception:
+            pass
 
     def _on_traza(self, ev):
         if ev.get("tipo") == "gesto":
@@ -2133,10 +2399,23 @@ class ZeraiApp(QObject):
             self.cajones["chat"][1].set_traza(ev)
         except Exception:
             pass
+        if (ev.get("tipo") == "plan" and ev.get("items")
+                and not self._actividad_avatar_manual
+                and not self._roleplay_activo()):
+            self._actividad_avatar_solicitada = True
+        try:
+            self.actividad_avatar.panel.evento(ev)
+        except Exception:
+            pass
+        self._sincronizar_actividad_avatar()
 
     def _on_razonamiento(self, t):
         try:
             self.cajones["chat"][1].set_traza({"tipo": "pensamiento", "texto": t})
+        except Exception:
+            pass
+        try:
+            self.actividad_avatar.panel.pensamiento_delta(t)
         except Exception:
             pass
 
@@ -2149,25 +2428,47 @@ class ZeraiApp(QObject):
         ev.wait(60)
         return res.get("ok", False)
 
+    def _padre_permiso(self):
+        for ventana in (getattr(self, "quick", None),
+                        self.cajones.get("chat", (None,))[0],
+                        getattr(self, "maestro", None)):
+            if ventana is not None and ventana.isVisible():
+                return ventana
+        return None
+
     def _ask_permiso(self, nombre, payload):
         ev, res, detalles = payload
         detalle = ", ".join(f"{k}={v}" for k, v in (detalles or {}).items())[:300]
-        box = QMessageBox(None)
-        box.setWindowTitle("Permiso ZeraiME")
-        box.setText(f"¿Permitir la acción «{nombre}»?\n{detalle}")
-        b_si = box.addButton("Autorizar", QMessageBox.AcceptRole)
-        b_todo = box.addButton("Autorizar todo (sesión)", QMessageBox.AcceptRole)
-        box.addButton("Denegar", QMessageBox.RejectRole)
-        box.exec()
-        clicked = box.clickedButton()
-        if clicked == b_todo:
-            self._autorizar_todo = True
-            res["ok"] = True
-        elif clicked == b_si:
-            res["ok"] = True
-        else:
+        box = None
+        try:
+            box = QMessageBox()
+            box.setWindowFlags(Qt.Dialog | Qt.WindowStaysOnTopHint)
+            box.setWindowModality(Qt.ApplicationModal)
+            box.setWindowTitle("Permiso ZeraiME")
+            box.setText(f"¿Permitir la acción «{nombre}»?\n{detalle}")
+            b_si = box.addButton("Autorizar", QMessageBox.AcceptRole)
+            b_todo = box.addButton("Autorizar todo (sesión)", QMessageBox.AcceptRole)
+            box.addButton("Denegar", QMessageBox.RejectRole)
+            box.show()
+            box.raise_()
+            box.activateWindow()
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked == b_todo:
+                self._autorizar_todo = True
+                res["ok"] = True
+            elif clicked == b_si:
+                res["ok"] = True
+            else:
+                res["ok"] = False
+        except Exception as exc:
+            print(f"[PERMISO] No se pudo mostrar la autorización: {exc}")
             res["ok"] = False
-        ev.set()
+        finally:
+            res.setdefault("ok", False)
+            ev.set()
+            if box is not None:
+                box.deleteLater()
 
     def _revocar_permisos(self):
         self._autorizar_todo = False
@@ -2217,6 +2518,11 @@ class ZeraiApp(QObject):
         except Exception:
             pass
         self.cajones["chat"][1].stream_fin(texto)
+        try:
+            self.actividad_avatar.panel.fin("Listo")
+        except Exception:
+            pass
+        self._sincronizar_actividad_avatar()
         self._sincronizar_programas()
         try:
             self.cajones["programas"][1]._refrescar()
