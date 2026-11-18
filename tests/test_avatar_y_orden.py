@@ -11,12 +11,21 @@ from services import orden_carpetas as orden
 
 
 class AvatarTests(TestCase):
-    def test_zerai_mini_has_hd_sheets_and_gestures_match_idle_height(self):
-        for nombre in ("base.png", "base1.png", "gestos.png", "gestos1.png"):
-            with Image.open(INCLUIDO / nombre) as img:
-                self.assertEqual(img.size, (2508, 2508))
-                self.assertEqual(img.mode, "RGBA")
+    def test_zerai_mini_has_independent_frames_and_gestures_match_idle_height(self):
         datos = manifest(INCLUIDO)
+        self.assertEqual(datos["tipo"], "sprites")
+        nombres = {
+            nombre
+            for accion in datos["acciones"].values()
+            for cuadros in accion.values()
+            for nombre in cuadros
+        }
+        self.assertEqual(len(nombres), 88)
+        for nombre in nombres:
+            with Image.open(INCLUIDO / nombre) as img:
+                self.assertEqual(img.size, (768, 768))
+                self.assertEqual(img.mode, "RGBA")
+                self.assertEqual(img.getchannel("A").getextrema(), (0, 255))
         for lado in ("derecha", "izquierda"):
             for accion in ("reposo", "abrir", "hablar", "saludar", "volumen", "ordenar", "pensando"):
                 for frame in cargar_cuadros(INCLUIDO, datos, accion, 160, lado, alfa_suave=True):
@@ -52,11 +61,40 @@ class AvatarTests(TestCase):
             self.assertEqual(cerrado.getpixel((25, 25)), (255, 0, 0, 255))
             self.assertEqual(abierto.getpixel((50, 65)), (0, 0, 255, 255))
 
-            ruta = destino / importar_avatar(INCLUIDO, destino)
+            atlas = base / "atlas"
+            atlas.mkdir()
+            sheet = Image.new("RGBA", (180, 80), "red")
+            sheet.paste("blue", (0, 40, 180, 80))
+            sheet.save(atlas / "hoja.png")
+            (atlas / "avatar.json").write_text(json.dumps({
+                "version": 1, "tipo": "atlas", "acciones": {
+                    "reposo": {"archivo": "hoja.png", "columnas": 3,
+                               "filas": 2, "fila": 0, "fila_izquierda": 1},
+                },
+            }), encoding="utf-8")
+            ruta = destino / importar_avatar(atlas, destino)
             datos = manifest(ruta)
-            for lado in ("derecha", "izquierda"):
-                self.assertEqual(len(cargar_cuadros(ruta, datos, "codigo", 64, lado)), 4)
-                self.assertEqual(len(cargar_cuadros(ruta, datos, "pensando", 64, lado)), 4)
+            for lado, color in (("derecha", (255, 0, 0, 255)), ("izquierda", (0, 0, 255, 255))):
+                frames = cargar_cuadros(ruta, datos, "reposo", 64, lado)
+                self.assertEqual(len(frames), 3)
+                self.assertEqual(frames[0].getpixel((31, 31)), color)
+
+    def test_import_keeps_independent_frames_for_each_direction(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            origen = base / "origen"
+            data = {"version": 1, "tipo": "sprites", "acciones": {
+                "reposo": {"derecha": ["derecha/01.png"], "izquierda": ["izquierda/01.png"]},
+            }}
+            for lado, color in (("derecha", "red"), ("izquierda", "blue")):
+                folder = origen / lado
+                folder.mkdir(parents=True)
+                Image.new("RGBA", (40, 40), color).save(folder / "01.png")
+            (origen / "avatar.json").write_text(json.dumps(data), encoding="utf-8")
+            destino = base / "avatares"
+            ruta = destino / importar_avatar(origen, destino)
+            izquierda, = cargar_cuadros(ruta, manifest(ruta), "reposo", 40, "izquierda")
+            self.assertEqual(izquierda.getpixel((20, 20)), (0, 0, 255, 255))
 
     def test_atlases_have_four_transparent_frames_for_each_gesture(self):
         datos = manifest(INCLUIDO)

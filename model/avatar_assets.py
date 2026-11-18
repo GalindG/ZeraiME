@@ -19,7 +19,8 @@ UMBRAL_ALFA_POR_DEFECTO = 128
 INCLUIDO = Path(__file__).resolve().parents[1] / "resources" / "avatars" / "Zerai_Mini"
 IMAGENES = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 _CAPAS_REPOSO = ("cuerpo.png", "fondo_ojos.png", "pupilas.png")
-# Las copias distribuidas antes de 2× podían tener un manifiesto sin «pensando».
+# Firmas de las ediciones incluidas. Un manifiesto o PNG personalizado
+# conserva su prioridad, incluso si todavía usa el nombre Zerai_Mini.
 _ATLAS_ORIGINALES = {
     "base.png": "4dc02655b6f740b42da7118e65f81637439d28e9c38499f08c11f06bdbc0ea0e",
     "base1.png": "216ea7852f26809e4bcc44ec5eb7aa959422cc3fe2ecfe4e31d0bd55dd71a174",
@@ -27,13 +28,20 @@ _ATLAS_ORIGINALES = {
     "gestos1.png": "6e4c94376e5c67d1d7bfdaaea43436997519e20883f0086ec0f83d5aade8fa7f",
     "pensando.png": "3a0f573c04909631d2fd21c61595972d010c12cb0236f098aada88edd6303676",
 }
-_ACCIONES_PREVIAS = {
-    "reposo": ("base", 4, 0), "caminar": ("base", 4, 1),
-    "abrir": ("base", 4, 2), "hablar": ("base", 4, 3), "codigo": ("base", 4, 3),
-    "saludar": ("gestos", 5, 0), "exito": ("gestos", 5, 0),
-    "buscar": ("gestos", 5, 1), "ordenar": ("gestos", 5, 2),
-    "volumen": ("gestos", 5, 3), "molesta": ("gestos", 5, 4),
-    "error": ("gestos", 5, 4), "pensando": ("pensando", 1, 0),
+_ATLAS_2X = {
+    "base.png": "72b538957792c647879252a237bb37f85116fe9cd14bd868d5e50387356d5715",
+    "base1.png": "623ab4d5959bdd1ece12be65f3462033520de3f50260063a344a9d9cdbeefe20",
+    "expresiones.png": "da762cecf02b1424c28d09f651ac3b926f6366af20c1a295f29358f87e7d5aa1",
+    "gestos.png": "f86b6046d48916261b3df51c6805d77f28525b757ffa600390f89a27107d1961",
+    "gestos1.png": "e0501a999d07e194331b2b7ffec65632dfb7264a4fc875db0dd25c128fcf0309",
+    "pensando.png": "c593ab99633dde9941af1b3628dc47982eaa9933f3e2c94c37c1bd4c9898c60c",
+}
+_MANIFIESTOS_ANTERIORES = {
+    "4f6c2dd6a226b5d9230c45e0786955f6780496b305ff28ae6d024f6f1d8f5245": {
+        archivo: firma for archivo, firma in _ATLAS_ORIGINALES.items() if archivo != "pensando.png"
+    },
+    "5b3f7769c1e20130f7adfe06bf7a4d0ecbde318ddcc4d38c0210f4532dc73566": _ATLAS_ORIGINALES,
+    "21c83ebadb0792f2c7ab8ea9af15c2351acb8e6d2118b8e1508dcd31441b074e": _ATLAS_2X,
 }
 
 
@@ -51,32 +59,17 @@ def manifest(carpeta):
 
 
 def es_copia_anterior(carpeta, datos):
-    """Reconoce exclusivamente el paquete de fábrica con o sin el gesto posterior."""
+    """Reconoce las copias de fábrica de Zerai Mini anteriores a los cuadros sueltos."""
     if datos.get("tipo") != "atlas":
         return False
-    acciones = datos.get("acciones") or {}
-    esperadas = dict(_ACCIONES_PREVIAS)
-    if "pensando" not in acciones:
-        esperadas.pop("pensando")
-    if not isinstance(acciones, dict) or set(acciones) != set(esperadas):
+    normalizado = json.dumps(datos, sort_keys=True, separators=(",", ":")).encode()
+    archivos = _MANIFIESTOS_ANTERIORES.get(hashlib.sha256(normalizado).hexdigest())
+    if not archivos:
         return False
-    base = {k: v for k, v in datos.items() if k != "acciones"}
-    if base != {"version": 1, "tipo": "atlas", "fps": 5, "mirada": True,
-                "cuadro_mirada_izquierda": 3, "cuadro_mirada_derecha": 3,
-                "umbral_alfa": 128}:
-        return False
-    archivos = set()
-    for nombre, (recurso, filas, fila) in esperadas.items():
-        derecho = recurso + ".png"
-        izquierdo = derecho if recurso == "pensando" else recurso + "1.png"
-        if acciones[nombre] != {"archivo": derecho, "archivo_izquierda": izquierdo,
-                                "columnas": 4, "filas": filas, "fila": fila}:
-            return False
-        archivos.update((derecho, izquierdo))
     try:
-        for archivo in archivos:
+        for archivo, firma in archivos.items():
             with _ruta(carpeta, archivo).open("rb") as fuente:
-                if hashlib.file_digest(fuente, "sha256").hexdigest() != _ATLAS_ORIGINALES[archivo]:
+                if hashlib.file_digest(fuente, "sha256").hexdigest() != firma:
                     return False
         return True
     except (OSError, ValueError):
@@ -117,6 +110,15 @@ def _abrir(ruta, *, cuadrada=False, atlas=False):
         raise ValueError("Usa una imagen cuadrada de hasta 4096 × 4096 para un avatar individual "
                          "o una hoja con cuadrícula declarada para varios sprites.")
     return imagen
+
+
+def _nombres_sprites(acciones, accion, lado):
+    cuadros = acciones.get(accion) or acciones["reposo"]
+    if isinstance(cuadros, dict):
+        cuadros = cuadros.get(lado) or cuadros.get("derecha")
+    if not isinstance(cuadros, list) or not cuadros:
+        raise ValueError("La secuencia de sprites no contiene cuadros.")
+    return cuadros[:MAX_CUADROS]
 
 
 def cargar_cuadros(carpeta, datos, accion, tamano, lado="derecha", *,
@@ -193,10 +195,9 @@ def cargar_cuadros(carpeta, datos, accion, tamano, lado="derecha", *,
                     cuadro = cuadro.crop((ventana, 0, ventana + alto, alto))
                 guardar(cuadro)
     else:
-        acciones = datos["acciones"]
-        nombres = acciones.get(accion) or acciones["reposo"]
-        salto = max(1, (min(len(nombres), MAX_CUADROS) + max_cuadros - 1) // max_cuadros)
-        for nombre in nombres[:MAX_CUADROS:salto]:
+        nombres = _nombres_sprites(datos["acciones"], accion, lado)
+        salto = max(1, (len(nombres) + max_cuadros - 1) // max_cuadros)
+        for nombre in nombres[::salto]:
             with _abrir(_ruta(carpeta, nombre)) as imagen:
                 guardar(imagen)
     if not resultado:
@@ -214,7 +215,12 @@ def _copiar_paquete(origen, destino, datos):
         archivos = {info.get("archivo_izquierda", info["archivo"]) for info in acciones.values()}
         archivos.update(info["archivo"] for info in acciones.values())
     elif tipo == "sprites":
-        archivos = {nombre for cuadros in acciones.values() for nombre in cuadros[:MAX_CUADROS]}
+        archivos = {
+            nombre
+            for accion in acciones
+            for lado in ("derecha", "izquierda")
+            for nombre in _nombres_sprites(acciones, accion, lado)
+        }
     else:
         archivos = [datos["archivo"]]
     for nombre in archivos:
@@ -224,7 +230,8 @@ def _copiar_paquete(origen, destino, datos):
         shutil.copyfile(fuente, copia)
     for accion in acciones:
         cargar_cuadros(destino, datos, accion, 64)
-        if tipo == "atlas" and ("archivo_izquierda" in acciones[accion] or "fila_izquierda" in acciones[accion]):
+        if (tipo == "atlas" and ("archivo_izquierda" in acciones[accion] or "fila_izquierda" in acciones[accion])
+                or tipo == "sprites" and isinstance(acciones[accion], dict) and "izquierda" in acciones[accion]):
             cargar_cuadros(destino, datos, accion, 64, lado="izquierda")
 
 

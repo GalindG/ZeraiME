@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "tipo": "atlas",
+  "tipo": "sprites",
   "fps": 5,
   "mirada": true,
   "cuadro_mirada_izquierda": 3,
@@ -8,104 +8,186 @@
   "umbral_alfa": 128,
   "acciones": {
     "reposo": {
-      "archivo": "base.png",
-      "archivo_izquierda": "base1.png",
-      "columnas": 4,
-      "filas": 4,
-      "fila": 0
+      "derecha": [
+        "cuadros/reposo/derecha/01.png",
+        "cuadros/reposo/derecha/02.png",
+        "cuadros/reposo/derecha/03.png",
+        "cuadros/reposo/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/reposo/izquierda/01.png",
+        "cuadros/reposo/izquierda/02.png",
+        "cuadros/reposo/izquierda/03.png",
+        "cuadros/reposo/izquierda/04.png"
+      ]
     },
     "caminar": {
-      "archivo": "base.png",
-      "archivo_izquierda": "base1.png",
-      "columnas": 4,
-      "filas": 4,
-      "fila": 1
+      "derecha": [
+        "cuadros/caminar/derecha/01.png",
+        "cuadros/caminar/derecha/02.png",
+        "cuadros/caminar/derecha/03.png",
+        "cuadros/caminar/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/caminar/izquierda/01.png",
+        "cuadros/caminar/izquierda/02.png",
+        "cuadros/caminar/izquierda/03.png",
+        "cuadros/caminar/izquierda/04.png"
+      ]
     },
     "abrir": {
-      "archivo": "base.png",
-      "archivo_izquierda": "base1.png",
-      "columnas": 4,
-      "filas": 4,
-      "fila": 2
+      "derecha": [
+        "cuadros/abrir/derecha/01.png",
+        "cuadros/abrir/derecha/02.png",
+        "cuadros/abrir/derecha/03.png",
+        "cuadros/abrir/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/abrir/izquierda/01.png",
+        "cuadros/abrir/izquierda/02.png",
+        "cuadros/abrir/izquierda/03.png",
+        "cuadros/abrir/izquierda/04.png"
+      ]
     },
     "hablar": {
-      "archivo": "base.png",
-      "archivo_izquierda": "base1.png",
-      "columnas": 4,
-      "filas": 4,
-      "fila": 3
+      "derecha": [
+        "cuadros/hablar/derecha/01.png",
+        "cuadros/hablar/derecha/02.png",
+        "cuadros/hablar/derecha/03.png",
+        "cuadros/hablar/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/hablar/izquierda/01.png",
+        "cuadros/hablar/izquierda/02.png",
+        "cuadros/hablar/izquierda/03.png",
+        "cuadros/hablar/izquierda/04.png"
+      ]
     },
     "codigo": {
-      "archivo": "expresiones.png",
-      "columnas": 4,
-      "filas": 2,
-      "fila": 0,
-      "fila_izquierda": 1
+      "derecha": [
+        "cuadros/codigo/derecha/01.png",
+        "cuadros/codigo/derecha/02.png",
+        "cuadros/codigo/derecha/03.png",
+        "cuadros/codigo/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/codigo/izquierda/01.png",
+        "cuadros/codigo/izquierda/02.png",
+        "cuadros/codigo/izquierda/03.png",
+        "cuadros/codigo/izquierda/04.png"
+      ]
     },
     "saludar": {
-      "archivo": "gestos.png",
-      "archivo_izquierda": "gestos1.png",
-      "columnas": 4,
-      "filas": 5,
-      "fila": 0,
-      "ajustar_por_alto": true
-    },
-    "exito": {
-      "archivo": "gestos.png",
-      "archivo_izquierda": "gestos1.png",
-      "columnas": 4,
-      "filas": 5,
-      "fila": 0,
-      "ajustar_por_alto": true
+      "derecha": [
+        "cuadros/saludar/derecha/01.png",
+        "cuadros/saludar/derecha/02.png",
+        "cuadros/saludar/derecha/03.png",
+        "cuadros/saludar/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/saludar/izquierda/01.png",
+        "cuadros/saludar/izquierda/02.png",
+        "cuadros/saludar/izquierda/03.png",
+        "cuadros/saludar/izquierda/04.png"
+      ]
     },
     "buscar": {
-      "archivo": "gestos.png",
-      "archivo_izquierda": "gestos1.png",
-      "columnas": 4,
-      "filas": 5,
-      "fila": 1,
-      "ajustar_por_alto": true
+      "derecha": [
+        "cuadros/buscar/derecha/01.png",
+        "cuadros/buscar/derecha/02.png",
+        "cuadros/buscar/derecha/03.png",
+        "cuadros/buscar/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/buscar/izquierda/01.png",
+        "cuadros/buscar/izquierda/02.png",
+        "cuadros/buscar/izquierda/03.png",
+        "cuadros/buscar/izquierda/04.png"
+      ]
     },
     "ordenar": {
-      "archivo": "gestos.png",
-      "archivo_izquierda": "gestos1.png",
-      "columnas": 4,
-      "filas": 5,
-      "fila": 2,
-      "ajustar_por_alto": true
+      "derecha": [
+        "cuadros/ordenar/derecha/01.png",
+        "cuadros/ordenar/derecha/02.png",
+        "cuadros/ordenar/derecha/03.png",
+        "cuadros/ordenar/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/ordenar/izquierda/01.png",
+        "cuadros/ordenar/izquierda/02.png",
+        "cuadros/ordenar/izquierda/03.png",
+        "cuadros/ordenar/izquierda/04.png"
+      ]
     },
     "volumen": {
-      "archivo": "gestos.png",
-      "archivo_izquierda": "gestos1.png",
-      "columnas": 4,
-      "filas": 5,
-      "fila": 3,
-      "ajustar_por_alto": true
+      "derecha": [
+        "cuadros/volumen/derecha/01.png",
+        "cuadros/volumen/derecha/02.png",
+        "cuadros/volumen/derecha/03.png",
+        "cuadros/volumen/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/volumen/izquierda/01.png",
+        "cuadros/volumen/izquierda/02.png",
+        "cuadros/volumen/izquierda/03.png",
+        "cuadros/volumen/izquierda/04.png"
+      ]
     },
     "molesta": {
-      "archivo": "gestos.png",
-      "archivo_izquierda": "gestos1.png",
-      "columnas": 4,
-      "filas": 5,
-      "fila": 4,
-      "ajustar_por_alto": true
-    },
-    "error": {
-      "archivo": "gestos.png",
-      "archivo_izquierda": "gestos1.png",
-      "columnas": 4,
-      "filas": 5,
-      "fila": 4,
-      "ajustar_por_alto": true
+      "derecha": [
+        "cuadros/molesta/derecha/01.png",
+        "cuadros/molesta/derecha/02.png",
+        "cuadros/molesta/derecha/03.png",
+        "cuadros/molesta/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/molesta/izquierda/01.png",
+        "cuadros/molesta/izquierda/02.png",
+        "cuadros/molesta/izquierda/03.png",
+        "cuadros/molesta/izquierda/04.png"
+      ]
     },
     "pensando": {
-      "archivo": "pensando.png",
-      "archivo_izquierda": "pensando.png",
-      "columnas": 4,
-      "filas": 2,
-      "fila": 0,
-      "ajustar_por_alto": true,
-      "fila_izquierda": 1
+      "derecha": [
+        "cuadros/pensando/derecha/01.png",
+        "cuadros/pensando/derecha/02.png",
+        "cuadros/pensando/derecha/03.png",
+        "cuadros/pensando/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/pensando/izquierda/01.png",
+        "cuadros/pensando/izquierda/02.png",
+        "cuadros/pensando/izquierda/03.png",
+        "cuadros/pensando/izquierda/04.png"
+      ]
+    },
+    "exito": {
+      "derecha": [
+        "cuadros/saludar/derecha/01.png",
+        "cuadros/saludar/derecha/02.png",
+        "cuadros/saludar/derecha/03.png",
+        "cuadros/saludar/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/saludar/izquierda/01.png",
+        "cuadros/saludar/izquierda/02.png",
+        "cuadros/saludar/izquierda/03.png",
+        "cuadros/saludar/izquierda/04.png"
+      ]
+    },
+    "error": {
+      "derecha": [
+        "cuadros/molesta/derecha/01.png",
+        "cuadros/molesta/derecha/02.png",
+        "cuadros/molesta/derecha/03.png",
+        "cuadros/molesta/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/molesta/izquierda/01.png",
+        "cuadros/molesta/izquierda/02.png",
+        "cuadros/molesta/izquierda/03.png",
+        "cuadros/molesta/izquierda/04.png"
+      ]
     }
   },
   "transiciones": true,
