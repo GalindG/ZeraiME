@@ -6,6 +6,10 @@
   "cuadro_mirada_izquierda": 3,
   "cuadro_mirada_derecha": 3,
   "umbral_alfa": 128,
+  "desplazamientos_x": {
+    "cuadros/girar/derecha/01.png": 8,
+    "cuadros/girar/derecha/02.png": -49
+  },
   "acciones": {
     "girar": {
       "derecha": [

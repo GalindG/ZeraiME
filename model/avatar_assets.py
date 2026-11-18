@@ -129,7 +129,7 @@ def cargar_cuadros(carpeta, datos, accion, tamano, lado="derecha", *,
     if type(umbral) is not int or not 0 <= umbral <= 255:
         raise ValueError("Umbral de transparencia inválido.")
 
-    def guardar(origen):
+    def guardar(origen, desplazamiento_x=0):
         cuadro = origen.convert("RGBA")
         cuadro.thumbnail((tamano, tamano), Image.Resampling.LANCZOS)
         if umbral and not alfa_suave:
@@ -138,7 +138,9 @@ def cargar_cuadros(carpeta, datos, accion, tamano, lado="derecha", *,
             alfa = cuadro.getchannel("A").point(lambda valor: 255 if valor >= umbral else 0)
             cuadro.putalpha(alfa)
         lienzo = Image.new("RGBA", (tamano, tamano))
-        lienzo.paste(cuadro, ((tamano - cuadro.width) // 2, tamano - cuadro.height))
+        # El ajuste se mide en píxeles del PNG y escala con el DPI de salida.
+        x = (tamano - cuadro.width) // 2 + round(desplazamiento_x * cuadro.width / origen.width)
+        lienzo.paste(cuadro, (x, tamano - cuadro.height))
         resultado.append(lienzo)
 
     tipo = datos["tipo"]
@@ -196,10 +198,16 @@ def cargar_cuadros(carpeta, datos, accion, tamano, lado="derecha", *,
                 guardar(cuadro)
     else:
         nombres = _nombres_sprites(datos["acciones"], accion, lado)
+        desplazamientos = datos.get("desplazamientos_x", {})
+        if not isinstance(desplazamientos, dict):
+            raise ValueError("Los desplazamientos de los sprites deben agruparse por archivo.")
         salto = max(1, (len(nombres) + max_cuadros - 1) // max_cuadros)
         for nombre in nombres[::salto]:
             with _abrir(_ruta(carpeta, nombre)) as imagen:
-                guardar(imagen)
+                ajuste = desplazamientos.get(nombre, 0)
+                if type(ajuste) is not int or abs(ajuste) >= imagen.width:
+                    raise ValueError("Desplazamiento de sprite inválido.")
+                guardar(imagen, ajuste)
     if not resultado:
         raise ValueError("El avatar no tiene cuadros utilizables.")
     return resultado

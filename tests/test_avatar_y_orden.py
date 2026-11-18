@@ -35,6 +35,21 @@ class AvatarTests(TestCase):
                     self.assertIn(y1, (157, 158, 159))
                     self.assertTrue(any(alfa.histogram()[1:255]))
 
+    def test_right_gaze_keeps_the_footing_aligned_across_the_intermediate_frames(self):
+        datos = manifest(INCLUIDO)
+        for tamano in (160, 315):
+            reposo = cargar_cuadros(INCLUIDO, datos, "reposo", tamano, "derecha", alfa_suave=True)
+            giros = cargar_cuadros(INCLUIDO, datos, "girar", tamano, "derecha", alfa_suave=True)
+            centros = []
+            for frame in (reposo[1], *giros, reposo[3]):
+                y0, y1 = (round(y * tamano / 768) for y in (728, 755))
+                suela = frame.getchannel("A").crop((0, y0, tamano, y1))
+                xs = [i % tamano for i, v in enumerate(suela.tobytes()) if v >= 128]
+                centros.append(sum(xs) / len(xs))
+            self.assertLessEqual(
+                max(abs(b - a) for a, b in zip(centros, centros[1:])), 2.0, centros
+            )
+
     def test_import_large_still_loose_frames_layers_and_declared_atlas(self):
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
