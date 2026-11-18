@@ -20,14 +20,14 @@ class AvatarTests(TestCase):
             for cuadros in accion.values()
             for nombre in cuadros
         }
-        self.assertEqual(len(nombres), 88)
+        self.assertEqual(len(nombres), 92)
         for nombre in nombres:
             with Image.open(INCLUIDO / nombre) as img:
                 self.assertEqual(img.size, (768, 768))
                 self.assertEqual(img.mode, "RGBA")
                 self.assertEqual(img.getchannel("A").getextrema(), (0, 255))
         for lado in ("derecha", "izquierda"):
-            for accion in ("reposo", "abrir", "hablar", "saludar", "volumen", "ordenar", "pensando"):
+            for accion in ("reposo", "girar", "abrir", "hablar", "saludar", "volumen", "ordenar", "pensando"):
                 for frame in cargar_cuadros(INCLUIDO, datos, accion, 160, lado, alfa_suave=True):
                     alfa = frame.getchannel("A")
                     _, y0, _, y1 = alfa.point(lambda p: 255 if p >= 128 else 0).getbbox()
@@ -96,12 +96,12 @@ class AvatarTests(TestCase):
             izquierda, = cargar_cuadros(ruta, manifest(ruta), "reposo", 40, "izquierda")
             self.assertEqual(izquierda.getpixel((20, 20)), (0, 0, 255, 255))
 
-    def test_atlases_have_four_transparent_frames_for_each_gesture(self):
+    def test_gestures_and_intermediate_turns_have_transparent_frames(self):
         datos = manifest(INCLUIDO)
         for accion in datos["acciones"]:
             with self.subTest(accion=accion):
                 frames = cargar_cuadros(INCLUIDO, datos, accion, 160)
-                self.assertEqual(len(frames), 4)
+                self.assertEqual(len(frames), 2 if accion == "girar" else 4)
                 for frame in frames:
                     self.assertEqual(frame.size, (160, 160))
                     self.assertEqual(frame.getchannel("A").getextrema(), (0, 255))

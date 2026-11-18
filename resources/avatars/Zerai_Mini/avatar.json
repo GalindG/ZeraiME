@@ -7,6 +7,16 @@
   "cuadro_mirada_derecha": 3,
   "umbral_alfa": 128,
   "acciones": {
+    "girar": {
+      "derecha": [
+        "cuadros/girar/derecha/01.png",
+        "cuadros/girar/derecha/02.png"
+      ],
+      "izquierda": [
+        "cuadros/girar/izquierda/01.png",
+        "cuadros/girar/izquierda/02.png"
+      ]
+    },
     "reposo": {
       "derecha": [
         "cuadros/reposo/derecha/01.png",

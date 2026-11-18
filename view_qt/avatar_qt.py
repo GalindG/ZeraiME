@@ -12,7 +12,7 @@ from PySide6.QtCore import Qt, QTimer, Signal, QPoint, QRect, QEvent
 from PySide6.QtGui import QGuiApplication, QPixmap, QImage, QCursor, QRegion
 from PySide6.QtWidgets import QWidget, QLabel, QVBoxLayout
 
-from model.avatar_assets import INCLUIDO, cargar_cuadros, datos_avatar, es_copia_anterior
+from model.avatar_assets import INCLUIDO, MAX_CUADROS, cargar_cuadros, datos_avatar, es_copia_anterior
 from model.config_manager import cargar_configuracion
 from utils.paths_utils import carpeta_datos
 
@@ -21,6 +21,7 @@ ZONA_MIRADA = 0.22
 PRESUPUESTO_CACHE = 32 * 1024 * 1024
 PAUSA_APOYO = 0.15
 GIRO = 0.14
+INTERVALO_GIRO_MS = 60
 
 
 def directorios_avatares():
@@ -263,6 +264,8 @@ class AvatarQt(QWidget):
         self._gesto = None
         self._mirada = None
         self._apoyo = None
+        self._paso_mirada = 0
+        self._intermedios_mirada = 0
         if not datos:
             self.label.setText("Zerai")
             return
@@ -277,6 +280,11 @@ class AvatarQt(QWidget):
             coef = 1.0
         self._tam = max(80, int(200 * coef))
         self._fps_interval = 1 / max(1, min(5, int(datos.get("fps", 5))))
+        giros = datos.get("acciones", {}).get("girar")
+        if isinstance(giros, dict):
+            izquierda, derecha = giros.get("izquierda"), giros.get("derecha")
+            if isinstance(izquierda, list) and isinstance(derecha, list):
+                self._intermedios_mirada = min(MAX_CUADROS, len(izquierda), len(derecha))
         self.resize(self._tam, self._tam)
         self.move(*self._ubicar(self.x(), self.y()))
         self.setMask(QRegion(0, 0, self._tam, self._tam))
@@ -361,12 +369,33 @@ class AvatarQt(QWidget):
         self._hablando = False
         self._tick()
 
+    def _cuadro_mirada(self, ahora):
+        """Recorre una secuencia reversible con la pose frontal en el centro."""
+        extremo = self._intermedios_mirada + 1
+        meta = {"izquierda": -extremo, "derecha": extremo}.get(self._mirada, 0)
+        paso = self._paso_mirada
+        # El temporizador grueso de Qt puede adelantar unos ms. Nunca saltamos
+        # un cuadro tras una pausa de la interfaz ni al cambiar de dirección.
+        if paso != meta and ahora - self._inicio_mirada >= (INTERVALO_GIRO_MS - 5) / 1000:
+            paso += 1 if meta > paso else -1
+            self._paso_mirada = paso
+            self._inicio_mirada = ahora
+        girando = paso != meta
+        if not paso:
+            parpadeo = not girando and ahora % 4.3 > 4.0
+            return "reposo", self._lado, 2 if parpadeo else 1, girando
+        lado = "izquierda" if paso < 0 else "derecha"
+        if abs(paso) == extremo:
+            return "reposo", lado, self._datos.get(f"cuadro_mirada_{lado}", 3), girando
+        return "girar", lado, abs(paso) - 1, girando
+
     def _tick(self):
         if not self.isVisible() or not self._datos:
             return
         ahora = time.monotonic()
         idx = int(max(0, ahora - self._inicio) / self._fps_interval)
         transiciones = self._datos.get("transiciones")
+        mirada_activa = False
         if self._apoyo and ahora >= self._apoyo[1]:
             self._apoyo = None
             llegada, self._llegada = self._llegada, None
@@ -384,6 +413,7 @@ class AvatarQt(QWidget):
         else:
             accion = "reposo"
             if self._datos.get("mirada") and not self._reducido:
+                mirada_activa = True
                 centro = self.mapToGlobal(QPoint(self.width() // 2, self.height() // 2))
                 dx = QCursor.pos().x() - centro.x()
                 umbral = self.width() * ZONA_MIRADA
@@ -396,11 +426,18 @@ class AvatarQt(QWidget):
                     self._mirada = None
                 if self._mirada != anterior:
                     self._inicio_mirada = ahora
+        lado = self._lado
+        secuencia_mirada = mirada_activa and self._intermedios_mirada
         girando = transiciones and 0 <= ahora - self._inicio_mirada < GIRO
-        intervalo = 60 if accion != "reposo" or girando else 160
+        if secuencia_mirada:
+            accion, lado, idx, girando = self._cuadro_mirada(ahora)
+        elif self._intermedios_mirada:
+            self._paso_mirada = 0
+            self._mirada = None
+        intervalo = INTERVALO_GIRO_MS if accion != "reposo" or girando else 160
         if self._timer.interval() != intervalo:
             self._timer.setInterval(intervalo)
-        cuadros = self._cuadros(accion, self._lado)
+        cuadros = self._cuadros(accion, lado)
         if not cuadros:
             if self.label.text() != "Zerai":
                 self._indice = -1
@@ -421,17 +458,17 @@ class AvatarQt(QWidget):
                     return
         if self._reducido:
             idx = min(1, len(cuadros) - 1)
-        elif accion == "reposo" and self._datos.get("mirada") and len(cuadros) >= 4:
+        elif not secuencia_mirada and accion == "reposo" and self._datos.get("mirada") and len(cuadros) >= 4:
             if girando:
                 idx = 0
             elif self._mirada:
                 idx = self._datos.get(f"cuadro_mirada_{self._mirada}", 3)
             else:
                 idx = 2 if ahora % 4.3 > 4.0 else 1
-        elif accion == "reposo" and self._datos["tipo"] == "atlas":
+        elif not secuencia_mirada and accion == "reposo" and self._datos["tipo"] == "atlas":
             idx = min(1, len(cuadros) - 1)
         idx %= len(cuadros)
-        clave = (accion, self._lado, idx)
+        clave = (accion, lado, idx)
         if clave != self._indice:
             self._indice = clave
             pixmap, self.limites_sprite = cuadros[idx]

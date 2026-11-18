@@ -121,15 +121,37 @@ class QtCompactoTests(TestCase):
             self.assertEqual(a._indice, ("abrir", "izquierda", 2))
             reloj.return_value = 2.2
             a._tick()
-            reloj.return_value = 2.4
-            a._tick()
+            t = 2.2
+
+            def siguiente():
+                nonlocal t
+                t += .06
+                reloj.return_value = t
+                a._tick()
+
+            for idx in (0, 1):
+                siguiente()
+                self.assertEqual(a._indice, ("girar", "izquierda", idx))
+            siguiente()
             izquierda = a.label.pixmap().cacheKey()
             self.assertEqual(a._indice, ("reposo", "izquierda", 3))
             cursor.return_value = QPoint(500, 130)
             a._tick()
-            self.assertEqual(a._indice, ("reposo", "derecha", 0))
-            reloj.return_value = 2.6
+            self.assertEqual(a._indice, ("reposo", "izquierda", 3))
+            siguiente()
+            self.assertEqual(a._indice, ("girar", "izquierda", 1))
+            cursor.return_value = QPoint(30, 130)
             a._tick()
+            self.assertEqual(a._indice, ("girar", "izquierda", 1))
+            siguiente()
+            self.assertEqual(a._indice, ("reposo", "izquierda", 3))
+            cursor.return_value = QPoint(500, 130)
+            a._tick()
+            for esperado in (("girar", "izquierda", 1), ("girar", "izquierda", 0),
+                              ("reposo", "derecha", 1), ("girar", "derecha", 0),
+                              ("girar", "derecha", 1), ("reposo", "derecha", 3)):
+                siguiente()
+                self.assertEqual(a._indice, esperado)
             derecha = a.label.pixmap().cacheKey()
             self.assertEqual(a._indice, ("reposo", "derecha", 3))
             self.assertNotEqual(izquierda, derecha)
