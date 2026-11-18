@@ -96,17 +96,39 @@ class QtCompactoTests(TestCase):
             reloj.return_value = 0.25
             a._tick()
             self.assertEqual(a._indice, ("caminar", "izquierda", 1))
+            a.caminar_hasta(400, 130, al_llegar="abrir")
+            self.assertEqual(a._indice, ("caminar", "derecha", 1))
+            a.detener_caminata()
+            self.assertEqual(a._indice, ("caminar", "derecha", 0))
+            self.assertIsNone(a._llegada)
+            a.caminar_hasta(136, 130, al_llegar="abrir")
             for _ in range(20):
                 if not a._walk.isActive():
                     break
                 a._paso_caminar()
             self.assertEqual((a.x(), a.y()), (136, 130))
+            self.assertEqual(a._indice, ("caminar", "izquierda", 0))
+            reloj.return_value = 0.5
+            a._tick()
             self.assertEqual(a._indice[0], "abrir")
-            reloj.return_value = 2
+            reloj.return_value = 1.18
+            a._tick()
+            self.assertEqual(a._indice, ("abrir", "izquierda", 3))
+            a.gesto("abrir")
+            self.assertEqual(a._inicio, 0.5)
+            reloj.return_value = 1.36
+            a._tick()
+            self.assertEqual(a._indice, ("abrir", "izquierda", 2))
+            reloj.return_value = 2.2
+            a._tick()
+            reloj.return_value = 2.4
             a._tick()
             izquierda = a.label.pixmap().cacheKey()
             self.assertEqual(a._indice, ("reposo", "izquierda", 3))
             cursor.return_value = QPoint(500, 130)
+            a._tick()
+            self.assertEqual(a._indice, ("reposo", "derecha", 0))
+            reloj.return_value = 2.6
             a._tick()
             derecha = a.label.pixmap().cacheKey()
             self.assertEqual(a._indice, ("reposo", "derecha", 3))
@@ -114,6 +136,21 @@ class QtCompactoTests(TestCase):
             reloj.return_value = 12
             a._tick()
             self.assertEqual(a.label.pixmap().cacheKey(), derecha)
+
+    def test_atlas_device_pixels_keep_logical_size_and_refresh_on_dpi_change(self):
+        a = self.z.avatar
+        with patch.object(a, "devicePixelRatioF", return_value=1.0):
+            a._tick()
+            accion, lado, idx = a._indice
+            self.assertEqual(a._cuadros(accion, lado)[idx][0].width(), a._tam)
+            fig = a.rect_sprite()
+        with patch.object(a, "devicePixelRatioF", return_value=1.25):
+            a._tick()
+            accion, lado, idx = a._indice
+            pix = a._cuadros(accion, lado)[idx][0]
+            self.assertEqual(pix.width(), round(a._tam * 1.25))
+            self.assertEqual(pix.deviceIndependentSize().width(), a._tam)
+            self.assertLessEqual(abs(a.rect_sprite().height() - fig.height()), 2)
 
     def test_pensando_mantiene_su_cuadro_hasta_cambiar_de_gesto(self):
         a = self.z.avatar

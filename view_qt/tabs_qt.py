@@ -98,7 +98,7 @@ class PanelGeneral(_PanelBase):
         self.combo_avatar.currentTextChanged.connect(self._avatar)
         cav.addWidget(self.combo_avatar)
         hb_imp = QHBoxLayout()
-        b_gif = M.BotonGel("Importar GIF", t["tab"], alto=24)
+        b_gif = M.BotonGel("Importar imagen / GIF", t["tab"], alto=24)
         b_dir = M.BotonGel("Importar carpeta", t["tab"], alto=24)
         b_gif.clicked.connect(lambda: self._importar_avatar(False))
         b_dir.clicked.connect(lambda: self._importar_avatar(True))
@@ -366,12 +366,20 @@ class PanelGeneral(_PanelBase):
         self.perfil_cambiado.emit()
 
     def _recargar_avatares(self):
-        from pathlib import Path
-        raiz = Path(__file__).resolve().parents[1] / "resources" / "avatars"
+        from model.avatar_assets import datos_avatar
+        from view_qt.avatar_qt import directorios_avatares
+        nombres = set()
+        for raiz in directorios_avatares():
+            if raiz.is_dir():
+                for carpeta in raiz.iterdir():
+                    try:
+                        if datos_avatar(carpeta):
+                            nombres.add(carpeta.name)
+                    except (OSError, ValueError):
+                        continue
         self.combo_avatar.blockSignals(True)
         self.combo_avatar.clear()
-        if raiz.is_dir():
-            self.combo_avatar.addItems([p.name for p in raiz.iterdir() if p.is_dir()])
+        self.combo_avatar.addItems(sorted(nombres, key=str.casefold))
         self.combo_avatar.setCurrentText(cargar_configuracion().get("avatar_activo", "Zerai_Mini"))
         self.combo_avatar.blockSignals(False)
 
@@ -571,12 +579,13 @@ class PanelGeneral(_PanelBase):
 
     def _importar_avatar(self, carpeta):
         from model.avatar_assets import importar_avatar
-        base = Path(__file__).resolve().parents[1] / "resources" / "avatars"
+        from view_qt.avatar_qt import directorios_avatares
+        base, _ = directorios_avatares()
         if carpeta:
             origen = QFileDialog.getExistingDirectory(self, "Carpeta del avatar")
         else:
-            origen, _ = QFileDialog.getOpenFileName(self, "GIF del avatar", "",
-                                                    "GIF animado (*.gif)")
+            origen, _ = QFileDialog.getOpenFileName(
+                self, "Imagen del avatar", "", "Imágenes (*.gif *.png *.jpg *.jpeg *.webp *.bmp)")
         if not origen:
             return
         try:

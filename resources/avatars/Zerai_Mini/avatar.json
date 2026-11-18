@@ -36,67 +36,78 @@
       "fila": 3
     },
     "codigo": {
-      "archivo": "base.png",
-      "archivo_izquierda": "base1.png",
+      "archivo": "expresiones.png",
       "columnas": 4,
-      "filas": 4,
-      "fila": 3
+      "filas": 2,
+      "fila": 0,
+      "fila_izquierda": 1
     },
     "saludar": {
       "archivo": "gestos.png",
       "archivo_izquierda": "gestos1.png",
       "columnas": 4,
       "filas": 5,
-      "fila": 0
+      "fila": 0,
+      "ajustar_por_alto": true
     },
     "exito": {
       "archivo": "gestos.png",
       "archivo_izquierda": "gestos1.png",
       "columnas": 4,
       "filas": 5,
-      "fila": 0
+      "fila": 0,
+      "ajustar_por_alto": true
     },
     "buscar": {
       "archivo": "gestos.png",
       "archivo_izquierda": "gestos1.png",
       "columnas": 4,
       "filas": 5,
-      "fila": 1
+      "fila": 1,
+      "ajustar_por_alto": true
     },
     "ordenar": {
       "archivo": "gestos.png",
       "archivo_izquierda": "gestos1.png",
       "columnas": 4,
       "filas": 5,
-      "fila": 2
+      "fila": 2,
+      "ajustar_por_alto": true
     },
     "volumen": {
       "archivo": "gestos.png",
       "archivo_izquierda": "gestos1.png",
       "columnas": 4,
       "filas": 5,
-      "fila": 3
+      "fila": 3,
+      "ajustar_por_alto": true
     },
     "molesta": {
       "archivo": "gestos.png",
       "archivo_izquierda": "gestos1.png",
       "columnas": 4,
       "filas": 5,
-      "fila": 4
+      "fila": 4,
+      "ajustar_por_alto": true
     },
     "error": {
       "archivo": "gestos.png",
       "archivo_izquierda": "gestos1.png",
       "columnas": 4,
       "filas": 5,
-      "fila": 4
+      "fila": 4,
+      "ajustar_por_alto": true
     },
     "pensando": {
       "archivo": "pensando.png",
       "archivo_izquierda": "pensando.png",
       "columnas": 4,
-      "filas": 1,
-      "fila": 0
+      "filas": 2,
+      "fila": 0,
+      "ajustar_por_alto": true,
+      "fila_izquierda": 1
     }
-  }
+  },
+  "transiciones": true,
+  "alfa_suave": true
 }

@@ -11,6 +11,53 @@ from services import orden_carpetas as orden
 
 
 class AvatarTests(TestCase):
+    def test_zerai_mini_has_hd_sheets_and_gestures_match_idle_height(self):
+        for nombre in ("base.png", "base1.png", "gestos.png", "gestos1.png"):
+            with Image.open(INCLUIDO / nombre) as img:
+                self.assertEqual(img.size, (2508, 2508))
+                self.assertEqual(img.mode, "RGBA")
+        datos = manifest(INCLUIDO)
+        for lado in ("derecha", "izquierda"):
+            for accion in ("reposo", "abrir", "hablar", "saludar", "volumen", "ordenar", "pensando"):
+                for frame in cargar_cuadros(INCLUIDO, datos, accion, 160, lado, alfa_suave=True):
+                    alfa = frame.getchannel("A")
+                    _, y0, _, y1 = alfa.point(lambda p: 255 if p >= 128 else 0).getbbox()
+                    self.assertGreaterEqual(y1 - y0, 150)
+                    self.assertIn(y1, (157, 158, 159))
+                    self.assertTrue(any(alfa.histogram()[1:255]))
+
+    def test_import_large_still_loose_frames_layers_and_declared_atlas(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            destino = base / "avatares"
+            sueltos = base / "sueltos"
+            sueltos.mkdir()
+            png = sueltos / "foto.png"
+            Image.new("RGBA", (4096, 4096), "green").save(png)
+            for origen in (png, sueltos):
+                ruta = destino / importar_avatar(origen, destino)
+                frame, = cargar_cuadros(ruta, manifest(ruta), "reposo", 60)
+                self.assertEqual(frame.getpixel((30, 30)), (0, 128, 0, 255))
+
+            capas = base / "capas"
+            capas.mkdir()
+            Image.new("RGBA", (100, 100), "green").save(capas / "cuerpo.png")
+            ojos = Image.new("RGBA", (100, 100))
+            ojos.paste("red", (20, 20, 45, 40))
+            ojos.save(capas / "pupilas.png")
+            ojos.paste("blue", (40, 55, 60, 75))
+            ojos.save(capas / "boca_abierta.png")
+            ruta = destino / importar_avatar(capas, destino)
+            cerrado, abierto = cargar_cuadros(ruta, manifest(ruta), "hablar", 100)
+            self.assertEqual(cerrado.getpixel((25, 25)), (255, 0, 0, 255))
+            self.assertEqual(abierto.getpixel((50, 65)), (0, 0, 255, 255))
+
+            ruta = destino / importar_avatar(INCLUIDO, destino)
+            datos = manifest(ruta)
+            for lado in ("derecha", "izquierda"):
+                self.assertEqual(len(cargar_cuadros(ruta, datos, "codigo", 64, lado)), 4)
+                self.assertEqual(len(cargar_cuadros(ruta, datos, "pensando", 64, lado)), 4)
+
     def test_atlases_have_four_transparent_frames_for_each_gesture(self):
         datos = manifest(INCLUIDO)
         for accion in datos["acciones"]:

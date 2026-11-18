@@ -5,25 +5,34 @@ gesto al hablar y globo de texto. QTimer detenido si estÃ¡ oculto (RAM/CPU).
 """
 
 import time
-from math import hypot
+from math import ceil, floor, hypot
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal, QPoint, QRect, QEvent
 from PySide6.QtGui import QGuiApplication, QPixmap, QImage, QCursor, QRegion
 from PySide6.QtWidgets import QWidget, QLabel, QVBoxLayout
 
-from model.avatar_assets import manifest, cargar_cuadros
+from model.avatar_assets import INCLUIDO, cargar_cuadros, datos_avatar, es_copia_anterior
 from model.config_manager import cargar_configuracion
 from utils.paths_utils import carpeta_datos
 
-RAIZ_AVATARES = Path(__file__).resolve().parents[1] / "resources" / "avatars"
+RAIZ_AVATARES = INCLUIDO.parent
 ZONA_MIRADA = 0.22
+PRESUPUESTO_CACHE = 32 * 1024 * 1024
+PAUSA_APOYO = 0.15
+GIRO = 0.14
 
 
-def _pixmap(img):
+def directorios_avatares():
+    return Path(carpeta_datos("avatares")), RAIZ_AVATARES
+
+
+def _pixmap(img, dpr):
     q = QImage(img.tobytes("raw", "RGBA"), img.width, img.height,
                QImage.Format_RGBA8888)
-    return QPixmap.fromImage(q)
+    pix = QPixmap.fromImage(q)
+    pix.setDevicePixelRatio(dpr)
+    return pix
 
 
 class Globo(QWidget):
@@ -90,6 +99,9 @@ class AvatarQt(QWidget):
         self._inicio = time.monotonic()
         self._gesto = None
         self._mirada = None
+        self._inicio_mirada = 0
+        self._apoyo = None
+        self._dpr = 0
         self._reducido = False
         self._indice = -1
         self._drag = None
@@ -134,14 +146,26 @@ class AvatarQt(QWidget):
 
     def gesto(self, nombre):
         if not self._reducido and nombre in (self._datos or {}).get("acciones", {}):
+            if nombre == self._gesto and nombre != "reposo":
+                return
+            self._apoyo = None
             self._gesto = nombre
             self._inicio = time.monotonic()
             self._tick()
 
     def detener_caminata(self):
+        if self._walk.isActive():
+            self._plantar_pie()
         self._walk.stop()
         self._destino = None
         self._llegada = None
+        self._tick()
+
+    def _plantar_pie(self):
+        if (self._datos or {}).get("transiciones") and "caminar" in self._datos.get("acciones", {}):
+            # Cada par de cuadros empieza con el apoyo de un pie distinto.
+            indice = self._indice[2] if isinstance(self._indice, tuple) and self._indice[0] == "caminar" else 0
+            self._apoyo = (indice // 2 * 2, time.monotonic() + PAUSA_APOYO)
 
     def caminar_hasta(self, x, y, *, al_llegar=None, pantalla=None):
         destino = self._ubicar(x, y, pantalla=pantalla)
@@ -152,6 +176,8 @@ class AvatarQt(QWidget):
         if self._reducido or not self.isVisible() or destino == (self.x(), self.y()):
             self._walk.stop()
             self._destino = None
+            self._llegada = None
+            self._apoyo = None
             self.move(*destino)
             if al_llegar:
                 self.gesto(al_llegar)
@@ -165,6 +191,7 @@ class AvatarQt(QWidget):
             # Cargar la secuencia antes de empezar a desplazar la ventana.
             self._cuadros("caminar", self._lado)
         if not self._walk.isActive():
+            self._apoyo = None
             self._gesto = None
             self._inicio = time.monotonic()
             self._walk.start()
@@ -181,11 +208,12 @@ class AvatarQt(QWidget):
         paso = max(4, round(self._tam * 0.048))
         if distancia <= paso:
             self.move(tx, ty)
+            self._plantar_pie()
             self._walk.stop()
             self._destino = None
-            if self._llegada:
+            if self._llegada and not self._apoyo:
                 self.gesto(self._llegada)
-            self._llegada = None
+                self._llegada = None
             self._tick()
             return
         self.move(round(cx + dx * paso / distancia), round(cy + dy * paso / distancia))
@@ -197,11 +225,10 @@ class AvatarQt(QWidget):
         self.geometria.emit()
 
     def rect_sprite(self):
-        pix = self.label.pixmap()
-        if pix and self.limites_sprite:
+        if self.limites_sprite:
             pos = self.label.mapToGlobal(QPoint(
-                (self.label.width() - pix.width()) // 2,
-                (self.label.height() - pix.height()) // 2))
+                (self.label.width() - self._tam) // 2,
+                (self.label.height() - self._tam) // 2))
             return self.limites_sprite.translated(pos)
         return self.frameGeometry()
 
@@ -213,16 +240,18 @@ class AvatarQt(QWidget):
     def _carpeta_datos(self):
         cfg = cargar_configuracion()
         nombre = cfg.get("avatar_activo") or "Zerai_Mini"
-        for base in (Path(cfg.get("avatar_dir", "")) if cfg.get("avatar_dir") else None,
-                     Path(carpeta_datos("avatares")) / nombre,
-                     RAIZ_AVATARES / nombre):
-            if base and (Path(base) / "avatar.json").is_file():
-                try:
-                    datos = manifest(base)
-                except (OSError, ValueError):
-                    continue
+        locales, incluidos = directorios_avatares()
+        explicito = cfg.get("avatar_dir")
+        candidatos = ([Path(explicito)] if explicito else []) + [locales / nombre, incluidos / nombre]
+        for base in candidatos:
+            try:
+                datos = datos_avatar(base)
+                if datos and base.name == INCLUIDO.name and base != INCLUIDO and es_copia_anterior(base, datos):
+                    return INCLUIDO, datos_avatar(INCLUIDO)
                 if datos:
-                    return Path(base), datos
+                    return base, datos
+            except (OSError, ValueError):
+                continue
         return None, None
 
     def cargar(self):
@@ -233,6 +262,7 @@ class AvatarQt(QWidget):
         self.limites_sprite = None
         self._gesto = None
         self._mirada = None
+        self._apoyo = None
         if not datos:
             self.label.setText("Zerai")
             return
@@ -253,27 +283,49 @@ class AvatarQt(QWidget):
         self._tick()
 
     def _cuadros(self, accion, lado):
-        if self._datos["tipo"] == "gif":
+        tipo = self._datos["tipo"]
+        if tipo in ("gif", "imagen"):
             accion, lado = "reposo", "derecha"
+        elif tipo == "capas":
+            accion, lado = ("hablar" if accion == "hablar" else "reposo"), "derecha"
+        dpr = self.devicePixelRatioF() or 1.0
+        if dpr != self._dpr:
+            self._dpr = dpr
+            self._cache.clear()
+            self._indice = -1
         key = (accion, lado)
-        if key not in self._cache:
-            try:
-                frames = cargar_cuadros(self._carpeta, self._datos, accion, self._tam, lado=lado)
-            except (OSError, ValueError):
-                if accion == "reposo" and lado == "derecha":
-                    raise
-                return self._cuadros("reposo", "derecha")
-            self._cache[key] = []
-            for frame in frames:
-                caja = frame.getchannel("A").getbbox()
-                limites = None
-                if caja:
-                    x0, y0, x1, y1 = caja
-                    limites = QRect(x0, y0, x1 - x0, y1 - y0)
-                self._cache[key].append((_pixmap(frame), limites))
-            while len(self._cache) > 6:
-                self._cache.pop(next(iter(self._cache)))
-        return self._cache[key]
+        if key in self._cache:
+            cuadros = self._cache.pop(key)
+            self._cache[key] = cuadros
+            return cuadros
+        tam = max(1, round(self._tam * dpr))
+        bytes_cuadro = tam * tam * 4
+        try:
+            frames = cargar_cuadros(
+                self._carpeta, self._datos, accion, tam, lado=lado,
+                alfa_suave=self._datos.get("alfa_suave", tipo in ("imagen", "capas")),
+                max_cuadros=max(1, PRESUPUESTO_CACHE // bytes_cuadro))
+        except (KeyError, OSError, TypeError, ValueError):
+            if key == ("reposo", "derecha"):
+                self._cache[key] = []
+                return []
+            return self._cuadros("reposo", "derecha")
+        while self._cache and (
+            len(self._cache) >= 6
+            or (sum(len(seq) for seq in self._cache.values()) + len(frames)) * bytes_cuadro > PRESUPUESTO_CACHE
+        ):
+            self._cache.pop(next(iter(self._cache)))
+        cuadros = []
+        for frame in frames:
+            caja = frame.getchannel("A").getbbox()
+            limites = None
+            if caja:
+                x0, y0, x1, y1 = caja
+                limites = QRect(floor(x0 / dpr), floor(y0 / dpr),
+                               ceil(x1 / dpr) - floor(x0 / dpr), ceil(y1 / dpr) - floor(y0 / dpr))
+            cuadros.append((_pixmap(frame, dpr), limites))
+        self._cache[key] = cuadros
+        return cuadros
 
     def escala(self, pct):
         self._tam = max(80, int(200 * pct / 100))
@@ -297,10 +349,11 @@ class AvatarQt(QWidget):
             self._globo_timer.start(5500)
 
     def hablar_iniciar(self):
+        empezando = not self._hablando
         if self._gesto == "pensando":
             self._gesto = None
         self._hablando = True
-        if not self._walk.isActive() and not self._gesto:
+        if empezando and not self._walk.isActive() and not self._gesto:
             self._inicio = time.monotonic()
         self._tick()
 
@@ -311,12 +364,19 @@ class AvatarQt(QWidget):
     def _tick(self):
         if not self.isVisible() or not self._datos:
             return
-        centro = self.mapToGlobal(QPoint(self.width() // 2, self.height() // 2))
         ahora = time.monotonic()
-        dx = QCursor.pos().x() - centro.x()
-        umbral = self.width() * ZONA_MIRADA
+        idx = int(max(0, ahora - self._inicio) / self._fps_interval)
+        transiciones = self._datos.get("transiciones")
+        if self._apoyo and ahora >= self._apoyo[1]:
+            self._apoyo = None
+            llegada, self._llegada = self._llegada, None
+            if llegada:
+                self.gesto(llegada)
+                return
         if self._walk.isActive() and not self._reducido:
             accion = "caminar"
+        elif self._apoyo:
+            accion, idx = "caminar", self._apoyo[0]
         elif self._gesto and not self._reducido:
             accion = self._gesto
         elif self._hablando and not self._reducido:
@@ -324,26 +384,47 @@ class AvatarQt(QWidget):
         else:
             accion = "reposo"
             if self._datos.get("mirada") and not self._reducido:
+                centro = self.mapToGlobal(QPoint(self.width() // 2, self.height() // 2))
+                dx = QCursor.pos().x() - centro.x()
+                umbral = self.width() * ZONA_MIRADA
+                anterior = self._mirada
                 if dx < -umbral:
                     self._lado = self._mirada = "izquierda"
                 elif dx > umbral:
                     self._lado = self._mirada = "derecha"
                 elif abs(dx) < umbral * 0.65:
                     self._mirada = None
+                if self._mirada != anterior:
+                    self._inicio_mirada = ahora
+        girando = transiciones and 0 <= ahora - self._inicio_mirada < GIRO
+        intervalo = 60 if accion != "reposo" or girando else 160
+        if self._timer.interval() != intervalo:
+            self._timer.setInterval(intervalo)
         cuadros = self._cuadros(accion, self._lado)
-        idx = int((ahora - self._inicio) / self._fps_interval)
+        if not cuadros:
+            if self.label.text() != "Zerai":
+                self._indice = -1
+                self.limites_sprite = None
+                self.label.setText("Zerai")
+            return
         if self._gesto == accion and idx >= len(cuadros):
             if accion == "pensando":
-                idx = 0
+                idx = len(cuadros) - 1
+            elif transiciones and accion != "reposo" and idx < 2 * len(cuadros) - 1:
+                # Regresa por las poses intermedias sin repetir el extremo.
+                idx = 2 * len(cuadros) - 2 - idx
             else:
                 self._gesto = None
-                self._inicio = ahora
-                self._tick()
-                return
+                if accion != "reposo":
+                    self._inicio = ahora
+                    self._tick()
+                    return
         if self._reducido:
             idx = min(1, len(cuadros) - 1)
         elif accion == "reposo" and self._datos.get("mirada") and len(cuadros) >= 4:
-            if self._mirada:
+            if girando:
+                idx = 0
+            elif self._mirada:
                 idx = self._datos.get(f"cuadro_mirada_{self._mirada}", 3)
             else:
                 idx = 2 if ahora % 4.3 > 4.0 else 1
@@ -351,16 +432,14 @@ class AvatarQt(QWidget):
             idx = min(1, len(cuadros) - 1)
         idx %= len(cuadros)
         clave = (accion, self._lado, idx)
-        if clave != self._indice or not self.label.pixmap():
+        if clave != self._indice:
             self._indice = clave
             pixmap, self.limites_sprite = cuadros[idx]
             self.label.setPixmap(pixmap)
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
-            self._walk.stop()
-            self._destino = None
-            self._llegada = None
+            self.detener_caminata()
             self._drag = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
         elif e.button() == Qt.RightButton:
             self.clic_derecho.emit()
@@ -450,6 +529,7 @@ class AvatarQt(QWidget):
         self._walk.stop()
         self._destino = None
         self._llegada = None
+        self._apoyo = None
         self._gesto = None
         self._globo_timer.stop()
         self.globo.hide()
@@ -472,6 +552,7 @@ class AvatarQt(QWidget):
             self._timer.start(160)
         super().showEvent(e)
         self._aplicar_region()
+        self._tick()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
