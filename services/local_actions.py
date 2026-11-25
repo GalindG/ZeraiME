@@ -12,7 +12,7 @@ ACCIONES_DE_PROGRESO = frozenset({'crear', 'editar', 'agregar', 'mover', 'mkdir'
 # GBNF = compilación más rápida y menos confusión. El bucle amplía con
 # ACCIONES_DE_PROGRESO cuando necesita forzar progreso.
 ACCIONES_NUCLEO = frozenset({'crear', 'editar', 'agregar', 'leer', 'listar', 'mkdir',
-    'plan', 'plan_marcar', 'probar'})
+    'plan', 'plan_marcar', 'actualizar_plan', 'probar'})
 
 
 def esquema(permitidas=None):

@@ -52,6 +52,19 @@ def construir_recordatorio(objetivo: str, plan_texto: str = "",
     return "\n".join(partes)
 
 
+def estado_transitorio(paso, limite, objetivo, plan, archivos, alerta=""):
+    peticion = str(objetivo or "").split("Petición actual:\n", 1)[-1]
+    partes = [f"[ESTADO · paso {paso}/{limite}]", f"Petición: {peticion[:700]}"]
+    if plan.items:
+        partes.append("Plan:\n" + plan.texto())
+    resumen = " · ".join(f"{nombre} {tamano} B/{lineas} l" for nombre, tamano, lineas in archivos)
+    if resumen:
+        partes.append("Workspace: " + resumen)
+    if alerta:
+        partes.append("Alerta: " + alerta)
+    return "\n".join(partes)
+
+
 # ------------------------------------------------------------- verificación
 
 def _llaves_balanceadas(codigo: str):

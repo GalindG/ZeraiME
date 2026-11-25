@@ -63,3 +63,17 @@ class ToolResultadoTests(TestCase):
             "ui_web", "OK UI web · 3 paso(s)"))
         self.assertFalse(self.mod._tool_resultado_ok(
             "probar", "FALLÓ · pytest · exit 1"))
+
+
+class PlanTipadoTests(TestCase):
+    def test_lista_serializada_y_transiciones(self):
+        from services.tools.plan import Plan
+
+        plan = Plan.from_dict('["Crear index.html", "Probar la UI"]')
+        self.assertEqual([it["id"] for it in plan.items], [1, 2])
+        self.assertFalse(plan.transicion(1, "hecho", "creacion")[0])
+        self.assertTrue(plan.transicion(1, "en_progreso", "creacion")[0])
+        evidencia = {"ruta": "index.html"}
+        self.assertTrue(plan.transicion(1, "hecho", "creacion", evidencia)[0])
+        self.assertEqual(plan.items[0]["evidencia"], evidencia)
+        self.assertIn("[x] 1. Crear index.html", plan.texto())

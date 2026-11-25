@@ -18,6 +18,7 @@ import difflib
 import json
 import hashlib
 import os
+from pathlib import Path
 import re
 import time
 
@@ -2631,19 +2632,45 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     aborto_bucle = False
     paso_actual = 0
 
+    firma_estado = None
+    paso_estado = -1
+    ultimo_paso_cierre = False
+
     def contexto_generacion(msgs):
+        nonlocal firma_estado, paso_estado
         restriccion = guard.restringida(paso_actual)
         if restriccion in (*_TOOLS_ESCRITURA, "ejecutar", "probar", "actualizar_plan"):
             restriccion = ""
-        if not guard.decision:
-            return msgs, restriccion
-        decision = guard.decision
-        alerta = (f"Alerta de progreso: {decision.motivo} con {decision.herramienta}. "
-                  "Avanza con la implementación pendiente mediante crear o editar, "
-                  "o ejecuta una prueba que aporte evidencia nueva.")
-        if restriccion:
-            alerta += f" La herramienta {restriccion} está temporalmente restringida."
-        return [*msgs, {"role": "system", "content": alerta}], restriccion
+        alerta = ""
+        if guard.decision:
+            decision = guard.decision
+            faltantes = [nombre for item in p.items if not item["hecho"]
+                         for nombre in _archivos_en_paso(item["texto"])
+                         if not any(Path(ruta).name == Path(nombre).name
+                                    for ruta in (vigilancia.existentes() if vigilancia else ()))]
+            siguiente = ("Usa crear para completar " + ", ".join(dict.fromkeys(faltantes)) + "."
+                         if faltantes else "Avanza con crear o editar, o ejecuta una prueba nueva.")
+            alerta = f"{decision.motivo} con {decision.herramienta}. Siguiente acción: {siguiente}"
+            if restriccion:
+                alerta += f" {restriccion} está temporalmente restringida."
+        if ultimo_paso_cierre:
+            alerta += " Se acerca el límite de pasos. Completa lo esencial y reporta lo verificado."
+        archivos = vigilancia.resumen() if vigilancia else ()
+        firma = (p.to_dict(), archivos, alerta)
+        programado = paso_actual % ajustes_bucle()["pasos_estado"] == 0
+        cambio = firma != firma_estado
+        if paso_actual != paso_estado:
+            incluir = cambio or programado
+        else:
+            incluir = cambio or programado or bool(alerta)
+        if incluir:
+            estado = asistente_local.estado_transitorio(
+                paso_actual, max_pasos, objetivo, p, archivos, alerta)
+            if paso_actual != paso_estado:
+                tr.contexto(estado, paso_actual)
+            firma_estado, paso_estado = firma, paso_actual
+            return [*msgs, {"role": "system", "content": estado}], restriccion
+        return msgs, restriccion
 
     presupuesto = presupuesto if isinstance(presupuesto, dict) \
         else _presupuesto_inicial()
@@ -2754,7 +2781,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         for item in p.items:
             for name in _archivos_en_paso(item.get('texto', '')):
                 if item.get('hecho') and not _archivo_del_plan(name, sesion_previa.get('archivos')):
-                    item['hecho'] = False
+                    p.marcar(item['texto'], False)
                     tr.aviso(f'Plan reconciliado: {name} no existe; sigue pendiente.', 0)
         cache_proyecto.guardar_plan(p)
         tr.plan(p.items, 0)
@@ -2809,9 +2836,6 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     archivos_tocados = []
     carpeta_activa = ""
     contenidos_guardados = []
-    ultimo_resultado = ""
-    ultima_tool = None
-    repetidas = 0
     ultima_firma_escritura = None
     escrituras_identicas = 0
     ultima_firma_lectura = None
@@ -2907,22 +2931,11 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         # cortarse; agotarlo en el paso 1 condenaba a todos los demás).
         continuaciones_truncado = 0
 
-        # Asistencia al local: reinyectar estado si se está olvidando (🧭).
         if paso > 1:
-            project_files = _lista_proyecto(archivos_tocados, sesion_previa.get('archivos'))
+            project_files = _lista_proyecto(archivos_tocados, sesion_previa.get("archivos"))
             if project_files:
                 scratch = _refrescar_fuentes(scratch, project_files, objetivo)
-            pendientes_n = sum(1 for it in p.items if not it["hecho"])
-            if asistente_local.necesita_recordatorio(
-                    len(scratch), sum(len(str(m.get("content", ""))) for m in scratch),
-                    repetidas, pendientes_n):
-                recordatorio = asistente_local.construir_recordatorio(
-                    objetivo, p.texto(), archivos_tocados, ultimo_resultado,
-                    archivos_rotos=list(archivos_rotos.keys()))
-                scratch = [message for message in scratch if not (
-                    message.get('role') == 'system' and str(message.get('content', '')).startswith('RECORDATORIO DE ESTADO'))]
-                scratch.append({"role": "system", "content": recordatorio})
-                tr.contexto(recordatorio, paso)
+        ultimo_paso_cierre = paso >= max(1, (max_pasos * 4 + 4) // 5)
 
         # Reintentos acotados e interrumpibles. Los 4xx permanentes no se repiten.
         texto = None
@@ -3256,6 +3269,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                        or codigo.count("\n") + 1 >= _MIN_LINEAS_RESCATE)]
         fences_usados = set()
         pendientes_antes = sum(1 for it in p.items if not it["hecho"])
+        estados_antes = {it["id"]: it["estado"] for it in p.items}
         # Lecturas NUEVAS (archivo/rango distinto) en este paso: reconocer el
         # terreno es progreso real (el modelo necesita leer varios archivos
         # para diagnosticar). Sin esto, 3 pasos de diagnóstico mataban la tarea.
@@ -3371,11 +3385,6 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                             "que escribas también se guarda solo.")
                         continue
 
-            if nombre == ultima_tool:
-                repetidas += 1
-            else:
-                repetidas = 0
-                ultima_tool = nombre
             tr.tool_inicio(nombre, params, paso)
 
             if permisos.requiere_confirmacion(nombre, params):
@@ -3399,6 +3408,10 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
 
             tool = registro.obtener(nombre)
             t0 = time.monotonic()
+            if nombre == "actualizar_plan":
+                ok_plan, mensaje = p.transicion(params.get("id"), params.get("estado"),
+                                                params.get("tipo"))
+                params["_resultado_plan"] = {"ok": ok_plan, "mensaje": mensaje}
             try:
                 res = tool.ejecutar(params) if tool else "ERROR: tool inexistente"
             except Exception as e:
@@ -3471,7 +3484,6 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                                         + carpeta_activa, paso)
                     except Exception:
                         pass
-            ultimo_resultado = res_str[:300]
 
             if nombre in _TOOLS_ESCRITURA:
                 if ok:
@@ -3581,7 +3593,6 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                                     archivos_tocados.remove(rel_real)
                                 res_str = (f'ERROR: edición revertida en {rel_real}: {ver[1][:300]}. '
                                            'Se restauró la versión anterior; el cambio solicitado NO está aplicado.')
-                                ultimo_resultado = res_str[:300]
                                 checkpoint.actualizar(ultima_operacion={
                                     **(checkpoint.cargar().get('ultima_operacion') or {}),
                                     'ok': False, 'estado': 'error', 'revertido': True, 'resultado': res_str})
@@ -3667,7 +3678,6 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                             ultima_firma_error = None
                             res_str = (f'REPARACIÓN ASISTIDA: {rel_real} contiene una propuesta independiente '
                                        'del modelo, aplicada tras comprobar sintaxis. Falta comprobar funcionamiento y contratos.')
-                            ultimo_resultado = res_str[:300]
                             resultados.append('[sistema] ' + res_str)
                     if (not es_api and es_seguimiento and es_construccion
                             and ver and ver[0] and not _cumple(debe_detenerse)):
@@ -3678,7 +3688,6 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                             escritura_ok_paso = False
                             fallos_pruebas[rel_real] = fallos_pruebas.get(rel_real, 0) + 1
                             resultados.append('[sistema] La edición está aplicada, pero las pruebas fallaron:\n' + error_pruebas)
-                            ultimo_resultado = error_pruebas[:300]
                             if fallos_pruebas[rel_real] >= 2:
                                 proposed = _proponer_modulo_verificado(rel_real,
                                     'Las pruebas siguen fallando tras dos ediciones. Diagnóstico ejecutable:\n' + error_pruebas,
@@ -3734,6 +3743,10 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     cache_proyecto.actualizar_plan_sesion(p)
                 except Exception:
                     pass
+                tr.plan(p.items, paso)
+            elif nombre == "actualizar_plan" and ok:
+                cache_proyecto.guardar_plan(p)
+                cache_proyecto.actualizar_plan_sesion(p)
                 tr.plan(p.items, paso)
             elif nombre == "plan_eliminar":
                 p.eliminar()
@@ -3914,7 +3927,11 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             scratch.append({"role": "tool", "content": "\n".join(resultados) or "(sin resultados)"})
 
         avance_disco = vigilancia.avanzar() if vigilancia is not None else False
-        avance_guard = avance_disco or pendientes_despues < pendientes_antes
+        avance_plan = any(estados_antes.get(it["id"]) in ("pendiente", "en_progreso")
+                          and it["estado"] == "hecho" or
+                          estados_antes.get(it["id"]) == "pendiente" and it["estado"] == "en_progreso"
+                          for it in p.items)
+        avance_guard = avance_disco or avance_plan
         decision = guard.observar(paso, acciones_guard, avance_guard, es_construccion)
         if decision:
             tr.evento("loop_guard", nivel=decision.nivel, paso=paso,

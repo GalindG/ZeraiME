@@ -731,12 +731,14 @@ def _h_cargar_categoria(p):
 # ------------------------------------------------------------------- plan
 
 def _h_plan(p):
-    # El plan real lo mantiene el bucle (y lo persiste en cache/plan.json);
-    # este handler solo devuelve el texto pedido.
-    items = p.get("items") or p.get("pasos") or ""
-    if isinstance(items, str):
-        items = [t for t in items.replace(";", "\n").split("\n") if t.strip()]
-    return "Plan propuesto:\n" + "\n".join(f"- {i}" for i in items)
+    from services.tools.plan import Plan
+
+    plan = Plan.from_dict(p.get("items") or p.get("pasos") or [])
+    return "Plan propuesto:\n" + plan.texto()
+
+
+def _h_actualizar_plan(p):
+    return p.get("_resultado_plan") or error("sin_plan_activo", "Actualiza el plan durante una ejecución activa.")
 
 
 def _h_plan_marcar(p):
@@ -752,9 +754,8 @@ def _h_plan_leer(p):
     plan = cache_proyecto.cargar_plan_dict()
     if not plan or not plan.get("items"):
         return "No hay ningÃºn plan guardado en cache/plan.json."
-    lineas = [f"[{'x' if it.get('hecho') else ' '}] {it.get('texto', '')}"
-              for it in plan["items"]]
-    return "Plan guardado:\n" + "\n".join(lineas)
+    from services.tools.plan import Plan
+    return "Plan guardado:\n" + Plan.from_dict(plan).texto()
 
 
 # ------------------------------------------------- notas del proyecto (cache)
@@ -1349,6 +1350,14 @@ def registrar_catalogo():
                            "el plan pedido por el usuario.",
                    _h_plan, {"items": E, "accion": O}, ("todo",),
                    riesgo="auto"))
+    from services.tools.plan import ESTADOS, TIPOS
+    registrar(Tool("actualizar_plan",
+                   "Actualiza un paso por id. Indica tipo y estado. Hecho requiere "
+                   "evidencia de creación, prueba o apertura registrada en el turno.",
+                   _h_actualizar_plan,
+                   {"id": {"tipo": "integer", "requerido": True},
+                    "estado": {**E, "enum": ESTADOS}, "tipo": {**E, "enum": TIPOS},
+                    "nota": O}, (), riesgo="auto"))
     registrar(Tool("plan_marcar", "Marca un paso del plan como hecho "
                                   "(hecho: false lo vuelve a pendiente).",
                    _h_plan_marcar, {"texto": E, "hecho": B}, (),

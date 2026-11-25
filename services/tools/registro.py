@@ -79,6 +79,8 @@ class Tool:
                 props[nombre].update(type=['string', 'array'], items={'type': 'string'})
             elif nombre == 'entorno':
                 props[nombre]['type'] = ['string', 'object']
+            if meta.get("enum"):
+                props[nombre]["enum"] = list(meta["enum"])
             if tipo == "range":
                 props[nombre]["pattern"] = r"^\d+\s*-\s*\d+$"
             if meta.get("requerido"):

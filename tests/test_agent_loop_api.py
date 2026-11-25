@@ -82,3 +82,8 @@ class BucleNotasAPITests(unittest.TestCase):
             self.assertLess(niveles[3], 25)
             self.assertIn("index.html", resultado["respuesta"])
             self.assertTrue(resultado["agotado"])
+            cantidad = [sum(m["content"].startswith("[ESTADO ") for m in contexto
+                           if isinstance(m.get("content"), str))
+                        for contexto in cliente.contextos]
+            self.assertEqual(max(cantidad), 1)
+            self.assertIn(0, cantidad)

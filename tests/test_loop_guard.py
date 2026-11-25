@@ -12,8 +12,8 @@ class LoopGuardTests(unittest.TestCase):
                 patron = [Accion(nombre, {}) for nombre in ("leer", "ejecutar", "listar")[:periodo]]
                 decisiones = [guard.observar(paso, [accion])
                              for paso, accion in enumerate(patron * 3, 1)]
-                self.assertEqual(decisiones[-1].nivel, 1)
-                self.assertIn(str(periodo), decisiones[-1].motivo)
+                self.assertEqual(next(d for d in decisiones if d).nivel, 1)
+                self.assertIn(str(periodo), guard._patron()[0])
         self.assertEqual(firma("editar", {"nuevo": "v23"}), firma("editar", {"nuevo": "v24"}))
 
     def test_error_progreso_y_restriccion(self):

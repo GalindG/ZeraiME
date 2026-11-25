@@ -7,7 +7,7 @@ con la tool ``cargar_categoria``.
 from __future__ import annotations
 
 NUCLEO = frozenset({
-    "leer", "buscar", "ejecutar", "plan", "plan_marcar", "plan_leer",
+    "leer", "buscar", "ejecutar", "plan", "plan_marcar", "actualizar_plan", "plan_leer",
     "notas_leer", "notas_guardar", "leer_cache", "buscar_web", "leer_web",
     "cargar_categoria",
 })
