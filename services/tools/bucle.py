@@ -21,7 +21,10 @@ import os
 import re
 import time
 
+from model.agent_loop_settings import obtener as ajustes_bucle
 from services.tools.archivos import sesion_archivos
+from services.tools.loop_guard import Accion, LoopGuard
+from services.tools.progreso import Vigilancia, _restriccion
 from services.tools import (asistente_local, autocorrector, cache_proyecto,
                             permisos, protocolo, registro)
 from services.tools.catalogo import registrar_catalogo
@@ -2623,23 +2626,47 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     """
     registrar_catalogo()
     tr = Traza(emitir=emitir)
+    guard = LoopGuard(ajustes_bucle())
+    vigilancia = None
+    aborto_bucle = False
+    paso_actual = 0
+
+    def contexto_generacion(msgs):
+        restriccion = guard.restringida(paso_actual)
+        if restriccion in (*_TOOLS_ESCRITURA, "ejecutar", "probar", "actualizar_plan"):
+            restriccion = ""
+        if not guard.decision:
+            return msgs, restriccion
+        decision = guard.decision
+        alerta = (f"Alerta de progreso: {decision.motivo} con {decision.herramienta}. "
+                  "Avanza con la implementación pendiente mediante crear o editar, "
+                  "o ejecuta una prueba que aporte evidencia nueva.")
+        if restriccion:
+            alerta += f" La herramienta {restriccion} está temporalmente restringida."
+        return [*msgs, {"role": "system", "content": alerta}], restriccion
 
     presupuesto = presupuesto if isinstance(presupuesto, dict) \
         else _presupuesto_inicial()
 
     def generar_medido(msgs):
         t_gen = time.monotonic()
+        msgs, restriccion = contexto_generacion(msgs)
+        token = _restriccion.set(restriccion)
         try:
             return generar(msgs)
         finally:
+            _restriccion.reset(token)
             _registrar_generacion(presupuesto, time.monotonic() - t_gen)
 
     def alterno_medido(msgs):
         fn = generar_alterno if generar_alterno is not None else generar
         t_gen = time.monotonic()
+        msgs, restriccion = contexto_generacion(msgs)
+        token = _restriccion.set(restriccion)
         try:
             return fn(msgs)
         finally:
+            _restriccion.reset(token)
             _registrar_generacion(presupuesto, time.monotonic() - t_gen)
 
     # Plan: el que traiga el caller > el persistido en cache/plan.json > vacío.
@@ -2814,7 +2841,6 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     convergido = False
     servidor_codigo_tocado = False
     servidor_reiniciado = False
-    paso_actual = 0
     limite_pasos = max_pasos
     problemas = []
     archivos_reanudados = []
@@ -3237,6 +3263,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         lecturas_paso = 0
         verificaciones_nuevas_paso = 0
         lecturas_efectivas_paso = 0
+        if vigilancia is None and llamadas:
+            vigilancia = Vigilancia()
+        acciones_guard = []
         for ll in llamadas:
             ll['_result_start'] = len(resultados)
             if _cumple(debe_detenerse):
@@ -3264,6 +3293,24 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             if nombre in ("crear", "editar") and (ll.get("id") or ll.get("nombre") in
                                                     ("escribir_archivo", "editar_archivo")):
                 params["_literal"] = True
+            if vigilancia is not None:
+                vigilancia.registrar_llamada(nombre, params)
+            escritura_shell = False
+            if nombre == "ejecutar":
+                from services.tools.ejecutar import escritura_directa
+                escritura_shell = escritura_directa(params.get("comando"))
+                if guard.bloquear_escritura:
+                    params["_bloquear_escritura"] = True
+            intento_guard = Accion(nombre, dict(ll.get("params") or {}),
+                                   escritura_shell=escritura_shell)
+            acciones_guard.append(intento_guard)
+            if (guard.restringida(paso) == nombre
+                    and nombre not in (*_TOOLS_ESCRITURA, "ejecutar", "probar", "actualizar_plan")):
+                motivo = f"{nombre} está restringida temporalmente por falta de avance."
+                resultados.append(f"[{nombre}] ERROR: {motivo}")
+                tr.tool_inicio(nombre, params, paso)
+                tr.tool_fin(nombre, False, motivo, 0.0, paso)
+                continue
 
             # Cortacircuitos de LECTURAS REPETIDAS: si el modelo repite la
             # MISMA lectura (mismo archivo y mismo rango) ya no es progreso:
@@ -3361,6 +3408,11 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                 res_str = gestor_contexto.limitar_salida(nombre, params, res_str)
             ok = res.ok if hasattr(res, "ok") else _tool_resultado_ok(nombre, res_str)
             tr.tool_fin(nombre, ok, res_str, time.monotonic() - t0, paso)
+            acciones_guard[-1] = Accion(nombre, intento_guard.argumentos, res_str[:1000],
+                                        not ok, escritura_shell)
+            metadatos = getattr(res, "datos", {})
+            if ok and vigilancia is not None:
+                vigilancia.registrar(metadatos.get("ruta"), externa=nombre in ("leer", "abrir"))
             if nombre == "ui_escritorio":
                 for captura in getattr(res, "artefactos", ()):
                     tr.archivo("captura", captura, paso=paso)
@@ -3861,6 +3913,27 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             scratch.append({"role": "assistant", "content": texto_scratch})
             scratch.append({"role": "tool", "content": "\n".join(resultados) or "(sin resultados)"})
 
+        avance_disco = vigilancia.avanzar() if vigilancia is not None else False
+        avance_guard = avance_disco or pendientes_despues < pendientes_antes
+        decision = guard.observar(paso, acciones_guard, avance_guard, es_construccion)
+        if decision:
+            tr.evento("loop_guard", nivel=decision.nivel, paso=paso,
+                      herramienta=decision.herramienta, motivo=decision.motivo)
+            tr.aviso(f"Guard nivel {decision.nivel}: {decision.motivo} ({decision.herramienta}).", paso)
+            if decision.nivel == 3:
+                aborto_bucle = True
+                archivos = vigilancia.existentes() if vigilancia is not None else []
+                pendientes = [it["texto"] for it in p.items if not it["hecho"]]
+                problemas = pendientes or ["Verificar el resultado y completar la petición."]
+                ultima_respuesta = (
+                    f"Detuve el bucle en el paso {paso}. {decision.motivo} con {decision.herramienta}. "
+                    f"Archivos encontrados: {', '.join(archivos) or 'ninguno'}. "
+                    f"Pendientes: {'; '.join(problemas)}. "
+                    "Continúa con el primer pendiente y comprueba su resultado.")
+                break
+        # El guard decide el estancamiento mientras la construcción sigue actuando.
+        if es_construccion and acciones_guard and paso < limite_pasos:
+            sin_progreso = 0
         verificables = archivos_tocados or archivos_reanudados
         if (es_construccion and lecturas_sin_novedad >= 2 and paso < limite_pasos
                 and not turno_enfocado and pasos_solo_lectura < 50):
@@ -4012,7 +4085,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     # Puerta de calidad también al salir por timeout/agotamiento/estancamiento:
     # las correcciones mecánicas (ensamblar, canvas, referencias) no gastan
     # generación y pueden convertir un proyecto roto en uno funcional.
-    if fallo_generacion:
+    if aborto_bucle:
+        convergido = False
+    elif fallo_generacion:
         recuperada = _recuperar_tarea_documento(objetivo, emitir, debe_detenerse)
         if recuperada:
             ultima_respuesta = recuperada
@@ -4057,7 +4132,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             convergido = True
 
     # Aprobación final también si el bucle salió por agotamiento/timeout.
-    if (es_construccion and archivos_tocados
+    if (not aborto_bucle and es_construccion and archivos_tocados
             and not _cumple(debe_detenerse)
             and rechazos_visuales < MAX_RECHAZOS_VISUALES
             and VISUAL_APROBACION_ACTIVA and revisar_visual_cb is not None):
@@ -4085,5 +4160,6 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     tr.fin(ultima_respuesta, paso_actual)
     return {"respuesta": protocolo.limpiar_bloques(ultima_respuesta),
             "pasos": paso_actual, "plan": p, "eventos": tr.eventos,
-            "agotado": not convergido, "archivos": archivos_tocados}
+            "agotado": not convergido, "archivos": archivos_tocados,
+            "motivo_cierre": "bucle" if aborto_bucle else ""}
 

@@ -1966,6 +1966,7 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                        revisar_visual_cb=None, on_reasoning_cb=None, requiere_cambios=None,
                        prompt_override=None):
     from services.tools.bucle import _CONTROL_PROGRESO, _TOOLS_LECTURA, ejecutar_tarea
+    from services.tools.progreso import herramienta_restringida
     from services.tools import asistente_local, protocolo
 
     es_api = isinstance(llm, ClienteAPIOnline)
@@ -2085,6 +2086,10 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             cats = set(categorias_iniciales)
             cats.update(config.get("_categorias_extra") or [])
             llm_turno = llm.con_tools(esquemas_nativos(cats))
+        restringida = herramienta_restringida()
+        if restringida and es_api and llm_turno.tools:
+            llm_turno = llm_turno.con_tools(
+                [t for t in llm_turno.tools if t["function"]["name"] != restringida])
         last_action = max((i for i, m in enumerate(msgs) if m.get('role') == 'assistant'), default=-1)
         force_action = agent_turn and any(m.get('role') == 'system'
             and str(m.get('content', '')).startswith(_CONTROL_PROGRESO) for m in msgs[last_action + 1:])
@@ -2092,7 +2097,8 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             llm_turno = llm_turno.con_tools([t for t in llm_turno.tools if t["function"]["name"] not in _TOOLS_LECTURA])
         if guided:
             from services.local_actions import esquema, ACCIONES_DE_PROGRESO, ACCIONES_NUCLEO
-            schema = esquema(ACCIONES_DE_PROGRESO if force_action else ACCIONES_NUCLEO)
+            autorizadas = ACCIONES_DE_PROGRESO if force_action else ACCIONES_NUCLEO
+            schema = esquema(autorizadas - {restringida})
             llm_turno = llm.con_formato(schema)
         if agent_turn:
             instruction = ("Usa funciones nativas para actuar. Al concluir responde con archivos, comprobaciones y pendientes." if es_api and llm.tools else
@@ -2209,7 +2215,7 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             revisar_visual_cb=revisar_visual_cb if ajustes["revision_visual"] else None)
         # Un segundo turno acotado evita devolver "Usa Reanudar" al usuario:
         # el agente retoma el estado guardado y termina los pendientes.
-        if (es_api and es_tecnico and res.get("agotado")
+        if (es_api and es_tecnico and res.get("agotado") and res.get("motivo_cierre") != "bucle"
                 and not (debe_detenerse and debe_detenerse())):
             print("[RECUPERACION] reintento automático tras cierre incompleto")
             recuperacion = [dict(m) for m in scratch]

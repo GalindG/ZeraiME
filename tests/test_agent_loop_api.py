@@ -35,11 +35,13 @@ OBJETIVO = "Haz una aplicación de notas para reemplazar al Microsoft To Do."
 
 
 class BucleNotasAPITests(unittest.TestCase):
-    @unittest.expectedFailure
     def test_aborta_el_ciclo_de_notas(self):
         with tempfile.TemporaryDirectory() as carpeta:
-            raiz = Path(carpeta)
-            index = raiz / "index.html"
+            raiz = Path(carpeta) / "descargas"
+            raiz.mkdir()
+            destino = Path(carpeta) / "escritorio" / "ZeraiNotas"
+            destino.mkdir(parents=True)
+            index = destino / "index.html"
 
             def escribir_version(version):
                 index.write_text(f"<h1>Zerai Notas v{version}</h1><script src=app.js></script>",
@@ -49,7 +51,7 @@ class BucleNotasAPITests(unittest.TestCase):
 
             def elegir(paso, mensajes):
                 if paso % 2:
-                    return "leer", {"nombre": "index.html"}
+                    return "leer", {"nombre": str(index)}
                 return "ejecutar", {
                     "comando": f'python -c "import pathlib; pathlib.Path(\'index.html\').write_text(\'v{23 + paso // 2}\')"',
                     "interprete": "cmd",
@@ -64,11 +66,19 @@ class BucleNotasAPITests(unittest.TestCase):
             plan.crear(["Crear index.html, app.js y styles.css",
                         "Probar la UI con Playwright", "Abrir la aplicación"])
             cliente = FakeModelClient(elegir)
-            with usar(RunContext("bucle-notas-api", str(raiz))), patch(
+            cfg = {"agente": {"loop_guard": {"raices_permitidas": [str(destino.parent)],
+                                             "escritura_shell": "avisar"}}}
+            with usar(RunContext("bucle-notas-api", str(raiz), json.dumps(cfg))), patch(
                     "services.tools.ejecutar.ejecutar_sync", side_effect=ejecutar):
                 resultado = bucle.ejecutar_tarea(
                     [{"role": "user", "content": OBJETIVO}], cliente,
                     plan=plan, objetivo=OBJETIVO, es_api=True, es_codigo=True,
                     max_pasos=200, pedir_permiso=lambda *_: True)
             self.assertLess(resultado["pasos"], 25)
+            self.assertEqual(resultado["motivo_cierre"], "bucle")
+            niveles = {e["nivel"]: e["paso"] for e in resultado["eventos"] if e["tipo"] == "loop_guard"}
+            self.assertLess(niveles[1], 8)
+            self.assertLess(niveles[2], 12)
+            self.assertLess(niveles[3], 25)
+            self.assertIn("index.html", resultado["respuesta"])
             self.assertTrue(resultado["agotado"])
