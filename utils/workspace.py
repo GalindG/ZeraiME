@@ -9,6 +9,10 @@ No toca Tkinter: solo sistema de archivos y strings.
 """
 
 import os
+from hashlib import sha256
+
+from utils.atomic_store import escribir_texto
+from utils.project_paths import relativa, resolver
 import re
 
 from model.config_manager import cargar_configuracion
@@ -52,25 +56,11 @@ def _esta_dentro(base: str, candidato: str) -> bool:
         return False
 
 
-def resolver_seguro(nombre: str):
-    """Devuelve (ruta_absoluta | None, base) para un nombre relativo.
-
-    ``None`` significa que la ruta intenta salir de la carpeta de trabajo o
-    es absoluta/unidad/UNC y por tanto se rechaza.
-    """
+def resolver_seguro(nombre: str, *, permitir_raices=False):
+    """Devuelve una ruta canónica dentro del workspace o las raíces admitidas."""
     base = ruta_base()
-    if nombre is None:
-        return None, base
-    n = str(nombre).strip().strip("\"'")
-    if not n:
-        return None, base
-    n = n.replace("\\", os.sep).replace("/", os.sep)
-    if os.path.isabs(n) or re.match(r"^[a-zA-Z]:", n) or n.startswith(("\\\\", "//")):
-        return None, base
-    candidato = os.path.abspath(os.path.join(base, n))
-    if not _esta_dentro(base, candidato):
-        return None, base
-    return candidato, base
+    ruta = resolver(nombre, base, todas=permitir_raices)
+    return (str(ruta) if ruta is not None else None), base
 
 
 def _es_texto(ruta: str) -> bool:
@@ -84,7 +74,7 @@ def _es_documento(ruta: str) -> bool:
 def listar_ws(subcarpeta: str = "", max_items: int = MAX_ITEMS_LISTADO) -> dict:
     """Lista el contenido de la carpeta de trabajo (o una subcarpeta)."""
     if subcarpeta:
-        ruta, _base = resolver_seguro(subcarpeta)
+        ruta, _base = resolver_seguro(subcarpeta, permitir_raices=True)
         if ruta is None:
             return {"ok": False, "error": "Ruta fuera de la carpeta de trabajo."}
     else:
@@ -104,6 +94,8 @@ def listar_ws(subcarpeta: str = "", max_items: int = MAX_ITEMS_LISTADO) -> dict:
             continue
         completo = os.path.join(ruta, nombre)
         try:
+            if resolver(completo, ruta_base(), todas=True) is None:
+                continue
             es_dir = os.path.isdir(completo)
             tamano = 0 if es_dir else os.path.getsize(completo)
         except OSError:
@@ -122,7 +114,7 @@ def listar_ws(subcarpeta: str = "", max_items: int = MAX_ITEMS_LISTADO) -> dict:
 
 def leer_archivo_ws(nombre: str, max_caracteres: int = MAX_CARACTERES_LECTURA) -> dict:
     """Lee un archivo de la carpeta de trabajo y devuelve su texto."""
-    ruta, _base = resolver_seguro(nombre)
+    ruta, _base = resolver_seguro(nombre, permitir_raices=True)
     if ruta is None:
         return {"ok": False, "error": "Ruta fuera de la carpeta de trabajo."}
     if not os.path.exists(ruta):
@@ -157,7 +149,7 @@ def leer_archivo_ws(nombre: str, max_caracteres: int = MAX_CARACTERES_LECTURA) -
                     "error": ("El archivo parece binario y no se puede leer "
                               "como texto."),
                 }
-            texto = crudo.decode("utf-8", errors="ignore")
+            texto = crudo.decode("utf-8", errors="replace")
     except Exception as e:
         return {"ok": False, "error": f"No pude leer el archivo: {e}"}
 
@@ -183,7 +175,7 @@ def crear_archivo_ws(nombre: str, contenido: str, sobrescribir: bool = False) ->
     """
     from services.run_context import comprobar
     comprobar()
-    ruta, base = resolver_seguro(nombre)
+    ruta, base = resolver_seguro(nombre, permitir_raices=True)
     if ruta is None:
         return {"ok": False, "error": "Ruta fuera de la carpeta de trabajo."}
     if not ruta.strip() or os.path.isdir(ruta):
@@ -195,32 +187,27 @@ def crear_archivo_ws(nombre: str, contenido: str, sobrescribir: bool = False) ->
             "ok": False,
             "existe": True,
             "ruta": ruta,
-            "error": f"El archivo ya existe: {os.path.relpath(ruta, base)}",
+            "error": f"El archivo ya existe: {relativa(ruta, base)}",
         }
 
+    texto = contenido if contenido is not None else ""
     try:
-        carpeta = os.path.dirname(ruta)
-        if carpeta:
-            os.makedirs(carpeta, exist_ok=True)
-        with open(ruta, "w", encoding="utf-8", newline="\n") as f:
-            f.write(contenido if contenido is not None else "")
-    except OSError as e:
+        crudo = texto.encode("utf-8")
+        escribir_texto(ruta, texto)
+    except (OSError, UnicodeError) as e:
         return {"ok": False, "error": f"No pude guardar el archivo: {e}"}
+    bytes_escritos = len(crudo)
 
-    bytes_escritos = 0
-    try:
-        bytes_escritos = os.path.getsize(ruta)
-    except OSError:
-        pass
-
-    print(f"[WORKSPACE] Guardado {os.path.relpath(ruta, base)} "
+    print(f"[WORKSPACE] Guardado {relativa(ruta, base)} "
           f"({bytes_escritos} bytes)")
     return {
         "ok": True,
         "ruta": ruta,
-        "rel": os.path.relpath(ruta, base),
+        "rel": relativa(ruta, base),
         "sobrescrito": bool(existe),
         "bytes": bytes_escritos,
+        "lineas": len(texto.splitlines()),
+        "sha256": sha256(crudo).hexdigest()[:12],
     }
 
 
@@ -228,7 +215,7 @@ def crear_carpeta_ws(nombre: str) -> dict:
     """Crea una carpeta (y sus padres) dentro de la carpeta de trabajo."""
     from services.run_context import comprobar
     comprobar()
-    ruta, base = resolver_seguro(nombre)
+    ruta, base = resolver_seguro(nombre, permitir_raices=True)
     if ruta is None:
         return {"ok": False, "error": "Ruta fuera de la carpeta de trabajo."}
     if not ruta.strip():
@@ -240,8 +227,8 @@ def crear_carpeta_ws(nombre: str) -> dict:
         os.makedirs(ruta, exist_ok=False)
     except OSError as e:
         return {"ok": False, "error": f"No pude crear la carpeta: {e}"}
-    print(f"[WORKSPACE] Carpeta creada {os.path.relpath(ruta, base)}")
-    return {"ok": True, "ruta": ruta, "rel": os.path.relpath(ruta, base)}
+    print(f"[WORKSPACE] Carpeta creada {relativa(ruta, base)}")
+    return {"ok": True, "ruta": ruta, "rel": relativa(ruta, base)}
 
 
 def modificar_archivo_ws(nombre: str, buscar: str = None,
@@ -249,7 +236,7 @@ def modificar_archivo_ws(nombre: str, buscar: str = None,
     """Modifica un archivo de texto: reemplaza texto o agrega al final."""
     from services.run_context import comprobar
     comprobar()
-    ruta, base = resolver_seguro(nombre)
+    ruta, base = resolver_seguro(nombre, permitir_raices=True)
     if ruta is None:
         return {"ok": False, "error": "Ruta fuera de la carpeta de trabajo."}
     if not os.path.isfile(ruta):
@@ -278,15 +265,14 @@ def modificar_archivo_ws(nombre: str, buscar: str = None,
         return {"ok": False, "error": "El contenido no cambió."}
 
     try:
-        with open(ruta, "w", encoding="utf-8", newline="\n") as f:
-            f.write(nuevo)
+        escribir_texto(ruta, nuevo)
     except OSError as e:
         return {"ok": False, "error": f"No pude escribir el archivo: {e}"}
 
-    print(f"[WORKSPACE] Modificado {os.path.relpath(ruta, base)} "
+    print(f"[WORKSPACE] Modificado {relativa(ruta, base)} "
           f"({'reemplazos=' + str(conteo) if buscar else 'append'})")
     return {
-        "ok": True, "ruta": ruta, "rel": os.path.relpath(ruta, base),
+        "ok": True, "ruta": ruta, "rel": relativa(ruta, base),
         "reemplazos": conteo, "bytes": len(nuevo.encode("utf-8")),
     }
 
@@ -296,7 +282,7 @@ def editar_archivo_ws(nombre: str, anterior: str, nuevo: str,
     """Reemplazo EXACTO estilo opencode: error si no existe o es ambiguo."""
     from services.run_context import comprobar
     comprobar()
-    ruta, base = resolver_seguro(nombre)
+    ruta, base = resolver_seguro(nombre, permitir_raices=True)
     if ruta is None:
         return {"ok": False, "error": "Ruta fuera de la carpeta de trabajo."}
     if not os.path.isfile(ruta):
@@ -319,14 +305,19 @@ def editar_archivo_ws(nombre: str, anterior: str, nuevo: str,
                 "error": (f"«{anterior}» aparece {conteo} veces en {nombre}; "
                           f"da más contexto para que sea único.")}
     try:
-        with open(ruta, "w", encoding="utf-8", newline="\n") as f:
-            f.write(original.replace(anterior, nuevo))
+        actualizado = original.replace(anterior, nuevo)
+        escribir_texto(ruta, actualizado)
     except OSError as e:
         return {"ok": False, "error": f"No pude escribir el archivo: {e}"}
-    print(f"[WORKSPACE] Editado {os.path.relpath(ruta, base)} "
+    print(f"[WORKSPACE] Editado {relativa(ruta, base)} "
           f"({conteo} reemplazo(s) exacto(s))")
-    return {"ok": True, "ruta": ruta, "rel": os.path.relpath(ruta, base),
-            "reemplazos": conteo}
+    return {"ok": True, "ruta": ruta, "rel": relativa(ruta, base),
+            "reemplazos": conteo,
+            "lineas": len(actualizado.splitlines()),
+            "lineas_anadidas": max(0, len(actualizado.splitlines()) - len(original.splitlines())),
+            "lineas_quitadas": max(0, len(original.splitlines()) - len(actualizado.splitlines())),
+            "bytes": len(actualizado.encode("utf-8")),
+            "sha256": sha256(actualizado.encode("utf-8")).hexdigest()[:12]}
 
 
 def renombrar_ws(origen: str, destino: str) -> dict:
@@ -479,7 +470,7 @@ def crear_pdf_ws(nombre: str, titulo: str = "", cuerpo: str = "") -> dict:
     """Crea un PDF de texto simple (título + cuerpo paginado) con PyMuPDF."""
     from services.run_context import comprobar
     comprobar()
-    ruta, base = resolver_seguro(nombre)
+    ruta, base = resolver_seguro(nombre, permitir_raices=True)
     if ruta is None:
         return {"ok": False, "error": "Ruta fuera de la carpeta de trabajo."}
     if not ruta.lower().endswith(".pdf"):
@@ -523,10 +514,10 @@ def crear_pdf_ws(nombre: str, titulo: str = "", cuerpo: str = "") -> dict:
         bytes_escritos = os.path.getsize(ruta)
     except OSError:
         bytes_escritos = 0
-    print(f"[WORKSPACE] PDF guardado {os.path.relpath(ruta, base)} "
+    print(f"[WORKSPACE] PDF guardado {relativa(ruta, base)} "
           f"({bytes_escritos} bytes)")
     return {
-        "ok": True, "ruta": ruta, "rel": os.path.relpath(ruta, base),
+        "ok": True, "ruta": ruta, "rel": relativa(ruta, base),
         "sobrescrito": existe, "bytes": bytes_escritos,
     }
 

@@ -33,3 +33,5 @@
 
 - Plan registrado antes de los cambios de implementación.
 
+- Fase 0 comprobada. La reproducción falla como estaba previsto en la base.
+- Fase 1 implementada. Las herramientas canónicas conservan alias y la edición histórica aproximada queda disponible en el protocolo anterior.

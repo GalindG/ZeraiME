@@ -84,11 +84,12 @@ def categorias_para_objetivo(objetivo, es_tecnico=False):
     texto = str(objetivo or "").lower()
     elegidas = set()
     if es_tecnico or any(p in texto for p in (
-            "código", "codigo", "programa", "script", "api", "app",
+            "código", "codigo", "programa", "script", "api", "app", "aplicación", "aplicacion",
             "html", "css", "javascript", "python", "compila", "test",
             "error", "módulo", "modulo", "función", "funcion")):
         elegidas.add("codigo")
         elegidas.add("archivos")
+        elegidas.add("sistema")
     if any(p in texto for p in (
             "pdf", "documento", "word", "excel", "powerpoint", "pptx",
             "docx", "xlsx", "informe", "investigación", "investigacion",

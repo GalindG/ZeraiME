@@ -46,7 +46,7 @@ _ALIAS_PARAM = {
     "texto": "contenido", "content": "contenido", "body": "contenido",
     "code": "codigo", "cod": "codigo", "source": "codigo",
     "dest": "destino", "target": "destino", "old": "anterior",
-    "original": "anterior", "new": "nuevo", "reemplazo_texto": "nuevo",
+    "original": "anterior", "texto_viejo": "anterior", "texto_nuevo": "nuevo", "new": "nuevo", "reemplazo_texto": "nuevo",
     "pattern": "patron", "query": "consulta", "search": "patron",
     "comando": "comando", "cmd": "comando",
 }
@@ -183,6 +183,8 @@ def autocorregir(llamada: dict, auto: bool = False):
         # 1) la clave YA es un param real del tool (no la "traduzcas"):
         #    sin esto, plan_marcar(texto) se convertía en contenido y fallaba.
         real = pnorm.get(clave_norm)
+        if canon == "listar" and clave_norm in ("ruta", "path"):
+            real = "subcarpeta"
         if real is None:
             real = _ALIAS_PARAM.get(clave_norm, clave)
         if permitidos and real not in esquema:
@@ -193,7 +195,8 @@ def autocorregir(llamada: dict, auto: bool = False):
         params[real] = coaccionar(valor, tipo)
 
     faltan = [p for p, meta in esquema.items()
-              if meta.get("requerido") and not params.get(p)]
+              if meta.get("requerido") and (params.get(p) is None or
+                  (params[p] == "" and not meta.get("permitir_vacio")))]
 
     # Recuperación: el modelo a veces mete TEXTO (el "anterior"/código) en el
     # campo del ARCHIVO ('nombre'/'archivo'). Se le explica exactamente en

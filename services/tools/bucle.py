@@ -21,6 +21,7 @@ import os
 import re
 import time
 
+from services.tools.archivos import sesion_archivos
 from services.tools import (asistente_local, autocorrector, cache_proyecto,
                             permisos, protocolo, registro)
 from services.tools.catalogo import registrar_catalogo
@@ -2604,6 +2605,7 @@ def _fusionar_editar_complementarias(llamadas: list) -> list:
     return fusionadas
 
 
+@sesion_archivos
 def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX_PASOS,
                    debe_detenerse=None, pedir_permiso=None, plan: Plan = None,
                    objetivo: str = "", generar_alterno=None,
@@ -3259,6 +3261,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             # reparar/sugerir nombres de archivo con contexto.
             if nombre in ("crear", "agregar"):
                 params.setdefault("_objetivo", objetivo)
+            if nombre in ("crear", "editar") and (ll.get("id") or ll.get("nombre") in
+                                                    ("escribir_archivo", "editar_archivo")):
+                params["_literal"] = True
 
             # Cortacircuitos de LECTURAS REPETIDAS: si el modelo repite la
             # MISMA lectura (mismo archivo y mismo rango) ya no es progreso:

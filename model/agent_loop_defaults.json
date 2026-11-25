@@ -1,0 +1,20 @@
+{
+  "ventana": 10,
+  "repeticiones": 3,
+  "pasos_sin_avance": 8,
+  "similitud": 0.9,
+  "pasos_aviso": 3,
+  "pasos_restriccion": 4,
+  "pasos_aborto": 8,
+  "pasos_estado": 5,
+  "lectura_lineas": 400,
+  "lectura_bytes": 20480,
+  "escritura_shell": "bloquear",
+  "timeout_comando": 120,
+  "salida_bytes": 24000,
+  "compactacion": 0.7,
+  "temperatura": 0.2,
+  "repeat_penalty": 1.05,
+  "tool_choice_escritura": false,
+  "raices_permitidas": []
+}

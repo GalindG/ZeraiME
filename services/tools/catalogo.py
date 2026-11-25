@@ -6,115 +6,64 @@ Todos los handlers devuelven str (lo que verÃ¡ el modelo como resultado).
 """
 
 import os
+from pathlib import Path
 
 from services.tools.registro import Tool, registrar
+from services.tools.archivos import TextoArchivo, error, presentar_lectura
 
 
-def _ok(d: dict) -> str:
-    if not d.get("ok"):
-        return f"ERROR: {d.get('error', 'operaciÃ³n fallida')}"
-    rel = d.get("rel") or d.get("ruta") or ""
-    extra = ""
-    if d.get("sobrescrito"):
-        extra = " (sobrescrito)"
-    linea1 = f"OK {rel}{extra}".strip()
-    # El conteo va en OTRA lÃ­nea para no contaminar la extracciÃ³n del nombre
-    # real del archivo (primera lÃ­nea "OK <archivo>").
-    pie = ""
-    try:
-        from utils.workspace import leer_archivo_ws
-        r = leer_archivo_ws(rel)
-        if r.get("ok") and isinstance(r.get("texto"), str):
-            n = r["texto"].count("\n") + 1
-            pie = f"\n[lÃ­neas: {n}]"
-    except Exception:
-        pass
-    return linea1 + pie
+def _ok(datos: dict) -> str:
+    if not datos.get("ok"):
+        return error(datos.get("codigo", "operacion_fallida"),
+                     datos.get("error", "Operación fallida."))
+    ruta = datos.get("rel") or datos.get("ruta") or ""
+    nota = " (sobrescrito)" if datos.get("sobrescrito") else ""
+    detalle = [f"{clave}: {datos[clave]}" for clave in (
+        "ruta", "bytes", "lineas", "sha256", "lineas_anadidas", "lineas_quitadas"
+    ) if clave in datos]
+    pie = "\n[" + " · ".join(detalle) + "]" if detalle else ""
+    return TextoArchivo(f"OK {ruta}{nota}".strip() + pie, datos)
 
-
-# ----------------------------------------------------------------- archivos
 
 def _h_leer(p):
     from utils.workspace import leer_archivo_ws, resolver_seguro
+
     nombre = p.get("nombre", "")
-    ruta, _base = resolver_seguro(nombre)
+    ruta, _ = resolver_seguro(nombre, permitir_raices=True)
     if ruta is None:
         return _leer_externo(nombre, p)
-    r = leer_archivo_ws(nombre)
-    if not r.get("ok"):
-        return f"ERROR: {r.get('error')}"
-    texto = r.get("texto", "")
-    total = texto.count("\n") + 1
-    rango = p.get("lineas")
-    inicio = fin = None
-    if rango:
-        try:
-            inicio, fin = (rango if isinstance(rango, tuple)
-                           else (int(rango), None))
-            lineas = texto.splitlines()
-            if fin is None:
-                fin = len(lineas)
-            texto = "\n".join(lineas[inicio - 1:fin])
-        except Exception:
-            inicio = fin = None
-    # Numerado opcional: ayuda a editar con `lineas: A-B`.
-    numerado = str(p.get("numerado", "")).strip().lower() in (
-        "1", "true", "si", "sÃ­", "yes", "on")
-    if numerado:
-        base = inicio or 1
-        texto = "\n".join(f"{base + i:5d}| {l}"
-                          for i, l in enumerate(texto.splitlines()))
-    pie = f"[fin de {nombre} Â· {total} lÃ­neas"
-    if inicio and fin:
-        pie += f" Â· mostrando {inicio}-{fin}"
-    pie += "]"
-    return texto + "\n\n" + pie
+    datos = leer_archivo_ws(nombre)
+    if not datos.get("ok"):
+        return error("lectura_fallida", datos["error"])
+    return presentar_lectura(ruta, datos["texto"], p, completa=not datos.get("truncado"))
 
 
 def _leer_externo(nombre, p):
-    from pathlib import Path
     from services.confirmaciones import autorizar
     from utils.file_reader import extraer_texto_archivo
-    ruta = Path(os.path.expandvars(os.path.expanduser(str(nombre)))).resolve()
-    if not ruta.is_file():
-        return f"ERROR: no existe el archivo {ruta}"
-    if not autorizar("leer_externo", {"ruta": str(ruta)}):
-        return "CANCELADO: el usuario no autorizÃ³ leer fuera del proyecto."
+    from utils.project_paths import protegida
+
+    solicitada = Path(os.path.expandvars(os.path.expanduser(str(nombre))))
+    if not solicitada.is_absolute() or ".." in solicitada.parts:
+        return error("ruta_no_permitida", "La ruta sale de las raíces permitidas.")
     try:
+        ruta = solicitada.resolve()
+        if protegida(ruta) or not ruta.is_file():
+            return error("ruta_no_permitida", f"No se puede leer el archivo {ruta}.")
+        if not autorizar("leer_externo", {"ruta": str(ruta)}):
+            return TextoArchivo("CANCELADO: el usuario no autorizó leer fuera del proyecto.",
+                                {"ok": False, "codigo": "cancelado", "mensaje": "Lectura no autorizada."})
         texto = extraer_texto_archivo(str(ruta))
-    except Exception as exc:
-        return f"ERROR al leer {ruta}: {exc}"
-    total = texto.count("\n") + 1
-    rango = p.get("lineas")
-    inicio = fin = None
-    if rango:
-        try:
-            inicio, fin = (rango if isinstance(rango, tuple)
-                           else (int(rango), None))
-            lineas = texto.splitlines()
-            if fin is None:
-                fin = len(lineas)
-            texto = "\n".join(lineas[inicio - 1:fin])
-        except Exception:
-            inicio = fin = None
-    numerado = str(p.get("numerado", "")).strip().lower() in (
-        "1", "true", "si", "sÃ­", "yes", "on")
-    if numerado:
-        base = inicio or 1
-        texto = "\n".join(f"{base + i:5d}| {l}"
-                          for i, l in enumerate(texto.splitlines()))
-    pie = f"[fin de {ruta} Â· {total} lÃ­neas"
-    if inicio and fin:
-        pie += f" Â· mostrando {inicio}-{fin}"
-    pie += "]"
-    return texto + "\n\n" + pie
+        return presentar_lectura(ruta, texto, p)
+    except (OSError, ValueError, RuntimeError) as exc:
+        return error("lectura_fallida", f"Error al leer {nombre}: {exc}")
 
 
 def _h_listar(p):
     from utils.workspace import listar_ws, formatear_listado, resolver_seguro
     sub = p.get("subcarpeta", "") or ""
     if sub:
-        ruta, _base = resolver_seguro(sub)
+        ruta, _base = resolver_seguro(sub, permitir_raices=True)
         if ruta is None:
             return _listar_externo(sub)
     return formatear_listado(listar_ws(sub))
@@ -218,7 +167,7 @@ def _similitud_contenido(nuevo: str, viejo: str) -> float:
 # "juego", "javascript"...): al filtrarlas, "hazme un tetris" produce
 # tetris.js en vez de codigo_javascript_jugar.js.
 _GENERICAS_NOMBRE = frozenset((
-    "codigo", "cÃ³digo", "javascript", "python", "java", "html", "css",
+    "codigo", "código", "javascript", "python", "java", "html", "css",
     "programa", "script", "juego", "jugar", "pagina", "pÃ¡gina", "web",
     "hazme", "hacer", "haz", "crear", "crea", "dame", "quiero", "necesito",
     "archivo", "archivos", "completo", "completa", "favor", "puedes",
@@ -289,7 +238,7 @@ def _reparar_nombre_archivo(nombre: str, contenido: str,
 
     Repara el nombre: 1) token con extensiÃ³n en la primera lÃ­nea, 2) NOMBRE DE
     LA SESIÃ“N ANTERIOR si el contenido nuevo se parece al del archivo (>=25%
-    de lÃ­neas compartidas: continuidad real del proyecto, sin pisar proyectos
+    de líneas compartidas: continuidad real del proyecto, sin pisar proyectos
     distintos), 3) nombre nuevo derivado del objetivo ACTUAL, Ãºnico.
     """
     import re
@@ -297,12 +246,12 @@ def _reparar_nombre_archivo(nombre: str, contenido: str,
     largo_raro = len(nombre) > 120 or "\n" in nombre
     sin_extension = not re.search(r"\.[A-Za-z0-9]{1,8}\s*$", nombre.split("\n")[0])
     contaminado = (nombre.lower().startswith(("contenido", "content", "codigo",
-                                              "cÃ³digo"))
+                                              "código"))
                    or "<" in nombre[:80] or ":" in nombre[:80])
     if nombre and not (largo_raro or contaminado or (sin_extension and len(nombre) > 40)):
         return nombre
 
-    # El cÃ³digo puede venir en 'contenido' o fusionado dentro de 'nombre'.
+    # El código puede venir en 'contenido' o fusionado dentro de 'nombre'.
     texto_nuevo = (contenido or "").strip() or nombre
     ext = _inferir_extension_contenido(texto_nuevo)
 
@@ -363,18 +312,22 @@ def _h_crear(p):
     if not contenido.strip() and ("\n" in nombre or len(nombre) > 200):
         contenido = nombre
         bajo = contenido.lstrip().lower()
-        for prefijo in ("contenido:", "content:", "codigo:", "cÃ³digo:"):
+        for prefijo in ("contenido:", "content:", "codigo:", "código:"):
             if bajo.startswith(prefijo):
                 contenido = contenido.lstrip()[len(prefijo):]
                 break
         contenido = contenido.lstrip("\n")
         nombre = ""
-    # El modelo copia a veces el cÃ³digo NUMERADO de la inyecciÃ³n de proyecto
+    # El modelo copia a veces el código NUMERADO de la inyecciÃ³n de proyecto
     # ("1| const canvas..."): se pelan los prefijos antes de guardar.
     from services.tools import protocolo as _proto
-    contenido = _proto.quitar_numeros_de_linea(contenido)
+    if not p.get("_literal"):
+        contenido = _proto.quitar_numeros_de_linea(contenido)
     nombre_original = nombre.strip()
-    nombre = _reparar_nombre_archivo(nombre, contenido, objetivo)
+    if not nombre_original or "\n" in nombre_original:
+        nombre = _reparar_nombre_archivo(nombre, contenido, objetivo)
+    else:
+        nombre = nombre_original
     reparado = nombre != nombre_original.split("\n")[0].strip()
     # crear == guardar: sobrescribe por defecto (salvo sobrescribir: false
     # explÃ­cito). El modelo pequeÃ±o casi nunca manda el flag y perdÃ­a archivos.
@@ -402,7 +355,7 @@ def _editar_aproximado(nombre: str, anterior: str, nuevo: str):
 
     El modelo pequeÃ±o rara vez cita el texto EXACTO del archivo; en vez de
     fallar el paso (y gastar otra generaciÃ³n), Python busca la ventana de
-    lÃ­neas mÃ¡s similar y la reemplaza. Devuelve dict resultado o None.
+    líneas mÃ¡s similar y la reemplaza. Devuelve dict resultado o None.
     """
     import difflib
     from utils.workspace import crear_archivo_ws, leer_archivo_ws
@@ -447,7 +400,7 @@ def _editar_aproximado(nombre: str, anterior: str, nuevo: str):
 
 
 def _editar_por_lineas(nombre: str, rango, nuevo: str):
-    """Reemplaza un rango de lÃ­neas [ini, fin] (1-based, inclusivo)."""
+    """Reemplaza un rango de líneas [ini, fin] (1-based, inclusivo)."""
     from utils.workspace import crear_archivo_ws, leer_archivo_ws
     if isinstance(rango, tuple) and len(rango) == 2:
         ini, fin = rango
@@ -466,10 +419,10 @@ def _editar_por_lineas(nombre: str, rango, nuevo: str):
     try:
         ini, fin = int(ini), int(fin)
     except (TypeError, ValueError):
-        return "ERROR: rango de lÃ­neas invÃ¡lido."
+        return "ERROR: rango de líneas invÃ¡lido."
     if ini < 1 or ini > len(todas) or fin < ini or fin > len(todas):
         return (f"ERROR: rango {ini}-{fin} fuera del archivo "
-                f"(tiene {len(todas)} lÃ­neas).")
+                f"(tiene {len(todas)} líneas).")
     resultado = todas[:ini - 1] + str(nuevo).splitlines() + todas[fin:]
     texto = "\n".join(resultado)
     if texto_original.endswith("\n"):
@@ -479,7 +432,7 @@ def _editar_por_lineas(nombre: str, rango, nuevo: str):
         return _ok(res)
     # Nota en lÃ­nea aparte: la primera lÃ­nea "OK <rel>" queda limpia para el
     # parseo del bucle.
-    return f"OK {res.get('rel')}\n(reemplazadas lÃ­neas {ini}-{fin})"
+    return f"OK {res.get('rel')}\n(reemplazadas líneas {ini}-{fin})"
 
 
 def _es_placeholder(texto: str) -> bool:
@@ -498,33 +451,35 @@ def _h_editar(p):
     anterior = p.get("anterior", "")
     nuevo = p.get("nuevo", "")
     lineas = p.get("lineas")
-    # El modelo copia a veces los nÃºmeros de lÃ­nea de la inyecciÃ³n/feedback.
-    anterior = _proto.quitar_numeros_de_linea(anterior)
-    nuevo = _proto.quitar_numeros_de_linea(nuevo)
+    # El modelo copia a veces los números de línea de la inyecciÃ³n/feedback.
+    if not p.get('_literal'):
+        anterior = _proto.quitar_numeros_de_linea(anterior)
+        nuevo = _proto.quitar_numeros_de_linea(nuevo)
     if _es_placeholder(nuevo) or _es_placeholder(anterior):
         return ("ERROR: enviaste un marcador de posiciÃ³n (<...>) copiado del "
-                "ejemplo en vez de cÃ³digo real. Escribe el cÃ³digo REAL que "
-                "sustituye a esas lÃ­neas (sin <> ni explicaciones).")
-    # Modo 1: por rango de lÃ­neas (el mÃ¡s fÃ¡cil para el modelo pequeÃ±o;
-    # la inyecciÃ³n de archivos del proyecto muestra los nÃºmeros de lÃ­nea).
+                "ejemplo en vez de código real. Escribe el código REAL que "
+                "sustituye a esas líneas (sin <> ni explicaciones).")
+    # Modo 1: por rango de líneas (el mÃ¡s fÃ¡cil para el modelo pequeÃ±o;
+    # la inyecciÃ³n de archivos del proyecto muestra los números de línea).
     if lineas:
         if nuevo is None or str(nuevo) == "":
             return ("ERROR: con 'lineas' tambiÃ©n hace falta 'nuevo' "
-                    "(el texto que sustituye a esas lÃ­neas).")
+                    "(el texto que sustituye a esas líneas).")
         return _editar_por_lineas(nombre, lineas, nuevo)
     if not anterior:
         return ("ERROR: falta 'anterior' (texto exacto a reemplazar) o "
                 "'lineas' (rango a sustituir, ej: lineas: 10-20 con nuevo).")
-    res = editar_archivo_ws(nombre, anterior, nuevo)
+    res = editar_archivo_ws(nombre, anterior, nuevo, unico=not p.get("reemplazar_todo", False))
     if res.get("ok"):
         return _ok(res)
     if "No encontr" in str(res.get("error", "")) and anterior:
-        aproximado = _editar_aproximado(nombre, anterior, nuevo)
+        exacto = p.get("_literal") or "reemplazar_todo" in p
+        aproximado = None if exacto else _editar_aproximado(nombre, anterior, nuevo)
         if aproximado:
             return f"OK {aproximado['rel']}\n(AVISO: {aproximado['aviso']})"
         return (f"ERROR: {res.get('error')} Consejo: usa "
                 f"[TOOL: leer | archivo: {nombre}] y copia el texto EXACTO "
-                f"(espacios y saltos de lÃ­nea incluidos), o edita por lÃ­neas "
+                f"(espacios y saltos de lÃ­nea incluidos), o edita por líneas "
                 f"con [TOOL: editar | archivo: {nombre} | lineas: 10-20 | "
                 f"nuevo: ...].")
     return _ok(res)
@@ -1123,21 +1078,22 @@ def registrar_catalogo():
 
     registrar(Tool("leer", "Lee un archivo de la carpeta de trabajo. Con "
                            "'lineas: A-B' lee un rango; con 'numerado: true' "
-                           "devuelve nÃºmeros de lÃ­nea (Ãºtil para editar). "
-                           "TambiÃ©n acepta rutas absolutas fuera del proyecto "
-                           "con autorizaciÃ³n del usuario.",
-                   _h_leer, {"nombre": E, "lineas": R, "numerado": B},
-                   ("read", "ver"), riesgo="auto"))
+                           "devuelve números de línea (útil para editar). "
+                           "También acepta rutas absolutas fuera del proyecto "
+                           "con autorización del usuario.",
+                   _h_leer, {"nombre": E, "lineas": R, "numerado": B,
+                              "desde_linea": {"tipo": "integer"}, "hasta_linea": {"tipo": "integer"}},
+                   ("read", "ver", "leer_archivo"), riesgo="auto"))
     registrar(Tool("listar", "Lista archivos/carpetas del workspace. "
-                             "TambiÃ©n acepta una ruta absoluta fuera del proyecto "
-                             "con autorizaciÃ³n del usuario.",
-                   _h_listar, {"subcarpeta": O}, ("ls", "dir"), riesgo="auto"))
+                             "También acepta una ruta absoluta fuera del proyecto "
+                             "con autorización del usuario.",
+                   _h_listar, {"subcarpeta": O}, ("ls", "dir", "listar_directorio"), riesgo="auto"))
     registrar(Tool("crear", "Crea/guarda un archivo con su contenido completo "
-                            "(cÃ³digo, md, txt, pdf). Sobrescribe si ya existe.",
+                            "(código, md, txt, pdf). Sobrescribe si ya existe.",
                    _h_crear, {"nombre": E, "contenido": {**E, "permitir_vacio": True}, "sobrescribir": B},
-                   ("write", "escribir", "guardar", "save"), riesgo="auto"))
+                   ("write", "escribir", "guardar", "save", "escribir_archivo"), riesgo="auto"))
     registrar(Tool("editar", "Reemplaza texto exacto (anterior/nuevo) o un "
-                             "rango real de lÃ­neas (lineas: inicio-fin + nuevo) en un "
+                             "rango real de líneas (lineas: inicio-fin + nuevo) en un "
                              "archivo.",
                    _h_editar, {"nombre": E, "lineas": R, "anterior": O,
                                "nuevo": E},
@@ -1165,13 +1121,13 @@ def registrar_catalogo():
     registrar(Tool("localizar", "Busca archivos por patrÃ³n glob.",
                    _h_localizar, {"patron": E, "subcarpeta": O},
                    ("glob", "find"), riesgo="auto"))
-    registrar(Tool("simbolos", "Lista def/class/funciones del cÃ³digo.",
+    registrar(Tool("simbolos", "Lista def/class/funciones del código.",
                    _h_simbolos, {"subcarpeta": O, "extensiones": O},
                    ("sÃ­mbolos", "symbols"), riesgo="auto"))
     registrar(Tool("buscar_archivos", "BÃºsqueda semÃ¡ntica de archivos por nombre/tipo/fecha.",
                    _h_buscar_archivos, {"consulta": E}, (), riesgo="auto"))
 
-    registrar(Tool("verificar", "Compila/ejecuta cÃ³digo con el verificador Piston.",
+    registrar(Tool("verificar", "Compila/ejecuta código con el verificador Piston.",
                    _h_verificar, {"lenguaje": E, "codigo": E}, ("verify",),
                    riesgo="auto"))
     registrar(Tool("ejecutar_python", "Ejecuta un snippet de Python en Piston.",
@@ -1185,7 +1141,7 @@ def registrar_catalogo():
                    "servidores; 'puerto: auto' elige uno libre y 'reusar' "
                    "(por defecto) reutiliza el servidor del mismo proyecto si "
                    "ya estÃ¡ escuchando. 'reiniciar: true' lo reinicia para "
-                   "cargar cÃ³digo nuevo. Los procesos se cierran al terminar el turno "
+                   "cargar código nuevo. Los procesos se cierran al terminar el turno "
                    "salvo que solicites persistente: true. Usa interprete cmd o powershell. "
                    "La interfaz puede solicitar permiso para la orden exacta.",
                    _h_ejecutar,
@@ -1211,7 +1167,7 @@ def registrar_catalogo():
                    riesgo="auto"))
     registrar(Tool("instalar",
                    "Instala una dependencia de Python con 'paquete' (por ejemplo pygame) "
-                   "en el entorno virtual de 'proyecto'. TambiÃ©n acepta 'lenguajes' "
+                   "en el entorno virtual de 'proyecto'. También acepta 'lenguajes' "
                    "(toolchains) o 'comando' explÃ­cito para gestores y manifiestos.",
                    _h_instalar, {"lenguajes": O, "paquete": O, "comando": O, "proyecto": O},
                    ("install", "instalar_toolchain", "dependencias"),
@@ -1458,9 +1414,9 @@ def registrar_catalogo():
     registrar(Tool("abrir", "Abre una ruta, archivo, carpeta, programa o URL. "
                    "Si es http(s) lo abre en el navegador; si es ms-settings "
                    "abre esa configuraciÃ³n; si es ruta existente la abre.",
-                   ce._h_abrir, {"ruta": O, "url": O, "nombre": O},
+                   ce._h_abrir, {"ruta": O, "url": O, "nombre": O, "ruta_o_url": O},
                    ("open",), riesgo="auto",
-                   requiere_uno=("ruta", "url", "nombre")))
+                   requiere_uno=("ruta", "url", "nombre", "ruta_o_url")))
     registrar(Tool("red", "Red del equipo. accion: estado (lista adaptadores), "
                    "config (abre ms-settings), conectar/desconectar "
                    "(adaptador + habilitar, pide permiso).",
