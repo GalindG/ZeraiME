@@ -26,7 +26,11 @@ def _estimar_contenido(content):
 
 def estimar_tokens(value):
     if isinstance(value, dict) and "content" in value:
-        return _estimar_contenido(value.get("content")) + 8
+        total = _estimar_contenido(value.get("content")) + 8
+        for campo in ("tool_calls", "tool_call_id", "reasoning_content"):
+            if value.get(campo):
+                total += estimar_tokens(value[campo])
+        return total
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
     return _estimar_texto(text)
 

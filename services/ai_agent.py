@@ -1967,6 +1967,7 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                        prompt_override=None):
     from services.tools.bucle import _CONTROL_PROGRESO, _TOOLS_LECTURA, ejecutar_tarea
     from services.tools.progreso import herramienta_restringida
+    from model.agent_loop_settings import obtener as ajustes_bucle
     from services.tools import asistente_local, protocolo
 
     es_api = isinstance(llm, ClienteAPIOnline)
@@ -1999,15 +2000,17 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             except Exception:
                 pass
             from langchain_core.messages import HumanMessage, SystemMessage
-            return str(cliente.invoke([
+            return cliente.invoke([
                 SystemMessage(content=(
                     "Eres un compactador de contexto. Devuelve solo el resumen "
                     "pedido, sin herramientas y sin inventar datos.")),
                 HumanMessage(content=prompt),
-            ]))
+            ])
 
+        politica_api = PoliticaContexto.desde_perfil(api_cfg)
+        politica_api.umbral_compactacion = ajustes_bucle()["compactacion"]
         gestor_contexto = GestorContexto(
-            PoliticaContexto.desde_perfil(api_cfg),
+            politica_api,
             workspace=None,
             session_id=(actual().session_id if actual() else None),
             resumir_cb=_resumir_contexto, emitir=traza_cb)
@@ -2019,7 +2022,7 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             PoliticaContexto(
                 ventana=ventana_local,
                 reserva_salida=min(salida_local, max(256, ventana_local // 4)),
-                umbral_compactacion=1.0,
+                umbral_compactacion=ajustes_bucle()["compactacion"],
             ),
             workspace=None,
             session_id=(actual().session_id if actual() else None),
@@ -2123,7 +2126,7 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             msgs = [*msgs, {"role": "system", "content": instruction}]
         if gestor_contexto is not None:
             msgs = gestor_contexto.preparar(
-                msgs, tools=llm_turno.tools if es_api else None,
+                msgs, tools=llm_turno.tools if es_api else (schema if guided else None),
                 objetivo=objetivo_contextual)
         else:
             msgs = preparar_contexto(msgs, context, output,

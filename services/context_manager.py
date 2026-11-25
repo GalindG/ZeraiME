@@ -14,6 +14,9 @@ import os
 import re
 import time
 from pathlib import Path
+from statistics import median
+
+from utils.atomic_store import escribir_json
 
 from services.context_budget import estimar_tokens
 
@@ -21,7 +24,7 @@ from services.context_budget import estimar_tokens
 DEFAULTS = {
     "ventana": 1_000_000,
     "reserva_salida": 65_536,
-    "umbral_compactacion": 0.78,
+    "umbral_compactacion": 0.70,
     "limite_salida_tool": 8_000,
     "tokens_salida_protegidos": 40_000,
     "max_resumen": 2_000,
@@ -163,6 +166,9 @@ class GestorContexto:
         self._firma_resumen = ""
         self._turnos = 0
         self._factor = 1.0
+        self._muestras = []
+        self._resumidos = []
+        self._antes_estimado = 0
         self._ultimo_estimado = 0
         self._cache_root = Path(self.workspace) / "cache"
         self._estado_path = (self._cache_root / "context"
@@ -200,18 +206,22 @@ class GestorContexto:
             self._resumen = str(datos.get("resumen") or "")
             self._firma_resumen = str(datos.get("firma") or "")
             self._turnos = int(datos.get("turnos") or 0)
-            self._factor = float(datos.get("factor") or 1.0)
+            self._muestras = [float(x) for x in (datos.get("muestras") or ())[-10:]
+                              if type(x) in (int, float) and 0 < x < 100]
+            self._resumidos = list(datos.get("resumidos") or ())[-512:]
+            self._factor = self._mediana()
 
     def _guardar_estado(self):
         try:
-            self._estado_path.parent.mkdir(parents=True, exist_ok=True)
-            self._estado_path.write_text(json.dumps({
+            escribir_json(self._estado_path, {
                 "resumen": self._resumen,
                 "firma": self._firma_resumen,
                 "turnos": self._turnos,
                 "factor": self._factor,
+                "muestras": self._muestras,
+                "resumidos": self._resumidos,
                 "actualizado": time.time(),
-            }, ensure_ascii=False, indent=2), encoding="utf-8")
+            })
         except OSError:
             pass
 
@@ -247,33 +257,42 @@ class GestorContexto:
         self._resumen = ""
         self._firma_resumen = ""
         self._turnos = 0
+        self._resumidos.clear()
         self._guardar_estado()
 
     def _t(self, value):
         return max(1, int(estimar_tokens(value) * self._factor))
 
-    def registrar_usage(self, usage):
-        """Registra tokens reales y calibra el estimador para el siguiente turno."""
+    def _mediana(self):
+        if not self._muestras:
+            return 1.0
+        centro = median(self._muestras)
+        return max(0.5, median(x for x in self._muestras if x <= centro * 1.5))
+
+    def registrar_usage(self, usage, *, origen="bucle", estimado=None, paso=None):
+        """Calibra con la entrada cruda realmente enviada en llamadas del bucle."""
         usage = dict(usage or {})
         if not usage:
             return
-        real = int(usage.get("prompt_tokens") or 0)
-        if real > 0 and self._ultimo_estimado > 0:
-            ratio = real / max(1, self._ultimo_estimado)
-            nuevo = 0.8 * self._factor + 0.2 * ratio
-            self._factor = min(1.5, max(0.5, nuevo))
+        real = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+        base = self._ultimo_estimado if estimado is None else estimado
+        if origen == "bucle" and real > 0 and base > 0:
+            ratio = real / base
+            self._muestras = [*self._muestras[-9:], ratio]
+            self._factor = self._mediana()
             self._guardar_estado()
-        self.evento("usage",
-                    tokens=real,
-                    antes=usage.get("prompt_cache_hit_tokens"),
-                    despues=usage.get("prompt_cache_miss_tokens"),
-                    motivo=f"completion={usage.get('completion_tokens', 0)} "
-                           f"factor={self._factor:.2f}")
+        completion = usage.get("completion_tokens", usage.get("output_tokens", 0))
+        self.evento("usage", origen=origen, paso=paso, tokens=real,
+                    antes=self._antes_estimado if estimado is None else base,
+                    despues=base, completion=completion, factor=self._factor,
+                    cache_hit=usage.get("prompt_cache_hit_tokens"),
+                    cache_miss=usage.get("prompt_cache_miss_tokens"),
+                    motivo=f"completion={completion} factor={self._factor:.2f}")
         try:
             from services.sessions import hooks
-            hooks.usage(self.session_id, usage, self._ultimo_estimado)
-        except Exception:
-            pass
+            hooks.usage(self.session_id, usage, base)
+        except (OSError, ValueError):
+            return
 
     def medir(self, mensajes, tools=None):
         system = sum(self._t(m) for m in mensajes
@@ -282,7 +301,7 @@ class GestorContexto:
                            if isinstance(m, dict) and m.get("role") == "tool")
         resto = sum(self._t(m) for m in mensajes
                     if not isinstance(m, dict) or m.get("role") not in ("system", "tool"))
-        tools_tokens = self._t(tools or [])
+        tools_tokens = self._t(tools) if tools else 0
         return {
             "fija": system + tools_tokens,
             "tools": tools_tokens,
@@ -293,30 +312,19 @@ class GestorContexto:
         }
 
     def limite_entrada(self, tools=None):
-        return max(512, int(self.politica.ventana
-                            * self.politica.umbral_compactacion)
-                   - self.politica.reserva_salida
-                   - self._t(tools or []) - 256)
+        ventana = self.politica.ventana
+        return min(int(ventana * self.politica.umbral_compactacion),
+                   ventana - self.politica.reserva_salida - 256)
 
-    def _grupos_recientes(self, mensajes, n):
-        """Corta por grupos para no separar assistant.tool_calls de sus tools."""
-        if n <= 0 or not mensajes:
-            return len(mensajes)
+    @staticmethod
+    def _grupos(mensajes):
         grupos = []
         for i, mensaje in enumerate(mensajes):
-            if (isinstance(mensaje, dict) and mensaje.get("role") == "tool"
-                    and grupos and mensajes[grupos[-1][0]].get("tool_calls")):
+            if mensaje.get("role") == "tool" and grupos and mensajes[grupos[-1][0]].get("tool_calls"):
                 grupos[-1].append(i)
             else:
                 grupos.append([i])
-        conservados = 0
-        inicio = len(mensajes)
-        for grupo in reversed(grupos):
-            if conservados >= n:
-                break
-            inicio = grupo[0]
-            conservados += len(grupo)
-        return inicio
+        return grupos
 
     def _resumen_emergencia(self, mensajes, objetivo=""):
         lineas = []
@@ -346,11 +354,19 @@ class GestorContexto:
         firma = _hash("\n".join(_texto_mensaje(m) for m in mensajes))[:24]
         if self._resumen and firma == self._firma_resumen:
             return self._resumen
+        con_firmas = [(m, _hash(json.dumps(m, sort_keys=True, ensure_ascii=False, default=str))[:24])
+                      for m in mensajes]
+        ya_resumidas = set(self._resumidos)
+        nuevas = [(m, firma) for m, firma in con_firmas if firma not in ya_resumidas]
+        if not nuevas:
+            return self._resumen
+        mensajes = [m for m, _ in nuevas]
+        previo = self._resumen
         contenido = "\n\n".join(
             f"[{m.get('role', '?')}] {_texto_mensaje(m)}"
             for m in mensajes if isinstance(m, dict))
         contenido = _recortar_texto(
-            contenido, max(2000, self.politica.max_resumen * 8),
+            contenido, min(self.politica.ventana // 2, max(2000, self.politica.max_resumen * 8)),
             cabecera="Historial antiguo a resumir:")
         resumen = ""
         if self.resumir_cb:
@@ -362,21 +378,29 @@ class GestorContexto:
                 "## Pendientes\n## Fuentes (URLs)\n"
                 "Conserva cifras, nombres, fechas, rutas y URLs exactas. "
                 "No inventes. Máximo " + str(self.politica.max_resumen) + " tokens.\n\n"
-                "Objetivo actual: " + str(objetivo or "") + "\n\n" + contenido
+                "Objetivo actual: " + str(objetivo or "") + "\n\n"
+                + ("Resumen anterior:\n" + previo + "\n\n" if previo else "") + contenido
             )
             try:
-                resumen = str(self.resumir_cb(prompt) or "").strip()
+                respuesta = self.resumir_cb(prompt)
+                self.registrar_usage(getattr(respuesta, "usage", {}), origen="compactacion",
+                                     estimado=estimar_tokens(prompt))
+                if not getattr(respuesta, "incompleto", False):
+                    resumen = str(respuesta or "").strip()
             except Exception as exc:
                 self.evento("resumen_fallo", motivo=type(exc).__name__)
                 resumen = ""
         if not resumen:
             resumen = self._resumen_emergencia(mensajes, objetivo)
+            if previo:
+                resumen = previo + "\n\n" + resumen
         if estimar_tokens(resumen) > self.politica.max_resumen:
             resumen = _recortar_texto(resumen, self.politica.max_resumen)
         self._resumen = resumen
         self._firma_resumen = firma
+        self._resumidos = [*self._resumidos, *(firma for _, firma in nuevas)][-512:]
         self._guardar_estado()
-        self.evento("resumen", tokens=estimar_tokens(resumen))
+        self.evento("resumen", origen="resumen", tokens=estimar_tokens(resumen))
         try:
             from services.sessions import hooks
             hooks.resumen(self.session_id, resumen, motivo="incremental",
@@ -453,75 +477,72 @@ class GestorContexto:
         return "tool"
 
     def preparar(self, mensajes, tools=None, objetivo="", forzar=False):
-        mensajes = [dict(m) for m in (mensajes or [])]
+        mensajes = [dict(m) for m in mensajes or ()]
         if not mensajes:
             return mensajes
         self._turnos += 1
-        before = sum(self._t(m) for m in mensajes) + self._t(tools or [])
-        self._ultimo_estimado = before
+        costo_tools = self._t(tools) if tools else 0
+        antes = sum(self._t(m) for m in mensajes) + costo_tools
+        self._antes_estimado = antes
         limite = self.limite_entrada(tools)
-        incremental = (not forzar
-                       and self._turnos % max(1, self.politica.turnos_resumen_incremental) == 0
-                       and before > limite * 0.45
+        incremental = (self._turnos % max(1, self.politica.turnos_resumen_incremental) == 0
+                       and antes > limite * 0.45
                        and len(mensajes) > self.politica.mensajes_recientes + 4)
-        if before <= limite and not forzar and not incremental:
-            if before > limite * 0.6:
-                self.evento("presupuesto", tokens=before, antes=before,
-                            despues=before)
+        if antes <= limite and not forzar and not incremental:
+            self._medir_envio(mensajes, tools)
             return mensajes
 
         mensajes = self.podar_salidas(mensajes)
-        recientes_n = max(2, self.politica.mensajes_recientes)
-        inicio = self._grupos_recientes(mensajes, recientes_n)
-        antiguos = mensajes[:inicio]
-        recientes = mensajes[inicio:]
-        # Conservar system fijos y el objetivo vigente.
-        fijos = [m for m in antiguos if m.get("role") == "system"][:2]
-        if not fijos:
-            fijos = [m for m in mensajes if m.get("role") == "system"][:2]
-        # Plan, notas, objetivo original y recuperación no se pierden nunca.
-        marcas_memoria = ("PLAN GUARDADO", "NOTAS DEL PROYECTO",
-                          "MEMORIA DEL PROYECTO", "Objetivo original del proyecto",
-                          "RECUPERACIÓN", "RESUMEN ACUMULADO")
-        for mensaje in antiguos:
-            if mensaje.get("role") != "system":
+        marcas = ("PLAN GUARDADO", "NOTAS DEL PROYECTO", "MEMORIA DEL PROYECTO",
+                  "Objetivo original del proyecto", "RECUPERACIÓN", "[ESTADO ",
+                  "[EVIDENCIA ", "[FORMATO ", "CONFIRMACIÓN PENDIENTE")
+        sistemas = [i for i, m in enumerate(mensajes) if m.get("role") == "system"]
+        usuarios = [i for i, m in enumerate(mensajes) if m.get("role") == "user"]
+        fijos = set(sistemas[:2] + usuarios[-1:])
+        fijos.update(i for i in sistemas if str(mensajes[i].get("content", "")).startswith(marcas))
+        costo_fijo = sum(self._t(mensajes[i]) for i in fijos) + costo_tools
+        disponible = limite - costo_fijo
+        if disponible < 0:
+            raise ValueError("Las instrucciones, los esquemas y la petición superan la ventana configurada.")
+
+        grupos = [g for g in self._grupos(mensajes) if not any(i in fijos for i in g)]
+        elegidos = set(fijos)
+        limite_resumen = min(self.politica.max_resumen, disponible // 3)
+        presupuesto_recientes = disponible - limite_resumen
+        recientes = 0
+        for grupo in reversed(grupos):
+            if recientes >= self.politica.mensajes_recientes:
+                break
+            primero = mensajes[grupo[0]]
+            if primero.get("role") == "tool" and primero.get("tool_call_id"):
                 continue
-            contenido = str(mensaje.get("content", ""))
-            if (any(marca in contenido for marca in marcas_memoria)
-                    and mensaje not in fijos
-                    and not contenido.startswith("RESUMEN ACUMULADO")):
-                fijos.append(mensaje)
-        resto_antiguo = [m for m in antiguos if m not in fijos]
-        resumen = self._resumir(resto_antiguo, objetivo) if resto_antiguo else self._resumen
-        resultado = list(fijos)
-        if resumen:
-            resultado.append({
-                "role": "system",
-                "content": ("RESUMEN ACUMULADO (no repitas trabajo ya hecho):\n"
-                            + resumen),
-            })
-        resultado.extend(recientes)
-        # Si aún no cabe, recortar el resumen y descartar grupos antiguos.
-        while (sum(self._t(m) for m in resultado)
-               + self._t(tools or []) > limite and len(resultado) > 3):
-            if resumen:
-                resumen = _recortar_texto(resumen, max(400, self.politica.max_resumen // 2))
-                for m in resultado:
-                    if str(m.get("content", "")).startswith("RESUMEN ACUMULADO"):
-                        m["content"] = ("RESUMEN ACUMULADO (no repitas trabajo ya hecho):\n"
-                                         + resumen)
-                        break
-            else:
-                resultado.pop(2)
-        despues = sum(estimar_tokens(m) for m in resultado) + estimar_tokens(tools or [])
-        self.evento("compactacion", antes=before, despues=despues,
+            costo = sum(self._t(mensajes[i]) for i in grupo)
+            if costo <= presupuesto_recientes:
+                elegidos.update(grupo)
+                presupuesto_recientes -= costo
+                recientes += len(grupo)
+
+        antiguos = [m for i, m in enumerate(mensajes) if i not in elegidos
+                    and not str(m.get("content", "")).startswith("RESUMEN ACUMULADO")]
+        resumen = self._resumir(antiguos, objetivo) if antiguos else self._resumen
+        resultado = [mensajes[i] for i in sorted(elegidos)]
+        if resumen and limite_resumen >= 64:
+            resumen = _recortar_texto(resumen, max(16, int(limite_resumen / self._factor) - 30))
+            mensaje = {"role": "system", "content": "RESUMEN ACUMULADO:\n" + resumen}
+            costo = self._t(mensaje)
+            if costo <= limite_resumen + presupuesto_recientes:
+                posicion = next((i for i, m in enumerate(resultado) if m.get("role") != "system"), len(resultado))
+                resultado.insert(posicion, mensaje)
+        despues = sum(self._t(m) for m in resultado) + costo_tools
+        self._medir_envio(resultado, tools)
+        self.evento("compactacion", origen="compactacion", antes=antes, despues=despues,
                     tokens=estimar_tokens(resumen))
         self._guardar_estado()
-        if despues > limite:
-            raise ValueError(
-                "El contexto fijo (system + tools + resumen) excede el presupuesto. "
-                "Reduce el adjunto o aumenta context_window en el perfil API.")
         return resultado
+
+    def _medir_envio(self, mensajes, tools):
+        self._ultimo_estimado = (sum(estimar_tokens(m) for m in mensajes)
+                                 + (estimar_tokens(tools) if tools else 0))
 
     def _cachear_salida(self, nombre, params, texto):
         carpeta = self._cache_root / "tool_outputs"

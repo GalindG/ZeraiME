@@ -2678,12 +2678,23 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     presupuesto = presupuesto if isinstance(presupuesto, dict) \
         else _presupuesto_inicial()
 
-    def generar_medido(msgs):
+    def registrar_generacion(resultado, origen):
+        uso = getattr(resultado, "usage", {})
+        if gestor_contexto is not None and uso:
+            from services.context_manager import GestorContexto
+            if isinstance(gestor_contexto, GestorContexto):
+                gestor_contexto.registrar_usage(uso, origen=origen, paso=paso_actual)
+            else:
+                gestor_contexto.registrar_usage(uso)
+
+    def generar_medido(msgs, origen="verificacion"):
         t_gen = time.monotonic()
         msgs, restriccion = contexto_generacion(msgs)
         token = _restriccion.set(restriccion)
         try:
-            return generar(msgs)
+            resultado = generar(msgs)
+            registrar_generacion(resultado, origen)
+            return resultado
         finally:
             _restriccion.reset(token)
             _registrar_generacion(presupuesto, time.monotonic() - t_gen)
@@ -2694,7 +2705,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         msgs, restriccion = contexto_generacion(msgs)
         token = _restriccion.set(restriccion)
         try:
-            return fn(msgs)
+            resultado = fn(msgs)
+            registrar_generacion(resultado, "verificacion")
+            return resultado
         finally:
             _restriccion.reset(token)
             _registrar_generacion(presupuesto, time.monotonic() - t_gen)
@@ -2906,18 +2919,15 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         except Exception as exc:
             tr.pensamiento(f"No se pudo compactar el contexto: {exc}", paso)
             return None
-        scratch.append({"role": "system", "content": (
-            "La respuesta anterior se corto por falta de espacio. No menciones "
-            "limites, tokens, errores ni reanudar. Usa el resumen y toda la "
-            "evidencia ya reunida para entregar ahora la respuesta final, "
-            "completa y concisa. No repitas herramientas.")})
+        instruccion = (
+            "Retoma la tarea desde el siguiente pendiente confirmado. Usa las herramientas y "
+            "la evidencia conservada para continuar." if es_construccion else
+            "Usa el resumen y la evidencia disponible para entregar una respuesta concisa.")
+        temporal = [*scratch, {"role": "system", "content": instruccion}]
         try:
-            nuevo = generar_medido(scratch)
-            if isinstance(nuevo, ResultadoGeneracion):
-                gestor_contexto.registrar_usage(
-                    getattr(nuevo, "usage", {}) or {})
-                if nuevo.incompleto:
-                    return None
+            nuevo = generar_medido(temporal, origen="compactacion")
+            if isinstance(nuevo, ResultadoGeneracion) and nuevo.incompleto:
+                return None
             return nuevo
         except Exception as exc:
             tr.pensamiento(f"El reintento compactado no termino: {exc}", paso)
@@ -2949,15 +2959,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                 interrumpido = True
                 break
             try:
-                texto = generar_medido(scratch)
+                texto = generar_medido(scratch, origen="bucle")
                 if texto is None:
                     texto = ""
-                if gestor_contexto is not None:
-                    try:
-                        gestor_contexto.registrar_usage(
-                            getattr(texto, "usage", {}) or {})
-                    except Exception:
-                        pass
                 ultimo_error_gen = None
                 break
             except Exception as e:
