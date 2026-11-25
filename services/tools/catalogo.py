@@ -1135,19 +1135,14 @@ def registrar_catalogo():
                    riesgo="auto"))
     from services.tools.ejecutar import _h_ejecutar, _h_procesos_agente
     registrar(Tool("ejecutar",
-                   "Ejecuta un comando REAL en la carpeta de trabajo (build, "
-                   "tests, instalar, levantar un servidor). 'cwd' debe estar "
-                   "dentro del workspace. Usa 'segundo_plano: true' para "
-                   "servidores; 'puerto: auto' elige uno libre y 'reusar' "
-                   "(por defecto) reutiliza el servidor del mismo proyecto si "
-                   "ya estÃ¡ escuchando. 'reiniciar: true' lo reinicia para "
-                   "cargar código nuevo. Los procesos se cierran al terminar el turno "
-                   "salvo que solicites persistente: true. Usa interprete cmd o powershell. "
-                   "La interfaz puede solicitar permiso para la orden exacta.",
+                   "Compila, prueba o ejecuta en el proyecto. No crees archivos con el shell; "
+                   "usa crear o editar. Intérprete: cmd, powershell o python. Para Playwright "
+                   "usa python, el script guardado como comando y verificacion: playwright. "
+                   "En segundo plano, puerto auto elige uno libre y reusar conserva el servidor.",
                    _h_ejecutar,
                    {"comando": E, "cwd": O, "timeout": O, "segundo_plano": B,
-                    "puerto": O, "esperar": O, "entorno": O, "reusar": B,
-                    "reiniciar": B, "persistente": B, "interprete": O},
+                    "puerto": O, "esperar": O, "entorno": O, "reusar": B, "reiniciar": B,
+                    "persistente": B, "interprete": O, "verificacion": O},
                    ("run", "terminal", "shell", "cmd", "consola", "exec"),
                    riesgo="auto"))
     registrar(Tool("procesos_agente",

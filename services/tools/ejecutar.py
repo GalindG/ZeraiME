@@ -14,15 +14,19 @@ y se ejecuta. No toca Tkinter.
 
 from __future__ import annotations
 
+import base64
 import json
-import locale
 import os
 import re
 import shutil
 import signal
 import socket
 import subprocess
-import sys
+import tempfile
+from pathlib import Path
+
+from model.agent_loop_settings import obtener as ajustes_bucle
+from services.tools.archivos import TextoArchivo, error as error_herramienta
 from services.run_context import actual, cancelado, comprobar, comunicar, OperacionCancelada
 import sys
 import time
@@ -148,7 +152,7 @@ def _argv(comando: str, interprete="powershell"):
             # CMD interpreta su propia línea, no el escape de argumentos
             # de MSVCRT. /s elimina solo las comillas envolventes de /c.
             exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe")
-            return f'"{exe}" /d /s /c "{comando}"'
+            return f'"{exe}" /d /s /c "chcp 65001 >nul & {comando}"'
         powershell = shutil.which("powershell.exe") or shutil.which("powershell")
         if powershell:
             # Un ejecutable entre comillas ("C:\...\python.exe") necesita '&'
@@ -157,19 +161,23 @@ def _argv(comando: str, interprete="powershell"):
                 comando = "& " + comando
             # Propaga el código de salida real del proceso nativo (sin esto,
             # PowerShell devuelve 1 para cualquier fallo y se pierde el detalle).
-            guion = ("$ErrorActionPreference = 'Stop'\n$global:LASTEXITCODE = 0\ntry {\n" + comando
+            guion = ("$ErrorActionPreference = 'Stop'\n$global:LASTEXITCODE = 0\n"
+                     "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
+                     "$OutputEncoding = [Console]::OutputEncoding\ntry {\n" + comando
                      + "\n$zerai_ok = $?\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
                      + "if (-not $zerai_ok) { exit 1 }\nexit 0\n} catch {\nWrite-Error $_ -ErrorAction Continue\nexit 1\n}")
             return [powershell, "-NoProfile", "-NonInteractive",
-                    "-ExecutionPolicy", "Bypass", "-Command", guion]
-        return [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/s", "/c", comando]
+                    "-ExecutionPolicy", "Bypass", "-EncodedCommand",
+                    base64.b64encode(guion.encode("utf-16le")).decode("ascii")]
+        return _argv(comando, "cmd")
     shell = shutil.which("bash") or "/bin/sh"
     return [shell, "-lc", comando]
 
 
 def _entorno_base(extra: dict | None = None) -> dict:
     env = os.environ.copy()
-    env.setdefault("PYTHONIOENCODING", "utf-8")
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
     env.setdefault("PYTHONUNBUFFERED", "1")
     env.setdefault("NO_COLOR", "1")
     if extra:
@@ -180,15 +188,22 @@ def _entorno_base(extra: dict | None = None) -> dict:
 
 
 def _decodificar(datos: bytes) -> str:
-    if not datos:
-        return ""
-    for enc in ("utf-8", locale.getpreferredencoding(False) or "utf-8",
-                "cp1252", "latin-1"):
-        try:
-            return datos.decode(enc)
-        except (UnicodeDecodeError, LookupError):
-            continue
-    return datos.decode("utf-8", "replace")
+    return (datos or b"").decode("utf-8", errors="replace")
+
+
+def _salida_limitada(flujo, limite):
+    tamano = flujo.seek(0, os.SEEK_END)
+    flujo.seek(0)
+    if tamano <= limite:
+        return _decodificar(flujo.read()), 0
+    inicio = (limite + 1) // 2
+    final = limite - inicio
+    cabeza = flujo.read(inicio)
+    flujo.seek(tamano - final)
+    cola = flujo.read(final)
+    omitidos = tamano - limite
+    return (f"{_decodificar(cabeza)}\n... [omitidos {omitidos} bytes] ...\n"
+            f"{_decodificar(cola)}"), omitidos
 
 
 def _recortar(texto: str, maximo: int = MAX_SALIDA) -> str:
@@ -219,7 +234,7 @@ def _redactar(texto: str) -> str:
 
 def _resolver_cwd(cwd: str | None):
     rel = str(cwd or ".").strip() or "."
-    ruta, base = resolver_seguro(rel)
+    ruta, base = resolver_seguro(rel, permitir_raices=True)
     if not ruta:
         return None, base, "el 'cwd' intenta salir de la carpeta de trabajo"
     if not os.path.isdir(ruta):
@@ -234,26 +249,40 @@ def _matar_arbol(proc: subprocess.Popen) -> None:
         if os.name == "nt":
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=5, creationflags=_CREATE_NO_WINDOW)
-            # Reap: si taskkill tardó, no dejar el cwd bloqueado al test/app.
-            try:
-                proc.wait(timeout=2)
-            except Exception:
-                pass
+                           timeout=5, check=True, creationflags=_CREATE_NO_WINDOW)
         else:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except (OSError, subprocess.SubprocessError):
+        if os.name == "nt":
             try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except Exception:
-                proc.kill()
-            try:
-                proc.wait(timeout=2)
-            except Exception:
-                pass
-    except Exception:
+                import psutil
+            except ImportError:
+                psutil = None
+            if psutil is not None:
+                _matar_hijos(proc.pid, psutil)
         try:
             proc.kill()
-        except Exception:
-            pass
+        except OSError:
+            if proc.poll() is None:
+                raise
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=2)
+
+
+def _matar_hijos(pid, psutil):
+    try:
+        hijos = psutil.Process(pid).children(recursive=True)
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return
+    for hijo in reversed(hijos):
+        try:
+            hijo.kill()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    psutil.wait_procs(hijos, timeout=2)
 
 
 def _tail_log(ruta: str, maximo: int = 4000) -> str:
@@ -269,80 +298,124 @@ def _tail_log(ruta: str, maximo: int = 4000) -> str:
 
 # ---------------------------------------------------------------- ejecución
 
+def escritura_directa(comando):
+    """Detecta escrituras explícitas. Los artefactos del proceso siguen su flujo."""
+    texto = str(comando or "")
+    if re.search(r"\b(?:write_text|write_bytes|set-content|add-content|out-file)\b", texto, re.I):
+        return True
+    if re.search(r"\bopen\s*\([^,]+,\s*[\"'][wax][^\"']*[\"']", texto, re.I):
+        return True
+    sin_cadenas = re.sub(r"""(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*')""", " «texto» ", texto)
+    return any(destino.lower() not in ("nul", "$null", "/dev/null", "&1", "&2")
+               for destino in re.findall(r"(?<![=>])>>?\s*([^\s;|>]+)", sin_cadenas))
+
+
+def _python_proyecto(raiz):
+    return resolver_python("python", raiz).strip('"')
+
+
+def _validar_playwright(python, ruta, entorno):
+    sonda = (
+        "import os, sys\n"
+        "try:\n from playwright.sync_api import sync_playwright\n"
+        "except ImportError:\n sys.exit(2)\n"
+        "with sync_playwright() as p:\n"
+        " sys.exit(0 if os.path.isfile(p.chromium.executable_path) else 3)\n"
+    )
+    try:
+        res = subprocess.run([python, "-X", "utf8", "-c", sonda], cwd=ruta,
+                             env=_entorno_base(entorno), capture_output=True, timeout=20,
+                             creationflags=_CREATE_NO_WINDOW if os.name == "nt" else 0)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"No se pudo comprobar Playwright: {exc}."
+    if res.returncode == 2:
+        return f'Falta Playwright. Instálalo con "{python}" -m pip install playwright.'
+    if res.returncode == 3:
+        return f'Falta Chromium. Instálalo con "{python}" -m playwright install chromium.'
+    if res.returncode != 0:
+        return f"No se pudo comprobar Playwright: {_decodificar(res.stderr).strip()}"
+    return ""
+
+
 def ejecutar_sync(comando: str, cwd: str | None = None,
                   timeout: int | float = TIMEOUT_DEFAULT,
-                  entorno: dict | None = None, *, interprete="powershell") -> dict:
-    """Ejecuta y espera. Devuelve dict con ok/exit/stdout/stderr/tiempo."""
+                  entorno: dict | None = None, *, interprete="powershell",
+                  verificacion=None) -> dict:
+    """Ejecuta una orden autorizada y conserva la salida observada."""
     comprobar()
-    ruta, base, error = _resolver_cwd(cwd)
+    ruta, _base, error = _resolver_cwd(cwd)
+    res = {"ok": False, "exit": None, "exit_code": None, "stdout": "", "stderr": "",
+           "timed_out": False, "duracion": 0.0, "duracion_s": 0.0, "cwd": ruta or cwd,
+           "comando": comando, "truncado_bytes": 0, "error": error}
     if not ruta:
-        return {"ok": False, "exit": None, "stdout": "", "stderr": "",
-                "timed_out": False, "duracion": 0.0, "comando": comando,
-                "cwd": cwd, "error": error}
-    try:
-        timeout = float(timeout)
-    except (TypeError, ValueError):
-        timeout = TIMEOUT_DEFAULT
-    timeout = max(1.0, min(timeout, TIMEOUT_MAX))
-
-    if interprete not in ("powershell", "cmd") or (interprete == "cmd" and os.name != "nt"):
-        return {"ok": False, "error": "Intérprete no disponible."}
-    if interprete != "cmd":
+        return res
+    timeout = _flotante(timeout, TIMEOUT_DEFAULT, 1, TIMEOUT_MAX)
+    if interprete not in ("powershell", "cmd", "python") or (interprete == "cmd" and os.name != "nt"):
+        return {**res, "error": "Intérprete no disponible."}
+    if interprete == "powershell":
         comando = resolver_python(comando, ruta)
+    riesgo = evaluar_riesgo(comando, ruta)
+    if riesgo["nivel"] == "denegado":
+        return {**res, "error": "Comando bloqueado: " + riesgo["motivo"]}
     from services.confirmaciones import autorizar
-    if not autorizar("ejecutar", {"comando": comando, "interprete": interprete,
-                                 "cwd": ruta, "timeout": timeout, "entorno": entorno or {}}):
-        return {"ok": False, "error": "El usuario no autorizó el comando."}
-    inicio = time.monotonic()
-    proc = None
-    try:
-        proc = subprocess.Popen(
-            _argv(comando, interprete), cwd=ruta, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=_entorno_base(entorno),
-            creationflags=(_CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP)
-            if os.name == "nt" else 0,
-            start_new_session=(os.name != "nt"))
-    except FileNotFoundError:
-        return {"ok": False, "exit": None, "stdout": "", "stderr": "",
-                "timed_out": False, "duracion": 0.0, "comando": comando,
-                "cwd": ruta, "error": "no encontré el ejecutable del comando"}
-    except Exception as e:
-        return {"ok": False, "exit": None, "stdout": "", "stderr": "",
-                "timed_out": False, "duracion": 0.0, "comando": comando,
-                "cwd": ruta, "error": f"no pude iniciar el comando: {e}"}
+    if not autorizar("ejecutar", {"comando": comando, "interprete": interprete, "cwd": ruta,
+                                 "timeout": timeout, "entorno": entorno or {}}):
+        return {**res, "error": "El usuario no autorizó el comando."}
+    if interprete != "python":
+        return _ejecutar_proceso(_argv(comando, interprete), res, timeout, entorno)
+    python = _python_proyecto(ruta)
+    proyecto = None
+    if "\n" not in comando and comando.strip("\"'").lower().endswith((".py", ".pyw")):
+        proyecto, _ = resolver_seguro(str(Path(ruta) / comando.strip("\"'")), permitir_raices=True)
+        if not proyecto or not Path(proyecto).is_file():
+            return {**res, "error": "El script Python no existe o sale de las raíces permitidas."}
+    if verificacion == "playwright":
+        if not proyecto:
+            return {**res, "error": "Guarda el script Playwright con crear e indica su ruta en comando."}
+        error = _validar_playwright(python, ruta, entorno)
+        if error:
+            return {**res, "error": error}
+    if proyecto:
+        return _ejecutar_proceso([python, "-X", "utf8", proyecto],
+                                 {**res, "script": proyecto, "verificacion": verificacion},
+                                 timeout, entorno)
+    with tempfile.TemporaryDirectory(prefix="zerai-python-") as carpeta:
+        archivo = Path(carpeta) / "script.py"
+        archivo.write_text(comando, encoding="utf-8")
+        return _ejecutar_proceso([python, "-X", "utf8", str(archivo)], res, timeout, entorno)
 
-    timed_out = False
-    cancelled = False
-    try:
-        salida, errores = comunicar(proc, timeout, _matar_arbol)
-    except (subprocess.TimeoutExpired, OperacionCancelada) as exc:
-        cancelled = isinstance(exc, OperacionCancelada)
-        timed_out = not cancelled
-        _matar_arbol(proc)
+
+def _ejecutar_proceso(argv, resultado, timeout, entorno):
+    inicio = time.monotonic()
+    with tempfile.TemporaryFile() as salida, tempfile.TemporaryFile() as errores:
         try:
-            salida, errores = proc.communicate(timeout=2)
-        except Exception:
-            salida, errores = b"", b""
-            for flujo in (proc.stdout, proc.stderr):
-                try:
-                    flujo.close()
-                except Exception:
-                    pass
+            proc = subprocess.Popen(
+                argv, cwd=resultado["cwd"], stdin=subprocess.DEVNULL,
+                stdout=salida, stderr=errores, env=_entorno_base(entorno),
+                creationflags=(_CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0,
+                start_new_session=os.name != "nt")
+        except OSError as exc:
+            return {**resultado, "error": f"No pude iniciar el comando: {exc}"}
+        timed_out = cancelled = False
+        try:
+            comunicar(proc, timeout, _matar_arbol)
+        except (subprocess.TimeoutExpired, OperacionCancelada) as exc:
+            cancelled = isinstance(exc, OperacionCancelada)
+            timed_out = not cancelled
+            try:
+                _matar_arbol(proc)
+            except (OSError, subprocess.SubprocessError) as fallo:
+                resultado["error"] = f"No se pudo confirmar la terminación del proceso: {fallo}"
+        limite = ajustes_bucle()["salida_bytes"]
+        stdout, fuera_stdout = _salida_limitada(salida, limite)
+        stderr, fuera_stderr = _salida_limitada(errores, limite)
     duracion = time.monotonic() - inicio
     codigo = proc.returncode
-    return {
-        "ok": (codigo == 0 and not timed_out and not cancelled),
-        "cancelled": cancelled,
-        "exit": codigo,
-        "stdout": _decodificar(salida),
-        "stderr": _decodificar(errores),
-        "timed_out": timed_out,
-        "duracion": duracion,
-        "comando": comando,
-        "cwd": ruta,
-        "error": "",
-    }
+    return {**resultado, "ok": codigo == 0 and not timed_out and not cancelled,
+            "cancelled": cancelled, "exit": codigo, "exit_code": codigo,
+            "stdout": stdout, "stderr": stderr, "timed_out": timed_out,
+            "duracion": duracion, "duracion_s": duracion,
+            "truncado_bytes": fuera_stdout + fuera_stderr}
 
 
 def _formatear_resultado(res: dict, limite: int = MAX_SALIDA) -> str:
@@ -721,6 +794,11 @@ def _h_ejecutar(p: dict) -> str:
         comando = re.sub(r"([12])>\s*nul\b", r"\1>$null", comando,
                          flags=re.IGNORECASE)
     cwd = p.get("cwd") or p.get("ruta") or p.get("dir") or "."
+    escritura = escritura_directa(comando)
+    modo = "bloquear" if p.get("_bloquear_escritura") else ajustes_bucle()["escritura_shell"]
+    advertencia = "Usa crear para guardar archivos y editar para modificarlos."
+    if escritura and modo == "bloquear":
+        return error_herramienta("escritura_shell", advertencia)
     riesgo = evaluar_riesgo(comando, cwd)
     if riesgo.get("nivel") == "denegado":
         return f"ERROR: comando bloqueado por seguridad ({riesgo.get('motivo')})."
@@ -733,7 +811,7 @@ def _h_ejecutar(p: dict) -> str:
     if entorno is not None and not isinstance(entorno, dict):
         return "ERROR: 'entorno' debe ser un objeto JSON."
 
-    timeout = _entero(p.get("timeout"), TIMEOUT_DEFAULT, 1, TIMEOUT_MAX)
+    timeout = _entero(p.get("timeout"), ajustes_bucle()["timeout_comando"], 1, TIMEOUT_MAX)
     if _bool(p.get("segundo_plano") or p.get("fondo")):
         puerto_raw = p.get("puerto")
         if str(puerto_raw).strip().lower() in ("auto", "libre"):
@@ -752,10 +830,19 @@ def _h_ejecutar(p: dict) -> str:
             reiniciar=_bool(p.get("reiniciar") or p.get("forzar")),
             persistente=_bool(p.get("persistente", False)), interprete=interprete)
         _ruta, base, _err = _resolver_cwd(cwd)
-        return _formatear_fondo(datos, base)
+        texto = _formatear_fondo(datos, base)
+        if escritura:
+            texto += "\nAVISO: " + advertencia
+        return TextoArchivo(texto, datos)
 
-    res = ejecutar_sync(comando, cwd, timeout, entorno, interprete=interprete)
-    return _formatear_resultado(res)
+    opciones = {"interprete": interprete}
+    if p.get("verificacion"):
+        opciones["verificacion"] = p["verificacion"]
+    res = ejecutar_sync(comando, cwd, timeout, entorno, **opciones)
+    texto = _formatear_resultado(res)
+    if escritura:
+        texto += "\nAVISO: " + advertencia
+    return TextoArchivo(texto, res)
 
 
 def _h_procesos_agente(p: dict) -> str:

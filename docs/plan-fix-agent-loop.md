@@ -35,3 +35,4 @@
 
 - Fase 0 comprobada. La reproducción falla como estaba previsto en la base.
 - Fase 1 implementada. Las herramientas canónicas conservan alias y la edición histórica aproximada queda disponible en el protocolo anterior.
+- Fase 2 implementada. Las pruebas usan el intérprete del proyecto y la salida se limita desde archivos temporales para acotar memoria.
