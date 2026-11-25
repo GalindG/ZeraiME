@@ -1824,7 +1824,7 @@ def _archivos_en_paso(texto):
     """Referencias explícitas a archivos del plan, sin deducir nombres por tema."""
     return [name for name in re.findall(r'[\w./\\-]+\.[A-Za-z][A-Za-z0-9]{0,9}\b', texto)
             if os.path.splitext(name)[1].lower() in {
-                *_EXT_POR_LENGUAJE.values(), *_EXT_LANZADORES, '.png', '.jpg', '.jpeg', '.webp', '.svg', '.ico', '.pdf'}]
+                *_EXT_POR_LENGUAJE.values(), *_EXT_LANZADORES, '.png', '.jpg', '.jpeg', '.webp', '.svg', '.ico', '.pdf', '.docx', '.pptx', '.xlsx', '.json', '.toml', '.csv', '.txt', '.zip'}]
 
 
 def _archivo_del_plan(nombre, archivos):
@@ -2648,6 +2648,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         if restriccion in (*_TOOLS_ESCRITURA, "ejecutar", "probar", "actualizar_plan"):
             restriccion = ""
         alerta = ""
+        preferida = ""
         if guard.decision:
             decision = guard.decision
             faltantes = [nombre for item in p.items if not item["hecho"]
@@ -2659,24 +2660,26 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             alerta = f"{decision.motivo} con {decision.herramienta}. Siguiente acción: {siguiente}"
             if restriccion:
                 alerta += f" {restriccion} está temporalmente restringida."
+            pendiente = next((it for it in p.items if not it["hecho"]), None)
+            if (decision.nivel == 2 and guard.restringida(paso_actual)
+                    and ajustes_bucle()["tool_choice_escritura"] and pendiente
+                    and pendiente["tipo"] == "creacion"):
+                preferida = "crear" if faltantes else "editar"
         if ultimo_paso_cierre:
             alerta += " Se acerca el límite de pasos. Completa lo esencial y reporta lo verificado."
         archivos = vigilancia.resumen() if vigilancia else ()
         firma = (p.to_dict(), archivos, alerta)
         programado = paso_actual % ajustes_bucle()["pasos_estado"] == 0
         cambio = firma != firma_estado
-        if paso_actual != paso_estado:
-            incluir = cambio or programado
-        else:
-            incluir = cambio or programado or bool(alerta)
+        incluir = cambio or programado or paso_actual == paso_estado
         if incluir:
             estado = asistente_local.estado_transitorio(
                 paso_actual, max_pasos, objetivo, p, archivos, alerta)
             if paso_actual != paso_estado:
                 tr.contexto(estado, paso_actual)
             firma_estado, paso_estado = firma, paso_actual
-            return [*msgs, {"role": "system", "content": estado}], restriccion
-        return msgs, restriccion
+            return [*msgs, {"role": "system", "content": estado}], (restriccion, preferida)
+        return msgs, (restriccion, preferida)
 
     presupuesto = presupuesto if isinstance(presupuesto, dict) \
         else _presupuesto_inicial()
@@ -3190,6 +3193,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     objetivo=objetivo, es_api=es_api)
                 problemas += _problema_servidor_sin_reinicio(
                     es_api, servidor_codigo_tocado, servidor_reiniciado)
+            if es_construccion and any(it["tipo"] for it in p.items):
+                problemas.extend(f"Paso {it['id']} pendiente de evidencia: {it['texto']}"
+                                 for it in p.items if not it["hecho"])
             # Sanear SIEMPRE el texto final si trae protocolo crudo o está
             # vacío (aunque no haya archivos: nunca mostrar [TOOL al usuario).
             if "[TOOL" in texto.upper() or not texto.strip():
@@ -3994,7 +4000,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         if es_construccion and acciones_guard and paso < limite_pasos:
             sin_progreso = 0
         verificables = archivos_tocados or archivos_reanudados
-        if (es_construccion and lecturas_sin_novedad >= 2 and paso < limite_pasos
+        if (not guard.decision and es_construccion and lecturas_sin_novedad >= 2 and paso < limite_pasos
                 and not turno_enfocado and pasos_solo_lectura < 50):
             _enfocar_progreso(scratch, p, _lista_proyecto(archivos_tocados, sesion_previa.get("archivos")))
             tr.aviso('Lecturas repetidas sin nueva evidencia; se solicita una acción verificable.', paso)
@@ -4182,6 +4188,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             objetivo=objetivo, es_api=es_api)
         problemas += _problema_servidor_sin_reinicio(
             es_api, servidor_codigo_tocado, servidor_reiniciado)
+        if any(it["tipo"] for it in p.items):
+            problemas.extend(f"Paso {it['id']} pendiente de evidencia: {it['texto']}"
+                             for it in p.items if not it["hecho"])
         if problemas:
             ultima_respuesta = _cierre_con_problemas(
                 archivos_tocados, problemas, ultima_respuesta)

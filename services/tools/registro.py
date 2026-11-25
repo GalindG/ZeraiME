@@ -140,10 +140,12 @@ def _filtrar(categorias=None):
             if t.nombre in permitidos or (mcp and t.nombre.startswith("mcp__"))]
 
 
-def catalogo_texto(categorias=None) -> str:
+def catalogo_texto(categorias=None, *, solo=None, excluidas=()) -> str:
     """Una línea por tool para el prompt (compacto)."""
     lineas = []
     for t in _filtrar(categorias):
+        if t.nombre in excluidas or (solo is not None and t.nombre not in solo):
+            continue
         params = ", ".join((t.params or {}).keys())
         descripcion = str(t.descripcion or "").split("\n", 1)[0][:220]
         lineas.append(f"- {t.nombre}({params}): {descripcion}")

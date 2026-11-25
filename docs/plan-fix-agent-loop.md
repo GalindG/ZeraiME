@@ -41,3 +41,5 @@
 - Fase 5 implementada. La evidencia vincula el estado del plan con el archivo, la ejecución o la apertura observados.
 - Fase 6 implementada sobre GestorContexto. Se cuentan argumentos de herramientas, se conserva el historial persistido y se acota el resumen por grupos indivisibles.
 - Fase 7 implementada. Los argumentos originales y los eventos de contexto comparten la traza de sesión.
+- Fase 8 implementada. Las instrucciones muestran el catálogo efectivo y los parámetros opcionales rechazados por la API se retiran una vez.
+- Verificación final documentada en [entrega-bucle.md](entrega-bucle.md). La API real queda pendiente de autorización de red.

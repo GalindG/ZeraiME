@@ -133,12 +133,29 @@ class ClienteAPIOnline:
             return ErrorContexto(mensaje, response.status_code)
         return ErrorAPI(mensaje, response.status_code)
 
+    def _solicitar(self, cuerpo, *, stream=False):
+        opciones = {"stream": True} if stream else {}
+        cabeceras = self._cabeceras()
+        respuesta = self._sesion.post(self._url(), headers=cabeceras, json=cuerpo,
+                                       timeout=self.timeout, **opciones)
+        if respuesta.status_code not in (400, 422):
+            return respuesta
+        detalle = str(self._error_http(respuesta)).lower()
+        opcionales = {"tool_choice", "frequency_penalty", "presence_penalty", "temperature"}
+        rechazo = ("no admite", "not support", "unsupported", "unexpected", "unknown",
+                   "unrecognized", "extra field", "only the default")
+        quitar = {campo for campo in opcionales if campo in cuerpo and campo in detalle}
+        if not quitar or not any(texto in detalle for texto in rechazo):
+            return respuesta
+        respuesta.close()
+        filtrado = {clave: valor for clave, valor in cuerpo.items() if clave not in quitar}
+        return self._sesion.post(self._url(), headers=cabeceras, json=filtrado,
+                                 timeout=self.timeout, **opciones)
+
     def invoke(self, mensajes, *, parametros_peticion=None):
         response = None
         try:
-            response = self._sesion.post(self._url(), headers=self._cabeceras(),
-                                         json=self._cuerpo(mensajes, parametros_peticion=parametros_peticion),
-                                         timeout=self.timeout)
+            response = self._solicitar(self._cuerpo(mensajes, parametros_peticion=parametros_peticion))
             if response.status_code >= 400:
                 raise self._error_http(response)
             data = response.json()
@@ -179,8 +196,8 @@ class ClienteAPIOnline:
         def read():
             response = None
             try:
-                response = self._sesion.post(self._url(), headers=self._cabeceras(),
-                    json=self._cuerpo(mensajes, True, parametros_peticion), timeout=self.timeout, stream=True)
+                response = self._solicitar(
+                    self._cuerpo(mensajes, True, parametros_peticion), stream=True)
                 responses.append(response)
                 if response.status_code >= 400:
                     raise self._error_http(response)

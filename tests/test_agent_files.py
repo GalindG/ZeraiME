@@ -54,3 +54,36 @@ class ArchivosAgenteTests(unittest.TestCase):
             cfg = {"agente": {"loop_guard": {"lectura_lineas": 2, "raices_permitidas": [str(externa)]}}}
             with usar(RunContext("archivos", str(base), json.dumps(cfg))):
                 probar(base, externa)
+
+
+    def test_rutas_windows_rechazadas_y_externa_observada(self):
+        import os
+        from model.agent_loop_settings import obtener
+        from services.tools.progreso import Vigilancia
+        from utils.project_paths import protegida, raices
+
+        with tempfile.TemporaryDirectory() as carpeta, patch.dict("os.environ", {
+                "ZERAI_LOOP_RAICES_PERMITIDAS": '[42, "relativa"]',
+                "ZERAI_LOOP_SIMILITUD": "valor inválido",
+                "ZERAI_LOOP_ESCRITURA_SHELL": "valor inválido"}):
+            base = Path(carpeta) / "proyecto"
+            base.mkdir()
+            externa = Path(carpeta) / "autorizado.txt"
+            externa.write_text("contenido", encoding="utf-8")
+            with usar(RunContext("rutas", str(base))):
+                self.assertEqual(obtener()["escritura_shell"], "bloquear")
+                self.assertIn(base.resolve(), raices(base))
+                self.assertIsNone(resolver_seguro(None, permitir_raices=True)[0])
+                self.assertIsNone(resolver_seguro(r"\\servidor\recurso", permitir_raices=True)[0])
+                if os.name == "nt":
+                    self.assertIsNone(resolver_seguro("C:relativo", permitir_raices=True)[0])
+                    self.assertIsNone(resolver_seguro("nota.txt:flujo", permitir_raices=True)[0])
+                    self.assertTrue(protegida(Path(os.environ["SystemRoot"])))
+                vigilancia = Vigilancia()
+                vigilancia.registrar(str(externa), externa=True)
+                self.assertIn(str(externa.resolve()), vigilancia.existentes())
+                externa.write_text("cambió el archivo autorizado", encoding="utf-8")
+                self.assertTrue(vigilancia.avanzar())
+                externa.unlink()
+                self.assertFalse(vigilancia.avanzar())
+                self.assertFalse(vigilancia.existentes())

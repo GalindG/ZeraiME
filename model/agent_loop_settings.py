@@ -36,6 +36,8 @@ def obtener():
                    "timeout_comando", "salida_bytes"):
         ajustes[nombre] = max(1, ajustes[nombre])
     ajustes["similitud"] = max(0.0, min(1.0, ajustes["similitud"]))
+    ajustes["temperatura"] = max(0.01, min(2.0, ajustes["temperatura"]))
+    ajustes["repeat_penalty"] = max(0.5, min(2.0, ajustes["repeat_penalty"]))
     ajustes["compactacion"] = max(0.5, min(0.95, ajustes["compactacion"]))
     if ajustes["escritura_shell"] not in ("bloquear", "avisar"):
         ajustes["escritura_shell"] = "bloquear"

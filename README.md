@@ -57,6 +57,35 @@ Procesos, puertos y logs pertenecen a una ejecución. Una herramienta no debe at
 
 La reparación asistida se basa en evidencia: el modelo propone cambios; el código comprueba y revierte propuestas que no pasan. No se inventan funciones, canvas, reinicios ni retornos para ocultar un error.
 
+## Bucle del agente, presupuesto y diagnóstico
+
+El plan de implementación está en [docs/plan-fix-agent-loop.md](docs/plan-fix-agent-loop.md) y el incidente en [docs/diagnostico.md](docs/diagnostico.md). El flujo consiste en inspeccionar, ejecutar cambios, comprobar el comportamiento y continuar desde el último paso confirmado. Las escrituras directas de archivos por shell se bloquean inicialmente. Usa `crear` y `editar` para texto, y las herramientas de documentos, conversión o aplicaciones para formatos estructurados y binarios.
+
+Los valores iniciales viven en `model/agent_loop_defaults.json`. Sobre ellos se aplica `agente.loop_guard` del perfil y, finalmente, `ZERAI_LOOP_<CAMPO>`. Las listas y booleanos de entorno usan JSON. Las rutas relativas se resuelven en el workspace o en el proyecto activo. Las raíces admitidas incluyen el workspace, el Escritorio de Windows y cada ruta de `raices_permitidas`.
+
+| Campos | Valores iniciales |
+| --- | --- |
+| `ventana`, `repeticiones`, `pasos_sin_avance`, `similitud` | 10, 3, 8, 0,90 |
+| `pasos_aviso`, `pasos_restriccion`, `pasos_aborto` | 3 pasos hasta restringir, 4 de restricción y 8 desde la restricción hasta abortar |
+| `lectura_lineas`, `lectura_bytes`, `salida_bytes` | 400 líneas, 20 480 bytes por lectura y 24 000 por flujo del comando |
+| `escritura_shell`, `timeout_comando`, `tool_choice_escritura` | `bloquear`, 120 s y `false` |
+| `compactacion`, `pasos_estado` | 70 % de la ventana efectiva y recordatorio cada 5 pasos si no cambia el estado |
+| `temperatura`, `repeat_penalty` | 0,2 para código y 1,05 para repetición en Ollama |
+
+Para cambiar la ventana local usa `agente.codigo_ctx` y `agente.chat_ctx`. En API usa `context_window`, el límite de salida y, si el proveedor los acepta, `frequency_penalty` y `presence_penalty` en los parámetros JSON del perfil. La traza JSONL por sesión se guarda en `%APPDATA%/ZeraiME/trazas`. Los resultados omitidos de herramientas se pueden recuperar por rangos desde el caché de sesión.
+
+Con el Python del proyecto activado, puedes reproducir la regresión y ejecutar el E2E de notas simulado sin acceder a un proveedor:
+
+```powershell
+python -m pytest -q tests/test_agent_loop_api.py tests/test_loop_guard.py
+```
+
+La prueba real utiliza el perfil API de código configurado y crea un workspace temporal vacío por defecto. Necesita conexión al proveedor, Playwright y Chromium en el intérprete de prueba. Abre la app generada como parte de la comprobación.
+
+```powershell
+python scripts/e2e_notas.py --segundos 240
+```
+
 ## Detener y retomar
 
 Cada envío captura sesión, proyecto, configuración y UUID. **Detener** cancela esa ejecución; los callbacks anteriores no pueden alterar un envío nuevo. Los estados distinguen generación, herramienta, permiso, reconexión, interrupción y finalización.

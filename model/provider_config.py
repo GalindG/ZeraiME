@@ -64,7 +64,7 @@ def _normalizar(profile):
         raise ValueError("Parámetro de tokens no compatible")
     contexto = dict(p.get("contexto") or {})
     contexto.setdefault("reserva_salida", min(p["max_tokens"], 65536))
-    contexto.setdefault("umbral_compactacion", 0.78)
+    contexto.setdefault("umbral_compactacion", 0.70)
     contexto.setdefault("limite_salida_tool", 8000)
     contexto.setdefault("tokens_salida_protegidos", 40000)
     contexto.setdefault("max_resumen", 2000)

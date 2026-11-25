@@ -65,7 +65,8 @@ class EvidenciasPlan:
 
     def registrar(self, herramienta, params, datos, texto, ruta_resultado, paso):
         if herramienta in _CREACION:
-            destino = datos.get("ruta") or ruta_resultado
+            destino = (datos.get("ruta") or ruta_resultado or
+                       params.get("destino") or params.get("ruta") or params.get("nombre"))
             ruta, _ = resolver_seguro(destino, permitir_raices=True)
             if ruta:
                 archivo = Path(ruta)

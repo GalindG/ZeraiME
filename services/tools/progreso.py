@@ -10,7 +10,7 @@ from pathlib import Path
 from services.tools.loop_guard import normalizar
 from utils.workspace import resolver_seguro, ruta_base
 
-_restriccion = ContextVar("restriccion_herramienta", default="")
+_restriccion = ContextVar("restriccion_herramienta", default=("", ""))
 _MAX_ARCHIVOS = 1500
 _MAX_MUESTRA = 131072
 _IGNORADAS = {".git", ".venv", "venv", "node_modules", "cache", "__pycache__",
@@ -18,7 +18,11 @@ _IGNORADAS = {".git", ".venv", "venv", "node_modules", "cache", "__pycache__",
 
 
 def herramienta_restringida():
-    return _restriccion.get()
+    return _restriccion.get()[0]
+
+
+def herramienta_preferida():
+    return _restriccion.get()[1]
 
 
 class Vigilancia:
