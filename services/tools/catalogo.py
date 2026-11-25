@@ -738,7 +738,10 @@ def _h_plan(p):
 
 
 def _h_actualizar_plan(p):
-    return p.get("_resultado_plan") or error("sin_plan_activo", "Actualiza el plan durante una ejecución activa.")
+    aplicar = p.get("_aplicar_plan")
+    if aplicar is None:
+        return error("sin_plan_activo", "Actualiza el plan durante una ejecución activa.")
+    return aplicar()
 
 
 def _h_plan_marcar(p):

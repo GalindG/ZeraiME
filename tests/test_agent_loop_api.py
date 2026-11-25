@@ -87,3 +87,121 @@ class BucleNotasAPITests(unittest.TestCase):
                         for contexto in cliente.contextos]
             self.assertEqual(max(cantidad), 1)
             self.assertIn(0, cantidad)
+
+
+    def test_notas_recupera_y_verifica_con_api_simulada(self):
+        html = ('<!doctype html><html lang="es"><link rel="stylesheet" href="styles.css">'
+                '<title>Notas</title><form><input id="nota"><button>Guardar</button></form>'
+                '<button id="hechas">Completadas</button><ul id="lista"></ul>'
+                '<script src="app.js"></script></html>')
+        js = """const notas = JSON.parse(localStorage.getItem('notas') || '[]');
+const lista = document.querySelector('#lista');
+const entrada = document.querySelector('#nota');
+let filtrar = false;
+function guardar() {
+  localStorage.setItem('notas', JSON.stringify(notas));
+  lista.replaceChildren();
+  notas.filter(nota => !filtrar || nota.hecha).forEach(nota => {
+    const fila = document.createElement('li');
+    const casilla = document.createElement('input');
+    casilla.type = 'checkbox';
+    casilla.checked = nota.hecha;
+    casilla.addEventListener('change', () => { nota.hecha = casilla.checked; guardar(); });
+    fila.append(casilla, nota.texto);
+    lista.append(fila);
+  });
+}
+document.querySelector('form').addEventListener('submit', evento => {
+  evento.preventDefault();
+  if (entrada.value.trim()) notas.push({texto: entrada.value.trim(), hecha: false});
+  entrada.value = '';
+  guardar();
+});
+document.querySelector('#hechas').addEventListener('click', () => { filtrar = !filtrar; guardar(); });
+guardar();
+"""
+        prueba = """from pathlib import Path
+from playwright.sync_api import sync_playwright
+with sync_playwright() as pw:
+    navegador = pw.chromium.launch()
+    pagina = navegador.new_page()
+    pagina.goto(Path('index.html').resolve().as_uri())
+    pagina.fill('#nota', 'Primera nota')
+    pagina.click('form button')
+    assert 'Primera nota' in pagina.text_content('#lista')
+    pagina.check('#lista input')
+    pagina.click('#hechas')
+    assert 'Primera nota' in pagina.text_content('#lista')
+    pagina.reload()
+    assert 'Primera nota' in pagina.text_content('#lista')
+    navegador.close()
+print('Prueba de notas completada')
+"""
+        playwright = """class Navegador:
+    chromium = property(lambda self: self)
+    def __enter__(self): return self
+    def __exit__(self, *args): return False
+    def launch(self): return self
+    def new_page(self): return self
+    def goto(self, url): assert url.endswith('index.html')
+    def fill(self, selector, texto): self.entrada = texto
+    def click(self, selector):
+        if selector == 'form button': self.nota = self.entrada
+        else: assert self.hecha
+    def text_content(self, selector): return self.nota
+    def check(self, selector): self.hecha = True
+    def reload(self): assert self.nota
+    def close(self): return None
+def sync_playwright(): return Navegador()
+"""
+        with tempfile.TemporaryDirectory() as carpeta:
+            raiz = Path(carpeta) / "proyecto"
+            raiz.mkdir()
+            paquete = Path(carpeta) / "playwright"
+            paquete.mkdir()
+            (paquete / "__init__.py").write_text("", encoding="utf-8")
+            (paquete / "sync_api.py").write_text(playwright, encoding="utf-8")
+            (raiz / "index.html").write_text("<h1>Notas</h1>", encoding="utf-8")
+            acciones = iter([
+                ("crear", {"nombre": "index.html", "contenido": html}),
+                ("actualizar_plan", {"id": 1, "estado": "hecho", "tipo": "creacion"}),
+                ("crear", {"nombre": "styles.css", "contenido": "body { margin: 2rem; }\n"}),
+                ("crear", {"nombre": "app.js", "contenido": js}),
+                ("actualizar_plan", {"id": 1, "estado": "hecho", "tipo": "creacion"}),
+                ("crear", {"nombre": "test_notas.py", "contenido": prueba}),
+                ("ejecutar", {"comando": "test_notas.py", "interprete": "python",
+                              "verificacion": "playwright", "entorno": {"PYTHONPATH": carpeta}}),
+                ("actualizar_plan", {"id": 2, "estado": "hecho", "tipo": "verificacion"}),
+                ("abrir", {"ruta_o_url": "index.html"}),
+                ("actualizar_plan", {"id": 3, "estado": "hecho", "tipo": "apertura"}),
+                "Creé, probé y abrí la aplicación de notas.",
+            ])
+            # Repetición deliberada del mismo archivo hasta el primer aviso.
+            def elegir(paso, mensajes):
+                if paso <= 3:
+                    return "leer", {"nombre": "index.html"}
+                if paso == 4:
+                    self.assertTrue(any("Alerta" in m.get("content", "") for m in mensajes))
+                return next(acciones)
+
+            plan = Plan.from_dict(["Crear index.html con las dependencias de la app",
+                                   "Probar con Playwright", "Abrir index.html"])
+            cliente = FakeModelClient(elegir)
+            with usar(RunContext("notas-api", str(raiz))), patch(
+                    "services.tools.ejecutar._validar_playwright", return_value=""), patch(
+                    "services.tools.bucle._puerta_de_calidad", return_value=[]), patch(
+                    "services.tools.control_equipo.os.startfile", create=True) as abrir:
+                resultado = bucle.ejecutar_tarea(
+                    [{"role": "user", "content": OBJETIVO}], cliente, objetivo=OBJETIVO,
+                    plan=plan, max_pasos=29, es_api=True, es_codigo=True,
+                    pedir_permiso=lambda *_: True)
+            self.assertLess(resultado["pasos"], 30)
+            self.assertFalse(resultado["agotado"], resultado["respuesta"])
+            self.assertTrue(all(item["hecho"] for item in plan.items), [
+                e.get("resultado") for e in resultado["eventos"] if e.get("nombre") == "actualizar_plan"])
+            niveles = [e["nivel"] for e in resultado["eventos"] if e["tipo"] == "loop_guard"]
+            self.assertEqual(niveles, [1])
+            self.assertTrue(any("referencia local" in e.get("resultado", "")
+                                for e in resultado["eventos"]))
+            self.assertIn("Prueba de notas", plan.items[1]["evidencia"]["resultado"])
+            abrir.assert_called_once()

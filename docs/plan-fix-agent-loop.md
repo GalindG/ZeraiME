@@ -38,3 +38,4 @@
 - Fase 2 implementada. Las pruebas usan el intérprete del proyecto y la salida se limita desde archivos temporales para acotar memoria.
 - Fase 3 comprobada con API simulada. El caso externo activa los tres niveles y conserva el archivo para reanudar.
 - Fase 4 implementada. El estado se emite en una copia del contexto y se conservan las marcas antiguas en los datos del plan.
+- Fase 5 implementada. La evidencia vincula el estado del plan con el archivo, la ejecución o la apertura observados.

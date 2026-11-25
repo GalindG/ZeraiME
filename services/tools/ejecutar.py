@@ -361,8 +361,11 @@ def ejecutar_sync(comando: str, cwd: str | None = None,
     if not autorizar("ejecutar", {"comando": comando, "interprete": interprete, "cwd": ruta,
                                  "timeout": timeout, "entorno": entorno or {}}):
         return {**res, "error": "El usuario no autorizó el comando."}
+    if verificacion == "playwright" and interprete != "python":
+        return {**res, "error": "Para verificar Playwright usa el intérprete python y la ruta del script."}
     if interprete != "python":
-        return _ejecutar_proceso(_argv(comando, interprete), res, timeout, entorno)
+        return _ejecutar_proceso(_argv(comando, interprete), {**res, "verificacion": verificacion},
+                                timeout, entorno)
     python = _python_proyecto(ruta)
     proyecto = None
     if "\n" not in comando and comando.strip("\"'").lower().endswith((".py", ".pyw")):

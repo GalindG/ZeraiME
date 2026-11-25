@@ -24,6 +24,7 @@ import time
 
 from model.agent_loop_settings import obtener as ajustes_bucle
 from services.tools.archivos import sesion_archivos
+from services.tools.evidencia_plan import EvidenciasPlan
 from services.tools.loop_guard import Accion, LoopGuard
 from services.tools.progreso import Vigilancia, _restriccion
 from services.tools import (asistente_local, autocorrector, cache_proyecto,
@@ -791,14 +792,14 @@ def _chequear_consistencia_proyecto(archivos: list) -> list:
                 else:
                     candidato = (os.path.join(carpeta_html, src)
                                  if carpeta_html else src)
-                ruta, _b = resolver_seguro(candidato)
+                ruta, _b = resolver_seguro(candidato, permitir_raices=True)
                 nombre_js = candidato
                 if not ruta or not os.path.exists(ruta):
                     # Fallback: relativo a la raíz del proyecto.
                     alterno = (os.path.join(raiz_proyecto, src.lstrip("/"))
                                if raiz_proyecto not in ("", ".")
                                else src.lstrip("/"))
-                    ruta, _b = resolver_seguro(alterno)
+                    ruta, _b = resolver_seguro(alterno, permitir_raices=True)
                     nombre_js = alterno
                 if not ruta or not os.path.exists(ruta):
                     # Las URLs de una app servidor no necesariamente reflejan
@@ -1233,7 +1234,7 @@ def _proponer_modulo_verificado(name, diagnostico, objetivo, generar, generar_al
     if _cumple(debe_detenerse):
         return None
     try:
-        path, _ = resolver_seguro(name)
+        path, _ = resolver_seguro(name, permitir_raices=True)
         if not path or not os.path.isfile(path) or not name.endswith(('.py', '.js')):
             return None
     except (OSError, ValueError, TypeError):
@@ -1359,7 +1360,7 @@ def _verificacion_final_archivos(archivos: list, tr, paso, generar=None,
             from utils.workspace import resolver_seguro
             from services.tools.ejecutar import ejecutar_sync
             interprete = _python_venv_proyecto(archivos) or _sys.executable
-            ruta_abs, _b = resolver_seguro(nombre)
+            ruta_abs, _b = resolver_seguro(nombre, permitir_raices=True)
             if ruta_abs:
                 res = ejecutar_sync(
                     f'"{interprete}" -m py_compile "{ruta_abs}"',
@@ -1830,7 +1831,7 @@ def _archivo_del_plan(nombre, archivos):
     """Resuelve rutas explícitas o un nombre único dentro del proyecto conocido."""
     from utils.workspace import resolver_seguro
 
-    ruta, _ = resolver_seguro(nombre)
+    ruta, _ = resolver_seguro(nombre, permitir_raices=True)
     if ruta and os.path.isfile(ruta):
         return ruta
     if '/' in nombre or '\\' in nombre:
@@ -1838,7 +1839,7 @@ def _archivo_del_plan(nombre, archivos):
     encontrados = set()
     for archivo in archivos or []:
         if os.path.basename(archivo.replace('\\', '/')).casefold() == nombre.casefold():
-            candidato, _ = resolver_seguro(archivo)
+            candidato, _ = resolver_seguro(archivo, permitir_raices=True)
             if candidato and os.path.isfile(candidato):
                 encontrados.add(os.path.normcase(candidato))
     return encontrados.pop() if len(encontrados) == 1 else None
@@ -1867,7 +1868,7 @@ def _python_venv_proyecto(archivos: list) -> str:
                     "venv/bin/python", ".venv/bin/python"):
             candidato = (os.path.join(raiz, rel)
                          if raiz not in ("", ".") else rel)
-            ruta, _b = resolver_seguro(candidato)
+            ruta, _b = resolver_seguro(candidato, permitir_raices=True)
             if ruta and os.path.isfile(ruta):
                 return ruta
     except Exception:
@@ -1897,7 +1898,7 @@ def _verificar_escritorio(archivos, raiz, comando, tr, paso):
     # Un wait suelto, otra ventana o una captura anterior no son evidencia.
     versiones = []
     for nombre in archivos:
-        ruta, _ = resolver_seguro(nombre)
+        ruta, _ = resolver_seguro(nombre, permitir_raices=True)
         try:
             stat = os.stat(ruta)
         except (OSError, TypeError):
@@ -1916,7 +1917,7 @@ def _verificar_escritorio(archivos, raiz, comando, tr, paso):
     if ultimo.get("firma") == firma:
         if not ultimo["ok"]:
             return [ultimo["detalle"]]
-        if all(os.path.isfile(resolver_seguro(nombre)[0] or "")
+        if all(os.path.isfile(resolver_seguro(nombre, permitir_raices=True)[0] or "")
                for nombre in ultimo["capturas"]):
             return []
 
@@ -2628,6 +2629,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     registrar_catalogo()
     tr = Traza(emitir=emitir)
     guard = LoopGuard(ajustes_bucle())
+    evidencias_plan = EvidenciasPlan()
+    avances_plan_vistos = set()
     vigilancia = None
     aborto_bucle = False
     paso_actual = 0
@@ -3356,11 +3359,21 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             if (nombre == "plan_marcar" and es_construccion
                     and str(params.get('hecho', True)).lower() not in ('false', 'no', '0')):
                 texto_item = str(params.get("texto", ""))
+                item = p.buscar(texto_item)
+                if item and item["tipo"]:
+                    evidencia, problema = evidencias_plan.buscar(
+                        item["tipo"], item, _archivos_en_paso(item["texto"]))
+                    if not evidencia:
+                        resultados.append(f"[plan_marcar] ERROR: {problema}")
+                        tr.tool_inicio(nombre, params, paso)
+                        tr.tool_fin(nombre, False, problema, 0.0, paso)
+                        continue
+                    p.transicion(item["id"], "hecho", item["tipo"], evidencia)
                 matches = [it['texto'] for it in p.items
                            if texto_item and texto_item.casefold() in it['texto'].casefold()]
                 if len(matches) == 1:
                     texto_item = matches[0]
-                if any(k in texto_item.casefold() for k in (
+                if not (item and item["tipo"]) and any(k in texto_item.casefold() for k in (
                         "crear", "archivo", "guardar", "escribir", "codigo",
                         "código", ".html", ".js", ".py", ".css", ".json")):
                     permitir = False
@@ -3409,9 +3422,20 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             tool = registro.obtener(nombre)
             t0 = time.monotonic()
             if nombre == "actualizar_plan":
-                ok_plan, mensaje = p.transicion(params.get("id"), params.get("estado"),
-                                                params.get("tipo"))
-                params["_resultado_plan"] = {"ok": ok_plan, "mensaje": mensaje}
+                def aplicar_transicion():
+                    identificador, estado, tipo = (params.get(k) for k in ("id", "estado", "tipo"))
+                    item = p.por_id(identificador)
+                    evidencia = None
+                    if estado == "hecho" and item is not None:
+                        evidencia, problema = evidencias_plan.buscar(
+                            tipo, item, _archivos_en_paso(item["texto"]))
+                        if not evidencia:
+                            return {"ok": False, "codigo": "sin_evidencia", "mensaje": problema}
+                        if params.get("nota"):
+                            evidencia = {**evidencia, "nota": params["nota"]}
+                    ok_plan, mensaje = p.transicion(identificador, estado, tipo, evidencia)
+                    return {"ok": ok_plan, "mensaje": mensaje}
+                params["_aplicar_plan"] = aplicar_transicion
             try:
                 res = tool.ejecutar(params) if tool else "ERROR: tool inexistente"
             except Exception as e:
@@ -3470,7 +3494,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                         rel_dir.replace("\\", "/")).lower() not in genericos:
                     try:
                         from utils.workspace import resolver_seguro
-                        ruta_dir, _base = resolver_seguro(rel_dir)
+                        ruta_dir, _base = resolver_seguro(rel_dir, permitir_raices=True)
                         if (ruta_dir and os.path.isdir(ruta_dir)
                                 and not os.listdir(ruta_dir)):
                             carpeta_activa = rel_dir.replace(
@@ -3782,6 +3806,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                         "o, si todo está hecho, responde al usuario con un "
                         "resumen breve SIN usar herramientas.")
 
+            if ok and not res_str.startswith("ERROR"):
+                ruta_cambiada = _extraer_rel_de_resultado(res_str) if nombre in _TOOLS_ESCRITURA else None
+                evidencias_plan.registrar(nombre, params, metadatos, res_str, ruta_cambiada, paso)
             resultados.append(f"[{nombre}] {res_str}")
             if (gestor_contexto is not None and ok
                     and nombre in ("plan_marcar", "investigar", "leer_web",
@@ -3927,10 +3954,12 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             scratch.append({"role": "tool", "content": "\n".join(resultados) or "(sin resultados)"})
 
         avance_disco = vigilancia.avanzar() if vigilancia is not None else False
-        avance_plan = any(estados_antes.get(it["id"]) in ("pendiente", "en_progreso")
-                          and it["estado"] == "hecho" or
-                          estados_antes.get(it["id"]) == "pendiente" and it["estado"] == "en_progreso"
-                          for it in p.items)
+        avanzados = {(it["id"], it["estado"]) for it in p.items
+                     if estados_antes.get(it["id"]) in ("pendiente", "en_progreso")
+                     and it["estado"] in ("hecho", "en_progreso")
+                     and it["estado"] != estados_antes[it["id"]]}
+        avance_plan = bool(avanzados - avances_plan_vistos)
+        avances_plan_vistos.update(avanzados)
         avance_guard = avance_disco or avance_plan
         decision = guard.observar(paso, acciones_guard, avance_guard, es_construccion)
         if decision:
