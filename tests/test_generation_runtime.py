@@ -345,8 +345,87 @@ class NativeAgentTests(TestCase):
                     finish_reason="length", error="Límite de tokens"), es_codigo=True,
                     objetivo="Continúa con este proyecto", max_pasos=1)
             self.assertEqual(res["plan"].items[0]["texto"], "Crear el módulo principal")
-            self.assertIn("límite de tokens", res["respuesta"].lower())
-            self.assertNotIn("clave", res["respuesta"].lower())
+            visible = res["respuesta"].lower()
+            self.assertNotIn("límite de tokens", visible)
+            self.assertNotIn("limite de tokens", visible)
+            self.assertNotIn("reanudar", visible)
+            self.assertNotIn("trabajo quedó pendiente", visible)
+            self.assertNotIn("clave", visible)
+
+    def test_truncated_generation_compacts_silently_and_finishes(self):
+        from services.run_context import RunContext, usar
+        from services.tools import bucle
+
+        class Gestor:
+            def __init__(self):
+                self.compactaciones = 0
+                self.ultimos = []
+
+            def preparar(self, mensajes, tools=None, objetivo="", forzar=False):
+                self.compactaciones += 1
+                self.ultimos = list(mensajes)
+                return [*mensajes, {"role": "system",
+                                    "content": "RESUMEN ACUMULADO: evidencia"}]
+
+            def registrar_usage(self, usage):
+                pass
+
+        gestor = Gestor()
+        llamadas = []
+
+        def generate(mensajes):
+            llamadas.append(mensajes)
+            if len(llamadas) == 1:
+                return ResultadoGeneracion(
+                    "respuesta cortada", finish_reason="length",
+                    error="La generación alcanzó el límite de tokens tras los reintentos")
+            return "El proyecto tiene 199 componentes y 897 cables."
+
+        with tempfile.TemporaryDirectory() as td, patch(
+                "utils.workspace.ruta_base", return_value=td), usar(
+                RunContext.crear("compact", td, {})):
+            res = bucle.ejecutar_tarea(
+                [{"role": "user", "content": "analiza el proyecto"}], generate,
+                es_api=True, es_codigo=False, gestor_contexto=gestor,
+                objetivo="analiza el proyecto", max_pasos=1)
+        self.assertEqual(gestor.compactaciones, 1)
+        self.assertEqual(len(llamadas), 2)
+        self.assertIn("respuesta cortada",
+                      "\n".join(str(m.get("content", ""))
+                                for m in gestor.ultimos))
+        self.assertIn("199 componentes", res["respuesta"])
+        visible = res["respuesta"].lower()
+        self.assertNotIn("límite de tokens", visible)
+        self.assertNotIn("reanudar", visible)
+
+    def test_exhausted_truncation_hides_technical_limit_from_user(self):
+        from services.run_context import RunContext, usar
+        from services.tools import bucle
+
+        class Gestor:
+            def preparar(self, *args, **kwargs):
+                raise ValueError("no cabe")
+
+            def registrar_usage(self, usage):
+                pass
+
+        def generate(mensajes):
+            return ResultadoGeneracion(
+                "respuesta parcial", finish_reason="length",
+                error="La generación alcanzó el límite de tokens tras los reintentos")
+
+        eventos = []
+        with tempfile.TemporaryDirectory() as td, patch(
+                "utils.workspace.ruta_base", return_value=td), usar(
+                RunContext.crear("sin-token", td, {})):
+            res = bucle.ejecutar_tarea(
+                [{"role": "user", "content": "analiza"}], generate,
+                emitir=eventos.append, es_api=True, es_codigo=False,
+                gestor_contexto=Gestor(), objetivo="analiza", max_pasos=1)
+        visible = (res["respuesta"] + "\n" + json.dumps(eventos, ensure_ascii=False)).lower()
+        self.assertNotIn("límite de tokens", visible)
+        self.assertNotIn("reanudar", visible)
+        self.assertNotIn("trabajo quedó pendiente", visible)
 
     def test_tool_result_is_paired_by_id(self):
         from services.tools import bucle
