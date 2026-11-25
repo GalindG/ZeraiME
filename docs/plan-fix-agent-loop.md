@@ -40,3 +40,4 @@
 - Fase 4 implementada. El estado se emite en una copia del contexto y se conservan las marcas antiguas en los datos del plan.
 - Fase 5 implementada. La evidencia vincula el estado del plan con el archivo, la ejecución o la apertura observados.
 - Fase 6 implementada sobre GestorContexto. Se cuentan argumentos de herramientas, se conserva el historial persistido y se acota el resumen por grupos indivisibles.
+- Fase 7 implementada. Los argumentos originales y los eventos de contexto comparten la traza de sesión.

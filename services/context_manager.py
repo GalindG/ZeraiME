@@ -162,6 +162,7 @@ class GestorContexto:
         self.session_id = session_id or self._session_id()
         self.resumir_cb = resumir_cb
         self.emitir = emitir
+        self.traza = None
         self._resumen = ""
         self._firma_resumen = ""
         self._turnos = 0
@@ -227,12 +228,15 @@ class GestorContexto:
 
     def evento(self, tipo, **datos):
         entrada = {"tipo": tipo, "ts": time.time(), **datos}
-        try:
-            self._eventos_path.parent.mkdir(parents=True, exist_ok=True)
-            with self._eventos_path.open("a", encoding="utf-8") as flujo:
-                flujo.write(json.dumps(entrada, ensure_ascii=False) + "\n")
-        except OSError:
-            pass
+        if self.traza:
+            self.traza.evento_contexto(tipo, entrada)
+        else:
+            try:
+                self._eventos_path.parent.mkdir(parents=True, exist_ok=True)
+                with self._eventos_path.open("a", encoding="utf-8") as flujo:
+                    flujo.write(json.dumps(entrada, ensure_ascii=False) + "\n")
+            except OSError as exc:
+                print(f"[CTX] No se pudo guardar el evento: {exc}")
         try:
             from services.sessions import hooks
             hooks.evento(self.session_id, "contexto_" + str(tipo), **datos)

@@ -2628,6 +2628,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     """
     registrar_catalogo()
     tr = Traza(emitir=emitir)
+    from services.context_manager import GestorContexto
+    if isinstance(gestor_contexto, GestorContexto):
+        gestor_contexto.traza = tr
     guard = LoopGuard(ajustes_bucle())
     evidencias_plan = EvidenciasPlan()
     avances_plan_vistos = set()
@@ -2681,7 +2684,6 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     def registrar_generacion(resultado, origen):
         uso = getattr(resultado, "usage", {})
         if gestor_contexto is not None and uso:
-            from services.context_manager import GestorContexto
             if isinstance(gestor_contexto, GestorContexto):
                 gestor_contexto.registrar_usage(uso, origen=origen, paso=paso_actual)
             else:
@@ -3266,6 +3268,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         reensamblados_paso = []
         # El modelo parte a veces un editar en dos llamadas complementarias:
         # Python las fusiona (menos errores, menos pasos).
+        from copy import deepcopy
+        for llamada in llamadas:
+            llamada["_argumentos_originales"] = deepcopy(llamada.get("params") or {})
         llamadas = llamadas if nativas else _fusionar_editar_complementarias(llamadas)
         # Cercas de código sueltas en la respuesta: se adjuntan a las llamadas
         # crear/agregar que vengan sin contenido (autocorrección, menos carga
@@ -3329,7 +3334,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     and nombre not in (*_TOOLS_ESCRITURA, "ejecutar", "probar", "actualizar_plan")):
                 motivo = f"{nombre} está restringida temporalmente por falta de avance."
                 resultados.append(f"[{nombre}] ERROR: {motivo}")
-                tr.tool_inicio(nombre, params, paso)
+                tr.tool_inicio(nombre, params, paso, argumentos=ll.get("_argumentos_originales", ll.get("params")),
+                               id_llamada=ll.get("id"))
                 tr.tool_fin(nombre, False, motivo, 0.0, paso)
                 continue
 
@@ -3369,7 +3375,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                         item["tipo"], item, _archivos_en_paso(item["texto"]))
                     if not evidencia:
                         resultados.append(f"[plan_marcar] ERROR: {problema}")
-                        tr.tool_inicio(nombre, params, paso)
+                        tr.tool_inicio(nombre, params, paso, argumentos=ll.get("_argumentos_originales", ll.get("params")),
+                               id_llamada=ll.get("id"))
                         tr.tool_fin(nombre, False, problema, 0.0, paso)
                         continue
                     p.transicion(item["id"], "hecho", item["tipo"], evidencia)
@@ -3390,7 +3397,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                         # referirse a trabajo previo sin nombrar un archivo.
                         permitir = True
                     if not permitir:
-                        tr.tool_inicio(nombre, params, paso)
+                        tr.tool_inicio(nombre, params, paso, argumentos=ll.get("_argumentos_originales", ll.get("params")),
+                               id_llamada=ll.get("id"))
                         tr.tool_fin(nombre, False,
                                     "Paso NO marcado: falta evidencia",
                                     0.0, paso)
@@ -3402,7 +3410,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                             "que escribas también se guarda solo.")
                         continue
 
-            tr.tool_inicio(nombre, params, paso)
+            tr.tool_inicio(nombre, params, paso, argumentos=ll.get("_argumentos_originales", ll.get("params")),
+                               id_llamada=ll.get("id"))
 
             if permisos.requiere_confirmacion(nombre, params):
                 permitido = False

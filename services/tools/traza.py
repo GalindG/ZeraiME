@@ -5,10 +5,37 @@ pinta con after()). El log se guarda en %APPDATA%/ZeraiME/trazas/.
 """
 
 import json
+import re
+from copy import deepcopy
+from datetime import datetime, timezone
 import os
 import threading
 import time
 import uuid
+
+from services.run_context import actual
+from services.tools.loop_guard import firma
+
+_LOCK_ARCHIVO = threading.Lock()
+
+
+def resumir_parametros(params, limite=150):
+    """Muestra pares completos y una cuenta de los omitidos."""
+    elegidos = []
+    omitidos = 0
+    longitud = 0
+    for clave, valor in (params or {}).items():
+        if str(clave).startswith("_"):
+            continue
+        par = f"{clave}={valor!r}"
+        if longitud + len(par) + 2 > limite:
+            omitidos += 1
+            continue
+        elegidos.append(par)
+        longitud += len(par) + 2
+    if omitidos:
+        elegidos.append(f"… ({omitidos} parámetros omitidos)")
+    return ", ".join(elegidos)
 
 
 def _carpeta_trazas() -> str:
@@ -23,26 +50,41 @@ class Traza:
         self.eventos: list = []
         self._lock = threading.Lock()
         self._ruta = None
+        self._llamadas = {}
+        run = actual()
+        self.session_id = run.session_id if run else uuid.uuid4().hex
+        self.run_id = run.run_id if run else self.session_id
         if guardar_log:
             try:
                 os.makedirs(_carpeta_trazas(), exist_ok=True)
-                self._ruta = os.path.join(
-                    _carpeta_trazas(),
-                    time.strftime("%Y-%m-%d_%H%M%S") + "_" + uuid.uuid4().hex[:10] + ".jsonl")
+                sid = re.sub(r"[^a-zA-Z0-9_.-]", "_", self.session_id)[:80] or self.run_id
+                self._ruta = os.path.join(_carpeta_trazas(), sid + ".jsonl")
             except OSError:
                 self._ruta = None
 
+    def _entrada(self, tipo, datos):
+        ts = datos.get("ts", time.time())
+        return {"tipo": tipo, "ts": ts, "timestamp": datetime.fromtimestamp(ts, timezone.utc).isoformat(),
+                "session_id": self.session_id, "run_id": self.run_id,
+                "paso": None, "origen": "bucle", **datos}
+
+    def _escribir(self, ev):
+        if not self._ruta:
+            return
+        try:
+            with _LOCK_ARCHIVO, open(self._ruta, "a", encoding="utf-8") as flujo:
+                flujo.write(json.dumps(ev, ensure_ascii=False, default=str) + "\n")
+        except OSError as exc:
+            print(f"[TRAZA] No se pudo guardar el evento: {exc}")
+
+    def evento_contexto(self, tipo, datos):
+        self._escribir(self._entrada(tipo, datos))
+
     def evento(self, tipo: str, **datos) -> dict:
-        ev = {"tipo": tipo, "ts": time.time()}
-        ev.update(datos)
+        ev = self._entrada(tipo, datos)
         with self._lock:
             self.eventos.append(ev)
-        if self._ruta:
-            try:
-                with open(self._ruta, "a", encoding="utf-8") as f:
-                    f.write(json.dumps(ev, ensure_ascii=False) + "\n")
-            except OSError:
-                pass
+            self._escribir(ev)
         if tipo in ('plan', 'archivo', 'verificacion', 'fase'):
             from services.session_checkpoint import actualizar
             if tipo == 'plan':
@@ -65,19 +107,22 @@ class Traza:
     def pensamiento(self, texto: str, paso=None):
         return self.evento("pensamiento", texto=texto or "", paso=paso)
 
-    def tool_inicio(self, nombre: str, params: dict, paso=None):
-        return self.evento("tool_inicio", nombre=nombre, params=params or {}, paso=paso)
+    def tool_inicio(self, nombre: str, params: dict, paso=None, *, argumentos=None, id_llamada=None):
+        efectivos = {k: v for k, v in (params or {}).items() if not str(k).startswith("_")}
+        originales = deepcopy(efectivos if argumentos is None else argumentos)
+        datos = {"herramienta": nombre, "argumentos": originales,
+                 "hash_accion": firma(nombre, originales),
+                 "id_llamada": id_llamada or uuid.uuid4().hex}
+        self._llamadas[paso, nombre] = datos
+        return self.evento("tool_inicio", nombre=nombre, params=deepcopy(efectivos), paso=paso, **datos)
 
-    def tool_fin(self, nombre: str, ok: bool, resultado: str = "", segundos=0.0,
-                 paso=None):
+    def tool_fin(self, nombre: str, ok: bool, resultado: str = "", segundos=0.0, paso=None):
         texto = str(resultado or "")
-        datos = {
-            "resultado": texto[:3000],
-            "segundos": round(segundos, 2),
-            "paso": paso,
-        }
+        datos = self._llamadas.pop((paso, nombre), {})
+        datos.update(resultado=texto[:3000], segundos=round(segundos, 2), paso=paso)
         if len(texto) > 3000:
             datos["resultado_completo"] = texto
+        datos.setdefault("herramienta", nombre)
         return self.evento("tool_fin", nombre=nombre, ok=bool(ok), **datos)
 
     def diff(self, archivo: str, lineas: list, paso=None):
@@ -91,7 +136,7 @@ class Traza:
                            paso=paso)
 
     def plan(self, items: list, paso=None):
-        return self.evento("plan", items=items or [], paso=paso)
+        return self.evento("plan", items=deepcopy(items or []), paso=paso)
 
     def verificacion(self, ok: bool, detalle: str = "", paso=None):
         return self.evento("verificacion", ok=bool(ok), detalle=detalle or "",
