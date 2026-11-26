@@ -321,7 +321,9 @@ def _comprobar_respuesta(win):
 
 
 def _datos_arranque(accion):
-    from services.tools.ejecutar import comando_denegado, resolver_python
+    from services.tools.ejecutar import (
+        _detalles_autorizacion, comando_denegado, evaluar_riesgo,
+        resolver_python)
 
     comando = str(accion.get("comando") or accion.get("exe") or "").strip()
     if not comando:
@@ -330,6 +332,13 @@ def _datos_arranque(accion):
     comando = resolver_python(comando, cwd)
     if comando_denegado(comando, cwd):
         raise _ErrorGUI("comando bloqueado por la política del ejecutor")
+    riesgo = evaluar_riesgo(comando, cwd)
+    if riesgo.get("critico"):
+        from services.confirmaciones import autorizar
+        if not autorizar("ejecutar",
+                         _detalles_autorizacion(comando, cwd, "cmd", riesgo),
+                         obligatoria=True):
+            raise _ErrorGUI("el usuario no autorizó ejecutar el comando")
     return {**accion, "comando": comando, "cwd": cwd}
 
 

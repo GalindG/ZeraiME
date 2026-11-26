@@ -24,7 +24,7 @@ CATEGORIAS = {
         "lsp_diagnosticos", "lsp_definicion", "lsp_referencias", "lsp_instalar",
         "lsp_hover", "lsp_code_actions", "lsp_formatear", "delegar",
         "instalar", "descargar", "probar", "sql_ejecutar", "capturar_pagina",
-        "capturar_pantalla", "ui_web", "ui_escritorio",
+        "capturar_pantalla", "ui_web", "ui_escritorio", "preguntar_usuario",
     },
     "web": {
         "buscar_web", "leer_web", "buscar_imagenes", "http_request",
@@ -44,7 +44,7 @@ CATEGORIAS = {
     },
     "mcp": {
         "mcp_buscar", "mcp_instalar", "mcp_listar", "mcp_estado",
-        "mcp_desinstalar", "mcp_actualizar",
+        "mcp_desinstalar", "mcp_actualizar", "preguntar_usuario",
     },
     "memoria": {
         "memoria_leer", "memoria_guardar", "tarea_crear", "tarea_listar",
@@ -107,6 +107,17 @@ def categorias_para_objetivo(objetivo, es_tecnico=False):
         elegidas.add("memoria")
     if "mcp" in texto:
         elegidas.add("mcp")
+    else:
+        try:
+            from services.mcp import catalog as _mcp_catalog
+            for _entry in _mcp_catalog.listar():
+                _nombre = " ".join(str(_entry.get(k) or "") for k in
+                                   ("titulo", "server_name")).lower()
+                if any(t in texto for t in _nombre.split() if len(t) > 3):
+                    elegidas.add("mcp")
+                    break
+        except Exception:
+            pass
     return elegidas
 
 

@@ -5,6 +5,10 @@ cuadro rápido con botones ESTABLES (crear una vez, mostrar/ocultar -> fix 0.3).
 Puente con el backend existente mediante señales.
 """
 
+import ctypes
+import os
+import subprocess
+import sys
 import threading
 from functools import partial
 from pathlib import Path
@@ -74,6 +78,7 @@ class Puente(QObject):
     voz = Signal(bool)
     activacion_resultado = Signal(str)
     permiso_pedido = Signal(str, object)
+    pregunta_pedida = Signal(str, object)
 
 
 class ZeraiApp(QObject):
@@ -97,6 +102,7 @@ class ZeraiApp(QObject):
         self.puente.voz.connect(self._notificar_tts)
         self.puente.activacion_resultado.connect(self._mostrar_activacion)
         self.puente.permiso_pedido.connect(self._ask_permiso)
+        self.puente.pregunta_pedida.connect(self._ask_pregunta)
         self._buf = ""
         self.listener = None
         self._escucha_activa = False
@@ -150,6 +156,7 @@ class ZeraiApp(QObject):
         if not (self.config.get("avatar_pos") or self.config.get("avatar_posicion")):
             self._ir_inicio()
         self._quick_anclado = False
+        self._quick_fijo = False
         self._transitorios_avatar = []
         self._avatar_base_transitorios = None
         self.avatar.geometria.connect(self._recolocar_quick)
@@ -252,6 +259,7 @@ class ZeraiApp(QObject):
         self.burbuja_roleplay.toggled.connect(self._set_roleplay)
         self.cajones["general"][1].escucha_cambiada.connect(self._set_escucha)
         self.cajones["general"][1].probar_activacion.connect(self._probar_activacion)
+        self.cajones["general"][1].microfono_cambiado.connect(self._microfono_cambiado)
         self.cajones["chat"][1].enviar.connect(self._enviar_chat)
         self.cajones["chat"][1].detener.connect(self._detener)
         self.cajones["chat"][1].separar.connect(self._toggle_separar_chat)
@@ -563,11 +571,11 @@ class ZeraiApp(QObject):
             self.burbuja_entrada.clear()
         self.quick_modo.setCurrentText(self.burbuja_modo.currentText())
         self.quick_submodo.setCurrentText("Constructor" if constructor else "Simple")
-        self.abrir_cuadro_rapido(anclado=True)
+        self.abrir_cuadro_rapido(anclado=constructor, fijo_junto_avatar=not constructor)
 
-    def abrir_cuadro_rapido(self, anclado=False):
+    def abrir_cuadro_rapido(self, anclado=False, *, fijo_junto_avatar=False):
         self._cerrar_burbuja()
-        self.quick_show(anclado=anclado)
+        self.quick_show(anclado=anclado, fijo_junto_avatar=fijo_junto_avatar)
 
     def _construir_quick(self):
         t = M.tok(self.nombre_tema)
@@ -725,7 +733,8 @@ class ZeraiApp(QObject):
         return x, y
 
     def _ventanas_grupo_actividad(self):
-        return [v for v in (getattr(self, "quick", None),
+        quick = None if self._quick_fijo else getattr(self, "quick", None)
+        return [v for v in (quick,
                             getattr(self, "burbuja", None))
                 if v is not None and v.isVisible()]
 
@@ -771,7 +780,8 @@ class ZeraiApp(QObject):
         if not desplazamiento:
             return
         destino = desplazamiento.get("avatar")
-        ventanas = desplazamiento.get("ventanas") or []
+        ventanas = [(v, pos) for v, pos in (desplazamiento.get("ventanas") or [])
+                    if v is not self.quick or not self._quick_fijo]
         if (self._avatar_base_transitorios is not None
                 and not any(v is self.quick and v.isVisible()
                             for v, _ in ventanas)
@@ -959,7 +969,8 @@ class ZeraiApp(QObject):
         if obj is self.quick and e.type() == QEvent.Hide:
             self._acciones.hide()
             self._quick_move_timer.stop()
-            self._cerrar_transitorio_avatar(self.quick)
+            if not self._quick_fijo:
+                self._cerrar_transitorio_avatar(self.quick)
         if obj is self.quick and e.type() == QEvent.Resize and self.quick.isVisible():
             area = self.quick.screen().availableGeometry()
             self.quick.move(max(area.left(), min(self.quick.x(), area.right() + 1 - self.quick.width())),
@@ -1055,8 +1066,11 @@ class ZeraiApp(QObject):
         sistema.addAction("Ajustes de sonido", lambda: self._accion("volumen"))
         sistema.addAction("Configuración de pantalla", lambda: self._accion("pantalla"))
         sistema.addAction("Administrador de tareas", lambda: self._accion("herramientas"))
-        sistema.addAction("Ordenar carpeta…", self._orden)
+        sistema.addAction("Ordenar carpeta.", self._orden)
         sistema.addAction("Abrir Descargas", lambda: self._accion("archivos"))
+        sistema.addSeparator()
+        sistema.addAction("Reiniciar como administrador", self._reiniciar_admin)
+        sistema.addAction("Reiniciar sin administrador", self._reiniciar_sin_admin)
 
         self._acciones.addSeparator()
         self._acciones.addAction("Hablar ahora (mic)", self._hablar_ahora)
@@ -1356,7 +1370,7 @@ class ZeraiApp(QObject):
             m.addAction("Cerrar", lambda: self._cerrar_cajon(nombre))
         else:
             m.addAction("Abrir", lambda: self.toggle(nombre))
-        tamanos = [("Pequeña", (280, 325)),
+        tamanos = [("Pequeña", (308, 340)),
                    ("Mediana", CAJON_CHAT if nombre == "chat" else CAJON_COMPACTO)]
         tamanos.append(("Grande", CHAT_AMPLIADO if nombre == "chat" else (460, 540)))
         sub = m.addMenu("Tamaño")
@@ -1622,18 +1636,25 @@ class ZeraiApp(QObject):
         else:
             self.quick_show()
 
-    def quick_show(self, anclado=False):
+    def quick_show(self, anclado=False, *, fijo_junto_avatar=False):
         self._cerrar_burbuja()
-        if not anclado:
+        self._quick_fijo = fijo_junto_avatar
+        self._quick_anclado = anclado and not fijo_junto_avatar
+        junto_al_avatar = anclado or fijo_junto_avatar
+        if not junto_al_avatar:
             self._abrir_transitorio_avatar(self.quick)
         elif self.quick in self._transitorios_avatar:
             self._transitorios_avatar.remove(self.quick)
             if not self._transitorios_avatar:
                 self._avatar_base_transitorios = None
-        self._quick_anclado = anclado
+        if fijo_junto_avatar:
+            self._quick_move_timer.stop()
+            if self._ventana_secundaria is self.quick:
+                self._seg_timer.stop()
+                self._ventana_secundaria = None
         self.quick.adjustSize()
-        if anclado:
-            self.quick.move(*self._junto_avatar())
+        if junto_al_avatar:
+            self.quick.move(*self._junto_avatar(usar_sprite=fijo_junto_avatar))
         else:
             scr = self.avatar.screen().availableGeometry()
             if not scr.contains(self.quick.frameGeometry()):
@@ -1641,18 +1662,20 @@ class ZeraiApp(QObject):
         self.quick.show()
         self.quick.raise_()
         self.quick.activateWindow()
-        self._marcar_ventana(self.quick)
+        if not fijo_junto_avatar:
+            self._marcar_ventana(self.quick)
         self._sincronizar_actividad_avatar()
         self.quick_entrada.setFocus()
-        if not anclado:
+        if not junto_al_avatar:
             self._zerai_junto_quick(al_llegar="abrir")
         else:
             self.avatar.gesto("abrir")
 
-    def _junto_avatar(self, ventana=None):
+    def _junto_avatar(self, ventana=None, *, usar_sprite=False):
         ventana = ventana if ventana is not None else self.quick
         scr = self.avatar.screen().availableGeometry()
-        figura = self.avatar.rect_sprite() if ventana is self.burbuja else self.avatar.frameGeometry()
+        figura = (self.avatar.rect_sprite() if usar_sprite or ventana is self.burbuja
+                  else self.avatar.frameGeometry())
         ax = figura.right() + 5
         if ax + ventana.width() > scr.right() + 1:
             ax = figura.left() - ventana.width() - 4
@@ -1776,7 +1799,7 @@ class ZeraiApp(QObject):
 
     def _transitorio_visible(self, ventana):
         if ventana is self.quick:
-            return self.quick.isVisible() and not self._quick_anclado
+            return self.quick.isVisible() and not (self._quick_anclado or self._quick_fijo)
         return ventana.isVisible()
 
     def _abrir_transitorio_avatar(self, ventana):
@@ -1820,22 +1843,33 @@ class ZeraiApp(QObject):
 
     def _ejecutar_dialogo(self, dialogo):
         self._registrar_ventana_secundaria(dialogo)
+        padre = QApplication.activeWindow()
+        if padre is None or padre is dialogo:
+            padre = (self.cajones["general"][0] if self.cajones["general"][0].isVisible()
+                     else self.maestro)
         try:
+            if dialogo.parent() is None and padre is not None:
+                dialogo.setParent(padre, Qt.Dialog)
+            dialogo.setWindowModality(Qt.ApplicationModal)
             dialogo.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         except Exception:
             pass
+        dialogo.show()
+        dialogo.raise_()
+        dialogo.activateWindow()
         QTimer.singleShot(0, lambda: (dialogo.raise_(), dialogo.activateWindow()))
         dialogo.exec()
 
     def _zerai_junto_quick(self, *, al_llegar=None):
-        if self.quick.isVisible():
+        if self.quick.isVisible() and not self._quick_fijo:
             self.avatar.caminar_hasta(*self._lado_libre(self.quick),
                                       al_llegar=al_llegar, pantalla=self.quick.screen())
 
     def _on_quick_movida(self):
-        self._marcar_ventana(self.quick)
-        if not self._quick_anclado:
-            self._quick_move_timer.start()
+        if not self._quick_fijo:
+            self._marcar_ventana(self.quick)
+            if not self._quick_anclado:
+                self._quick_move_timer.start()
         if (hasattr(self, "actividad_avatar")
                 and self.actividad_avatar.isVisible()
                 and self.avatar.isVisible()):
@@ -2013,12 +2047,21 @@ class ZeraiApp(QObject):
         except Exception:
             pass
         if activa:
+            self._estado_general("Preparando escucha continua...")
+            try:
+                from services.voice.voice_input import reiniciar_microfono
+                reiniciar_microfono()
+            except Exception:
+                pass
             self._iniciar_listener()
         if self.listener is not None:
             try:
                 self.listener.set_activo(activa)
             except Exception:
                 pass
+        if not activa:
+            self._estado_general("Escucha continua desactivada.")
+            self._estado_wake = "inactivo"
         self._pintar_mic()
 
     def _iniciar_listener(self):
@@ -2029,10 +2072,42 @@ class ZeraiApp(QObject):
             self.listener = WakeWordListener(
                 on_comando=lambda texto: self.puente.wake_comando.emit(texto),
                 on_confirmar=lambda res: self.puente.wake_confirmar.emit(res),
-                on_estado=lambda estado, detalle="": self.puente.wake_estado.emit(estado, detalle))
-            self.listener.iniciar()
-        except Exception:
+                on_estado=self._on_estado_principal)
+            self.listener.iniciar(
+                callback_progreso=lambda _pct=None, msg="": self.puente.wake_estado.emit(
+                    "cargando_modelo", str(msg or "Preparando escucha...")))
+        except Exception as exc:
             self.listener = None
+            self._estado_general(f"No se pudo iniciar la escucha continua: {exc}")
+            self.puente.wake_estado.emit("error_modelo", str(exc))
+
+    def _on_estado_principal(self, estado, detalle=""):
+        if estado == "error_modelo":
+            listener = self.listener
+            self.listener = None
+            if listener is not None:
+                try:
+                    listener.detener()
+                except Exception:
+                    pass
+        self.puente.wake_estado.emit(estado, detalle)
+
+    def _estado_general(self, texto):
+        try:
+            self.cajones["general"][1].mostrar_estado_mic(texto)
+        except Exception:
+            pass
+
+    def _microfono_cambiado(self):
+        if not self._escucha_activa:
+            self._estado_general("Micrófono guardado. Pulsa Probar micrófono.")
+            return
+        try:
+            from services.voice.voice_input import reiniciar_microfono
+            reiniciar_microfono()
+            self._estado_general("Micrófono actualizado. Escucha continua activa.")
+        except Exception as exc:
+            self._estado_general(f"No se pudo cambiar el micrófono: {exc}")
 
     def _notificar_tts(self, hablando):
         if hablando:
@@ -2083,20 +2158,31 @@ class ZeraiApp(QObject):
     def _wake_estado(self, estado, detalle):
         self._estado_wake = estado
         self._pintar_mic()
+        textos = {
+            "inactivo": "Escucha continua inactiva.",
+            "escuchando": "Escuchando. Di tu palabra de activación.",
+            "capturando": "Te escucho: dicta tu mensaje.",
+            "interrumpido": "Escucha interrumpida. Te escucho.",
+            "cargando_modelo": "Preparando escucha continua...",
+            "despertado": "Activación detectada.",
+            "error_modelo": "Escucha continua no disponible: " + str(detalle or ""),
+        }
+        self._estado_general(textos.get(estado, str(detalle or estado)))
         if estado in ("capturando", "interrumpido", "cargando_modelo", "error_modelo"):
-            self.quick_entrada.setPlaceholderText({
-                "capturando": "Te escucho… dicta tu mensaje",
-                "interrumpido": "Me detuve: te escucho",
-                "cargando_modelo": "Preparando escucha continua…",
-                "error_modelo": "Escucha continua no disponible",
-            }.get(estado, ""))
+            self.quick_entrada.setPlaceholderText(textos.get(estado, ""))
 
     def _probar_activacion(self):
+        if getattr(self, "_test_activacion_activo", False):
+            self._estado_general("Ya hay una prueba de activación en curso.")
+            return
         try:
             self.cajones["general"][1]._guardar_identidad()
             self.config = cargar_configuracion()
+            from services.voice.voice_input import reiniciar_microfono
+            reiniciar_microfono()
         except Exception:
             pass
+        self._test_activacion_activo = True
         if self.listener is not None:
             try:
                 self.listener.set_activo(False)
@@ -2104,32 +2190,79 @@ class ZeraiApp(QObject):
                 pass
         resultado = {"texto": "", "detectado": False}
         from services.voice.wake_word import WakeWordListener
+        wake = (self.config.get("palabra_activacion") or
+                self.config.get("nombre_ia") or "Zerai")
+
+        def estado_cb(estado, detalle=""):
+            if estado in ("capturando", "despertado") or detalle == wake:
+                resultado["detectado"] = True
+            self.puente.wake_estado.emit(estado, detalle)
+
+        def transcripcion_cb(texto, ratio=0.0, detectado=False):
+            texto = str(texto or "").strip()
+            if texto:
+                resultado["ultimo_texto"] = texto
+                resultado["ultimo_ratio"] = ratio
+                resultado["ultimo_detectado"] = bool(detectado)
+
         temp = WakeWordListener(
             on_comando=lambda texto: resultado.update(texto=texto, detectado=True),
-            on_estado=lambda *_: None)
+            on_estado=estado_cb,
+            on_transcripcion=transcripcion_cb)
         temp.iniciar(forzar_activo=True)
+        self._estado_general(f"Iniciando prueba. Prepara: “{wake}”.")
 
-        def w():
-            import time
-            time.sleep(10)
-            temp.detener()
-            texto = resultado["texto"]
-            if texto:
-                msg = f"Detectada. Comando: «{texto}»"
-            elif resultado["detectado"]:
-                msg = "Detectada sin comando."
-            else:
-                msg = "No detecté la palabra de activación."
-            self.puente.activacion_resultado.emit(msg)
+        def restaurar():
             if self._escucha_activa and self.listener is not None:
                 try:
                     self.listener.set_activo(True)
                 except Exception:
                     pass
+            self._test_activacion_activo = False
+
+        def w():
+            import time
+            msg = ""
+            try:
+                inicio = time.monotonic()
+                while not temp.esta_listo() and time.monotonic() - inicio < 25:
+                    time.sleep(0.1)
+                if not temp.esta_listo():
+                    msg = ("No se pudo iniciar la prueba. Revisa el micrófono "
+                           "o el modelo de voz.")
+                    return
+                self.puente.activacion_resultado.emit(
+                    f"Escuchando 10 s. Di “{wake}” y tu mensaje.")
+                limite = time.monotonic() + 10.0
+                while not resultado["detectado"] and time.monotonic() < limite:
+                    time.sleep(0.1)
+                time.sleep(0.35)
+                if resultado["texto"]:
+                    msg = f"Activación detectada. Comando: “{resultado['texto']}”."
+                elif resultado["detectado"]:
+                    msg = "Activación detectada, pero no se escuchó un comando."
+                else:
+                    ultimo = resultado.get("ultimo_texto")
+                    if ultimo:
+                        ratio = float(resultado.get("ultimo_ratio") or 0)
+                        msg = (f"No detecté “{wake}”. Escuché: “{ultimo}” "
+                               f"(coincidencia {ratio:.2f}). Prueba a decirlo "
+                               "más claro o sube la sensibilidad.")
+                    else:
+                        msg = (f"No detecté “{wake}”. No llegó una frase clara; "
+                               "acércate al micrófono o sube la sensibilidad.")
+            finally:
+                try:
+                    temp.detener()
+                except Exception:
+                    pass
+                restaurar()
+                if msg:
+                    self.puente.activacion_resultado.emit(msg)
         threading.Thread(target=w, daemon=True).start()
 
     def _mostrar_activacion(self, texto):
-        QMessageBox.information(None, "Prueba de activación", texto)
+        self._estado_general(str(texto or ""))
 
     def _cambiar_vista(self, delta):
         self._paso_vista = (getattr(self, "_paso_vista", 0) + int(delta)) % 4
@@ -2319,7 +2452,10 @@ class ZeraiApp(QObject):
         ruta_workspace = self.config.get("ruta_archivos") or ""
         if not Path(ruta_workspace).is_dir():
             ruta_workspace = str(Path.home() / "Downloads")
-        run = RunContext.crear(sid, ruta_workspace, cfg)
+        run = RunContext.crear(
+            sid, ruta_workspace, cfg,
+            pregunta_cb=lambda pregunta, opciones=None: self._preguntar(
+                pregunta, opciones))
         self._run_actual = run
         canal = "tecnico" if es_codigo else "chat"
         try:
@@ -2419,8 +2555,69 @@ class ZeraiApp(QObject):
         except Exception:
             pass
 
+    def _es_admin(self):
+        try:
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            return False
+
+    def _reiniciar_admin(self):
+        if self._es_admin():
+            QMessageBox.information(self._padre_permiso(), "ZeraiME",
+                                    "ZeraiME ya se está ejecutando como administrador.")
+            return
+        if QMessageBox.question(
+                self._padre_permiso(), "Reiniciar como administrador",
+                "¿Quieres reabrir ZeraiME con privilegios de administrador?\n"
+                "Windows mostrará el aviso de UAC.") != QMessageBox.Yes:
+            return
+        try:
+            raiz = str(Path(__file__).resolve().parents[1])
+            script = str(Path(raiz) / "launcher.pyw")
+            resultado = ctypes.windll.shell32.ShellExecuteW(
+                None, "runas", sys.executable, f'"{script}"', raiz, 1)
+            if int(resultado) > 32:
+                QApplication.quit()
+                return
+        except Exception as exc:
+            print(f"[ADMIN] No se pudo reiniciar elevado: {exc}")
+        QMessageBox.warning(self._padre_permiso(), "ZeraiME",
+                            "No se pudo reiniciar como administrador.")
+
+    def _reiniciar_sin_admin(self):
+        if not self._es_admin():
+            QMessageBox.information(self._padre_permiso(), "ZeraiME",
+                                    "ZeraiME ya se está ejecutando sin administrador.")
+            return
+        if QMessageBox.question(
+                self._padre_permiso(), "Reiniciar sin administrador",
+                "¿Quieres reabrir ZeraiME sin privilegios de administrador?\n"
+                "Esto permite arrastrar imágenes desde el Explorador.") != QMessageBox.Yes:
+            return
+        try:
+            raiz = str(Path(__file__).resolve().parents[1])
+            script = str(Path(raiz) / "launcher.pyw")
+            entorno = os.environ.copy()
+            entorno["ZERAI_REINICIAR_SIN_ADMIN"] = "1"
+            subprocess.Popen(
+                ["runas", "/trustlevel:0x20000",
+                 f'"{sys.executable}" "{script}"'],
+                close_fds=True, env=entorno,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            QApplication.quit()
+        except Exception as exc:
+            print(f"[ADMIN] No se pudo reiniciar sin admin: {exc}")
+            QMessageBox.warning(self._padre_permiso(), "ZeraiME",
+                                "No se pudo reiniciar sin administrador.")
+
     def _permiso(self, nombre, detalles):
-        if getattr(self, "_autorizar_todo", False):
+        detalles = dict(detalles or {})
+        if nombre in ("eliminar", "organizar_archivos"):
+            detalles.setdefault("admin", self._es_admin())
+        if nombre == "eliminar" and detalles.get("recursivo"):
+            detalles.setdefault("critico", True)
+        if (getattr(self, "_autorizar_todo", False)
+                and not detalles.get("critico")):
             return True
         ev = threading.Event()
         res = {}
@@ -2438,23 +2635,53 @@ class ZeraiApp(QObject):
 
     def _ask_permiso(self, nombre, payload):
         ev, res, detalles = payload
-        detalle = ", ".join(f"{k}={v}" for k, v in (detalles or {}).items())[:300]
+        detalles = dict(detalles or {})
+        critico = bool(detalles.get("critico"))
+        lineas = []
+        if detalles.get("comando"):
+            lineas.append("Comando exacto:\n" + str(detalles["comando"]))
+        if detalles.get("cwd"):
+            lineas.append("Carpeta: " + str(detalles["cwd"]))
+        if detalles.get("nombre"):
+            lineas.append("Ruta: " + str(detalles["nombre"]))
+        if detalles.get("recursivo"):
+            lineas.append("Incluye borrar la carpeta completa.")
+        if detalles.get("admin") is not None:
+            lineas.append("Proceso: " + ("administrador" if detalles["admin"]
+                                         else "sin administrador"))
+        if detalles.get("motivo") and detalles.get("motivo") != "comando no reconocido: requiere confirmación":
+            lineas.append("Motivo: " + str(detalles["motivo"]))
+        resto = ", ".join(f"{k}={v}" for k, v in detalles.items()
+                          if k not in {"comando", "cwd", "nombre", "recursivo",
+                                       "admin", "motivo", "critico", "nivel"})
+        if resto:
+            lineas.append(resto[:500])
+        if critico:
+            lineas.insert(0, "OPERACIÓN CRÍTICA: revisa exactamente lo que se ejecutará.")
+        texto = (f"¿Permitir la acción «{nombre}»?\n\n"
+                 + "\n".join(lineas) if lineas else
+                 f"¿Permitir la acción «{nombre}»?")
         box = None
         try:
             box = QMessageBox()
             box.setWindowFlags(Qt.Dialog | Qt.WindowStaysOnTopHint)
             box.setWindowModality(Qt.ApplicationModal)
             box.setWindowTitle("Permiso ZeraiME")
-            box.setText(f"¿Permitir la acción «{nombre}»?\n{detalle}")
-            b_si = box.addButton("Autorizar", QMessageBox.AcceptRole)
-            b_todo = box.addButton("Autorizar todo (sesión)", QMessageBox.AcceptRole)
-            box.addButton("Denegar", QMessageBox.RejectRole)
+            box.setText(texto)
+            b_si = box.addButton("Autorizar esta operación",
+                                 QMessageBox.AcceptRole)
+            b_todo = None
+            if not critico:
+                b_todo = box.addButton("Autorizar todo (sesión)",
+                                       QMessageBox.AcceptRole)
+            b_no = box.addButton("Denegar", QMessageBox.RejectRole)
+            box.setDefaultButton(b_no if critico else b_si)
             box.show()
             box.raise_()
             box.activateWindow()
             box.exec()
             clicked = box.clickedButton()
-            if clicked == b_todo:
+            if b_todo is not None and clicked == b_todo:
                 self._autorizar_todo = True
                 res["ok"] = True
             elif clicked == b_si:
@@ -2469,6 +2696,42 @@ class ZeraiApp(QObject):
             ev.set()
             if box is not None:
                 box.deleteLater()
+
+    def _preguntar(self, pregunta, opciones=None):
+        ev = threading.Event()
+        res = {}
+        self.puente.pregunta_pedida.emit(str(pregunta or ""),
+                                         (ev, res, opciones))
+        ev.wait(180)
+        return str(res.get("respuesta") or "")
+
+    def _ask_pregunta(self, pregunta, payload):
+        ev, res, opciones = payload
+        dialogo = None
+        try:
+            dialogo = QInputDialog(self._padre_permiso())
+            dialogo.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+            dialogo.setWindowModality(Qt.ApplicationModal)
+            dialogo.setWindowTitle("Zerai necesita una aclaraci?n")
+            dialogo.setLabelText(str(pregunta or ""))
+            if opciones:
+                dialogo.setComboBoxItems([str(x) for x in opciones])
+                dialogo.setComboBoxEditable(True)
+            else:
+                dialogo.setInputMode(QInputDialog.TextInput)
+                dialogo.setTextValue("")
+            dialogo.show()
+            dialogo.raise_()
+            dialogo.activateWindow()
+            if dialogo.exec():
+                res["respuesta"] = dialogo.textValue()
+        except Exception as exc:
+            print(f"[PREGUNTA] No se pudo mostrar la pregunta: {exc}")
+        finally:
+            res.setdefault("respuesta", "")
+            ev.set()
+            if dialogo is not None:
+                dialogo.deleteLater()
 
     def _revocar_permisos(self):
         self._autorizar_todo = False
@@ -2537,7 +2800,7 @@ class ZeraiApp(QObject):
         except Exception:
             pass
         try:
-            self.avatar.decir(texto[:120])
+            self.avatar.decir(texto[:700])
         except Exception:
             pass
         self._hablar_respuesta(texto)

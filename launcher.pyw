@@ -29,6 +29,8 @@ def _es_administrador():
 
 
 def _relanzar_sin_administrador():
+    if os.environ.get("ZERAI_REINICIAR_SIN_ADMIN") != "1":
+        return False
     if os.environ.get("ZERAI_MANTENER_ADMIN") == "1":
         return False
     try:
@@ -54,8 +56,42 @@ def _relanzar_sin_administrador():
         return False
 
 
+def relanzar_como_administrador():
+    """Reabre ZeraiME con UAC, conservando este proceso hasta que arranque."""
+    if sys.platform != "win32" or _es_administrador():
+        return False
+    try:
+        resultado = ctypes.windll.shell32.ShellExecuteW(
+            None, "runas", sys.executable,
+            f'"{os.path.abspath(__file__)}"', RAIZ, 1)
+        return int(resultado) > 32
+    except Exception:
+        return False
+
+
+def relanzar_sin_administrador():
+    if sys.platform != "win32" or not _es_administrador():
+        return False
+    try:
+        os.environ["ZERAI_REINICIAR_SIN_ADMIN"] = "1"
+        subprocess.Popen(
+            [
+                "runas",
+                "/trustlevel:0x20000",
+                f'"{sys.executable}" "{os.path.abspath(__file__)}"',
+            ],
+            close_fds=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return True
+    except Exception:
+        return False
+
+
 def main():
-    if _es_administrador() and _relanzar_sin_administrador():
+    if (_es_administrador()
+            and os.environ.get("ZERAI_REINICIAR_SIN_ADMIN") == "1"
+            and _relanzar_sin_administrador()):
         return
     try:
         import main_qt

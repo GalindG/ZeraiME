@@ -53,16 +53,19 @@ _DENEGADOS = (
     r"^\s*remove-partition\b",
     r"\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+/(\s|$)",
     r"\brm\s+-[a-z]*f[a-z]*r[a-z]*\s+/(\s|$)",
-    r"\bdel\s+/[a-z]*[fsq][a-z]*\s+.*\s+/[a-z]*[sq]",
-    r"\brmdir\s+/[a-z]*s\b",
+    r"\bmkfs(\.\w+)?\b",
+    r"\bdd\s+if=",
+    r":\(\)\s*\{\s*:\|:&\s*\};:",
+)
+
+_CONFIRMAR_CRITICOS = (
+    r"^\s*(del|erase|remove-item|rm)\b",
+    r"^\s*(rmdir|rd)\b",
     r"\breg\s+(add|delete)\b",
     r"\bnet\s+user\b",
     r"\btakeown\b",
     r"\bicacls\b",
     r"\bcipher\s+/w\b",
-    r"\bmkfs(\.\w+)?\b",
-    r"\bdd\s+if=",
-    r":\(\)\s*\{\s*:\|:&\s*\};:",
 )
 
 _CONFIRMAR = (
@@ -112,24 +115,58 @@ def _sin_mayus(texto: str) -> str:
     return str(texto or "").strip().lower()
 
 
+def es_admin() -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
 def evaluar_riesgo(comando: str, cwd: str | None = None) -> dict:
-    """Clasifica un comando: {nivel: auto|confirmar|denegado, motivo}."""
+    """Clasifica un comando: auto, confirmar o denegado.
+
+    ``critico`` significa que el usuario debe autorizar esa orden exacta,
+    incluso si antes pulsó «Autorizar todo».
+    """
     cmd = _sin_mayus(comando)
     if not cmd:
         return {"nivel": "denegado", "motivo": "comando vacío"}
     for patron in _DENEGADOS:
         if re.search(patron, cmd, re.IGNORECASE):
             return {"nivel": "denegado",
-                    "motivo": "operación destructiva bloqueada por seguridad"}
+                    "motivo": "operación catastrófica bloqueada por seguridad"}
+    for patron in _CONFIRMAR_CRITICOS:
+        if re.search(patron, cmd, re.IGNORECASE):
+            return {"nivel": "confirmar", "critico": True,
+                    "motivo": "borra, cambia permisos o modifica el registro"}
     for patron in _CONFIRMAR:
         if re.search(patron, cmd, re.IGNORECASE):
-            return {"nivel": "confirmar",
+            return {"nivel": "confirmar", "critico": False,
                     "motivo": "instala, usa red, toca el sistema o cierra procesos"}
     for patron in _AUTO:
         if re.search(patron, cmd, re.IGNORECASE):
-            return {"nivel": "auto", "motivo": "build/test/run dentro del workspace"}
-    return {"nivel": "confirmar",
+            return {"nivel": "auto", "critico": False,
+                    "motivo": "build/test/run dentro del workspace"}
+    return {"nivel": "confirmar", "critico": False,
             "motivo": "comando no reconocido: requiere confirmación"}
+
+
+def _detalles_autorizacion(comando, ruta, interprete, riesgo, extra=None):
+    detalles = {
+        "comando": comando,
+        "interprete": interprete,
+        "cwd": ruta,
+        "nivel": riesgo.get("nivel"),
+        "critico": bool(riesgo.get("critico")),
+        "motivo": riesgo.get("motivo"),
+        "admin": es_admin(),
+    }
+    if extra:
+        detalles.update(extra)
+    return detalles
 
 
 def comando_requiere_confirmacion(comando: str, cwd: str | None = None) -> bool:
@@ -289,9 +326,16 @@ def ejecutar_sync(comando: str, cwd: str | None = None,
         return {"ok": False, "error": "Intérprete no disponible."}
     if interprete != "cmd":
         comando = resolver_python(comando, ruta)
+    riesgo = evaluar_riesgo(comando, ruta)
+    if riesgo.get("nivel") == "denegado":
+        return {"ok": False, "error": "Comando bloqueado: " + str(riesgo.get("motivo")),
+                "riesgo": riesgo}
     from services.confirmaciones import autorizar
-    if not autorizar("ejecutar", {"comando": comando, "interprete": interprete,
-                                 "cwd": ruta, "timeout": timeout, "entorno": entorno or {}}):
+    detalles = _detalles_autorizacion(
+        comando, ruta, interprete, riesgo,
+        {"timeout": timeout, "entorno": entorno or {}})
+    if not autorizar("ejecutar", detalles,
+                     obligatoria=bool(riesgo.get("critico"))):
         return {"ok": False, "error": "El usuario no autorizó el comando."}
     inicio = time.monotonic()
     proc = None
@@ -511,10 +555,17 @@ def iniciar_segundo_plano(comando: str, cwd: str | None = None,
         return {"ok": False, "error": "Intérprete no disponible."}
     if interprete != "cmd":
         comando = resolver_python(comando, ruta)
+    riesgo = evaluar_riesgo(comando, ruta)
+    if riesgo.get("nivel") == "denegado":
+        return {"ok": False, "error": "Comando bloqueado: " + str(riesgo.get("motivo")),
+                "riesgo": riesgo}
     from services.confirmaciones import autorizar
-    if not autorizar("ejecutar", {"comando": comando, "interprete": interprete,
-            "cwd": ruta, "segundo_plano": True, "puerto": puerto,
-            "reiniciar": reiniciar, "persistente": persistente, "entorno": entorno or {}}):
+    detalles = _detalles_autorizacion(
+        comando, ruta, interprete, riesgo,
+        {"segundo_plano": True, "puerto": puerto, "reiniciar": reiniciar,
+         "persistente": persistente, "entorno": entorno or {}})
+    if not autorizar("ejecutar", detalles,
+                     obligatoria=bool(riesgo.get("critico"))):
         return {"ok": False, "error": "El usuario no autorizó el comando."}
 
     # --------------------------------------------------- puerto ya ocupado

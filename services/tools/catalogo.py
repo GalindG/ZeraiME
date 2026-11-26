@@ -547,7 +547,9 @@ def _h_mkdir(p):
 
 def _h_eliminar(p):
     from utils.workspace import eliminar_archivo_ws
-    return _ok(eliminar_archivo_ws(p.get("nombre", "")))
+    recursivo = p.get("recursivo") in (True, 1, "1", "true", "si", "sí")
+    return _ok(eliminar_archivo_ws(p.get("nombre", ""),
+                                   recursivo=recursivo))
 
 
 # ---------------------------------------------------------------- bÃºsqueda
@@ -752,6 +754,35 @@ def _h_leer_cache(p):
     gestor = GestorContexto(workspace=ruta_base())
     return gestor.leer_cache(p.get("id", ""), p.get("offset", 1),
                              p.get("limit", 200))
+
+
+def _h_preguntar_usuario(p):
+    """Abre una pregunta modal en la UI y devuelve la respuesta del usuario."""
+    from services.run_context import actual
+    pregunta = str(p.get("pregunta") or "").strip()
+    if not pregunta:
+        return "ERROR: falta 'pregunta'."
+    run = actual()
+    callback = getattr(run, "pregunta_cb", None) if run is not None else None
+    if not callback:
+        return ("ERROR: no hay interfaz disponible para preguntar. "
+                "Elige una opci?n razonable y avisa al usuario.")
+    opciones = p.get("opciones")
+    if isinstance(opciones, str):
+        opciones = [x.strip() for x in opciones.replace(";", "|").split("|")
+                    if x.strip()]
+    elif isinstance(opciones, (list, tuple)):
+        opciones = [str(x).strip() for x in opciones if str(x).strip()]
+    else:
+        opciones = None
+    try:
+        respuesta = str(callback(pregunta, opciones) or "").strip()
+    except Exception as exc:
+        return f"ERROR al preguntar al usuario: {type(exc).__name__}: {exc}"
+    if not respuesta:
+        return ("El usuario cerr? la pregunta sin responder. No inventes: "
+                "vuelve a preguntar de forma breve o det?n la tarea.")
+    return "RESPUESTA DEL USUARIO: " + respuesta
 
 
 def _h_cargar_categoria(p):
@@ -1155,9 +1186,10 @@ def registrar_catalogo():
                    ("renombrar", "rename"), riesgo="auto"))
     registrar(Tool("mkdir", "Crea una carpeta en el workspace.",
                    _h_mkdir, {"nombre": E}, ("crear_carpeta",), riesgo="auto"))
-    registrar(Tool("eliminar", "Elimina un archivo del workspace.",
-                   _h_eliminar, {"nombre": E}, ("borrar", "delete"),
-                   riesgo="confirmar"))
+    registrar(Tool("eliminar", "Elimina un archivo del workspace o una carpeta "
+                                "completa si recursivo=true. Siempre pide confirmación.",
+                   _h_eliminar, {"nombre": E, "recursivo": B},
+                   ("borrar", "delete"), riesgo="confirmar"))
 
     registrar(Tool("buscar", "Busca un patrÃ³n regex en los archivos.",
                    _h_buscar, {"patron": E, "subcarpeta": O, "extensiones": O},
@@ -1342,6 +1374,12 @@ def registrar_catalogo():
                    "(archivos, codigo, web, documentos, sistema, memoria).",
                    _h_cargar_categoria, {"nombre": E},
                    ("categoria", "tools_categoria"), riesgo="auto"))
+    registrar(Tool("preguntar_usuario",
+                   "Pregunta al usuario en una ventana emergente cuando falta una "
+                   "decisi?n antes de crear o modificar algo. Usa opciones separadas "
+                   "con | cuando haya alternativas concretas.",
+                   _h_preguntar_usuario, {"pregunta": E, "opciones": O},
+                   ("preguntar", "aclarar", "pedir_aclaracion"), riesgo="auto"))
     from services.tools import mcp_tools as _mcp
     registrar(Tool("mcp_buscar", "Busca servidores MCP para un programa o tema.",
                    _mcp._h_buscar, {"consulta": E}, ("mcp_search",),

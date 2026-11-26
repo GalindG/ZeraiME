@@ -557,5 +557,5 @@ def qss(nombre):
     QScrollBar::handle:horizontal {{ background:{t['borde_ext']}; border-radius:3px; min-width:24px; }}
     QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width:0; }}
     QCheckBox, QRadioButton {{ color:{texto}; background:transparent; }}
-    QToolTip {{ background:{'#eaf6ff' if claro else '#10201a'}; color:{texto}; border:1px solid {t['borde_ext']}; font-size:11px; }}
+    QToolTip {{ background:#101820; color:#ffffff; border:1px solid #7fc8ff; padding:4px 7px; font-size:11px; }}
     """

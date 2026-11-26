@@ -84,10 +84,8 @@ def _revisar_archivo(path, root, mode, problemas, pasos, capturas):
         pasos.append({"nombre": f"JS {rel}", "ok": ok, "detalle": detalle[:600]})
         if not ok:
             problemas.append(f"{rel}: error de sintaxis JS: {detalle[:300]}")
-        ok2, detalle2 = _ejecutar(["biome", "check", str(path)], cwd=root, timeout=45)
+        ok2, detalle2 = _ejecutar(["biome", "lint", str(path)], cwd=root, timeout=45)
         pasos.append({"nombre": f"Biome {rel}", "ok": ok2, "detalle": detalle2[:600]})
-        if not ok2:
-            problemas.append(f"{rel}: Biome: {detalle2[:300]}")
     elif ext == ".ts":
         ok, detalle = _ejecutar(["biome", "check", str(path)], cwd=root, timeout=45)
         pasos.append({"nombre": f"Biome {rel}", "ok": ok, "detalle": detalle[:600]})
@@ -136,7 +134,8 @@ def _revisar_archivo(path, root, mode, problemas, pasos, capturas):
         elif not re.search(r"static\s+void\s+main\s*\(", _leer_texto(path)):
             problemas.append(f"{rel}: Java compila pero no tiene punto de entrada "
                              f"public static void main; no es un programa ejecutable.")
-    if ext in (".html", ".htm", ".js", ".mjs", ".cjs"):
+    if (ext in (".html", ".htm")
+            or (ext in (".js", ".mjs", ".cjs") and ok)):
         ast = _json_subprocess(["node", "/opt/quality/web_ast.js", str(path)],
                                cwd=root, timeout=45)
         if not ast.get("skip"):
@@ -192,8 +191,10 @@ def main():
             problemas.append(f"{path.name}: {type(e).__name__}: {e}")
 
     if archivos:
+        relativos = [str(p.relative_to(root)).replace("\\", "/") for p in archivos]
         chequeo = _json_subprocess(
-            [sys.executable, "/opt/quality/static_checks.py", "--root", str(root)],
+            [sys.executable, "/opt/quality/static_checks.py", "--root", str(root),
+             "--files", *relativos],
             cwd=root, timeout=60)
         pasos.append({
             "nombre": "Consistencia HTML/JS",

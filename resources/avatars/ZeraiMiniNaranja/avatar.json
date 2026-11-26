@@ -1,0 +1,206 @@
+{
+  "version": 1,
+  "tipo": "sprites",
+  "fps": 5,
+  "mirada": true,
+  "cuadro_mirada_izquierda": 3,
+  "cuadro_mirada_derecha": 3,
+  "umbral_alfa": 128,
+  "desplazamientos_x": {},
+  "acciones": {
+    "girar": {
+      "derecha": [
+        "cuadros/girar/derecha/01.png",
+        "cuadros/girar/derecha/02.png"
+      ],
+      "izquierda": [
+        "cuadros/girar/izquierda/01.png",
+        "cuadros/girar/izquierda/02.png"
+      ]
+    },
+    "reposo": {
+      "derecha": [
+        "cuadros/reposo/derecha/01.png",
+        "cuadros/reposo/derecha/02.png",
+        "cuadros/reposo/derecha/03.png",
+        "cuadros/reposo/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/reposo/izquierda/01.png",
+        "cuadros/reposo/izquierda/02.png",
+        "cuadros/reposo/izquierda/03.png",
+        "cuadros/reposo/izquierda/04.png"
+      ]
+    },
+    "caminar": {
+      "derecha": [
+        "cuadros/caminar/derecha/01.png",
+        "cuadros/caminar/derecha/02.png",
+        "cuadros/caminar/derecha/03.png",
+        "cuadros/caminar/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/caminar/izquierda/01.png",
+        "cuadros/caminar/izquierda/02.png",
+        "cuadros/caminar/izquierda/03.png",
+        "cuadros/caminar/izquierda/04.png"
+      ]
+    },
+    "abrir": {
+      "derecha": [
+        "cuadros/abrir/derecha/01.png",
+        "cuadros/abrir/derecha/02.png",
+        "cuadros/abrir/derecha/03.png",
+        "cuadros/abrir/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/abrir/izquierda/01.png",
+        "cuadros/abrir/izquierda/02.png",
+        "cuadros/abrir/izquierda/03.png",
+        "cuadros/abrir/izquierda/04.png"
+      ]
+    },
+    "hablar": {
+      "derecha": [
+        "cuadros/hablar/derecha/01.png",
+        "cuadros/hablar/derecha/02.png",
+        "cuadros/hablar/derecha/03.png",
+        "cuadros/hablar/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/hablar/izquierda/01.png",
+        "cuadros/hablar/izquierda/02.png",
+        "cuadros/hablar/izquierda/03.png",
+        "cuadros/hablar/izquierda/04.png"
+      ]
+    },
+    "codigo": {
+      "derecha": [
+        "cuadros/codigo/derecha/01.png",
+        "cuadros/codigo/derecha/02.png",
+        "cuadros/codigo/derecha/03.png",
+        "cuadros/codigo/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/codigo/izquierda/01.png",
+        "cuadros/codigo/izquierda/02.png",
+        "cuadros/codigo/izquierda/03.png",
+        "cuadros/codigo/izquierda/04.png"
+      ]
+    },
+    "saludar": {
+      "derecha": [
+        "cuadros/saludar/derecha/01.png",
+        "cuadros/saludar/derecha/02.png",
+        "cuadros/saludar/derecha/03.png",
+        "cuadros/saludar/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/saludar/izquierda/01.png",
+        "cuadros/saludar/izquierda/02.png",
+        "cuadros/saludar/izquierda/03.png",
+        "cuadros/saludar/izquierda/04.png"
+      ]
+    },
+    "buscar": {
+      "derecha": [
+        "cuadros/buscar/derecha/01.png",
+        "cuadros/buscar/derecha/02.png",
+        "cuadros/buscar/derecha/03.png",
+        "cuadros/buscar/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/buscar/izquierda/01.png",
+        "cuadros/buscar/izquierda/02.png",
+        "cuadros/buscar/izquierda/03.png",
+        "cuadros/buscar/izquierda/04.png"
+      ]
+    },
+    "ordenar": {
+      "derecha": [
+        "cuadros/ordenar/derecha/01.png",
+        "cuadros/ordenar/derecha/02.png",
+        "cuadros/ordenar/derecha/03.png",
+        "cuadros/ordenar/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/ordenar/izquierda/01.png",
+        "cuadros/ordenar/izquierda/02.png",
+        "cuadros/ordenar/izquierda/03.png",
+        "cuadros/ordenar/izquierda/04.png"
+      ]
+    },
+    "volumen": {
+      "derecha": [
+        "cuadros/volumen/derecha/01.png",
+        "cuadros/volumen/derecha/02.png",
+        "cuadros/volumen/derecha/03.png",
+        "cuadros/volumen/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/volumen/izquierda/01.png",
+        "cuadros/volumen/izquierda/02.png",
+        "cuadros/volumen/izquierda/03.png",
+        "cuadros/volumen/izquierda/04.png"
+      ]
+    },
+    "molesta": {
+      "derecha": [
+        "cuadros/molesta/derecha/01.png",
+        "cuadros/molesta/derecha/02.png",
+        "cuadros/molesta/derecha/03.png",
+        "cuadros/molesta/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/molesta/izquierda/01.png",
+        "cuadros/molesta/izquierda/02.png",
+        "cuadros/molesta/izquierda/03.png",
+        "cuadros/molesta/izquierda/04.png"
+      ]
+    },
+    "pensando": {
+      "derecha": [
+        "cuadros/pensando/derecha/01.png",
+        "cuadros/pensando/derecha/02.png",
+        "cuadros/pensando/derecha/03.png",
+        "cuadros/pensando/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/pensando/izquierda/01.png",
+        "cuadros/pensando/izquierda/02.png",
+        "cuadros/pensando/izquierda/03.png",
+        "cuadros/pensando/izquierda/04.png"
+      ]
+    },
+    "exito": {
+      "derecha": [
+        "cuadros/saludar/derecha/01.png",
+        "cuadros/saludar/derecha/02.png",
+        "cuadros/saludar/derecha/03.png",
+        "cuadros/saludar/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/saludar/izquierda/01.png",
+        "cuadros/saludar/izquierda/02.png",
+        "cuadros/saludar/izquierda/03.png",
+        "cuadros/saludar/izquierda/04.png"
+      ]
+    },
+    "error": {
+      "derecha": [
+        "cuadros/molesta/derecha/01.png",
+        "cuadros/molesta/derecha/02.png",
+        "cuadros/molesta/derecha/03.png",
+        "cuadros/molesta/derecha/04.png"
+      ],
+      "izquierda": [
+        "cuadros/molesta/izquierda/01.png",
+        "cuadros/molesta/izquierda/02.png",
+        "cuadros/molesta/izquierda/03.png",
+        "cuadros/molesta/izquierda/04.png"
+      ]
+    }
+  },
+  "transiciones": true,
+  "alfa_suave": true
+}

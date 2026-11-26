@@ -46,6 +46,7 @@ _stream = None
 _stream_lock = threading.Lock()
 _stream_device = None
 _stream_nombre = "Predeterminado del sistema"
+_stream_samplerate = SAMPLE_RATE
 
 _grabacion_frames: list = []
 _grabacion_activa = False
@@ -75,7 +76,15 @@ def quitar_sink_audio(funcion) -> None:
 
 def _callback_audio(indata, _frames, _time_info, _status):
     global _preroll_muestras_actuales
-    chunk = indata.copy()
+    crudo = indata.copy()
+    if _stream_samplerate != SAMPLE_RATE and crudo.size:
+        mono = crudo[:, 0] if crudo.ndim > 1 else crudo
+        salida = max(1, int(round(len(mono) * SAMPLE_RATE / _stream_samplerate)))
+        origen = np.arange(len(mono), dtype="float32")
+        destino = np.linspace(0, len(mono) - 1, salida, dtype="float32")
+        chunk = np.interp(destino, origen, mono).astype("float32").reshape(-1, 1)
+    else:
+        chunk = crudo
 
     with _grabacion_lock:
         if _grabacion_activa:
@@ -96,8 +105,16 @@ def _callback_audio(indata, _frames, _time_info, _status):
             pass
 
 
+def _arrancar_stream(sd, device):
+    global _stream_samplerate
+    stream, rate = _abrir_stream(sd, device)
+    _stream_samplerate = rate
+    stream.start()
+    return stream, rate
+
+
 def precalentar_microfono() -> None:
-    global _stream, _stream_device, _stream_nombre
+    global _stream, _stream_device, _stream_nombre, _stream_samplerate
     with _stream_lock:
         if _stream is not None:
             return
@@ -105,32 +122,50 @@ def precalentar_microfono() -> None:
         nombre_objetivo = _nombre_dispositivo(objetivo)
         try:
             import sounddevice as sd
-            _stream = _abrir_stream(sd, objetivo)
-            _stream.start()
+            stream, rate = _arrancar_stream(sd, objetivo)
+            _stream = stream
             _stream_device = objetivo
             _stream_nombre = nombre_objetivo
-            print(f"[VOZ] Micrófono listo: {nombre_objetivo}.")
+            print(f"[VOZ] Micrófono listo: {nombre_objetivo} ({rate} Hz).")
         except Exception as e:
             print(f"[VOZ] No se pudo abrir '{nombre_objetivo}': {e}")
             if objetivo is not None:
                 try:
                     import sounddevice as sd
-                    _stream = _abrir_stream(sd, None)
-                    _stream.start()
+                    stream, rate = _arrancar_stream(sd, None)
+                    _stream = stream
                     _stream_device = None
                     _stream_nombre = "Predeterminado del sistema"
-                    print("[VOZ] Se usó el micrófono predeterminado del sistema.")
+                    print(f"[VOZ] Se usó el micrófono predeterminado del sistema ({rate} Hz).")
                 except Exception as e2:
+                    _stream = None
                     print(f"[VOZ] No se pudo precalentar el micrófono: {e2}")
 
 
 def _abrir_stream(sd, device):
-    kwargs = dict(
-        samplerate=SAMPLE_RATE, channels=1, dtype="float32", callback=_callback_audio
-    )
-    if device is not None:
-        kwargs["device"] = device
-    return sd.InputStream(**kwargs)
+    candidatos = []
+    try:
+        info = sd.query_devices(device)
+        nativo = int(round(float(info.get("default_samplerate") or 0)))
+        if nativo > 0:
+            candidatos.append(nativo)
+    except Exception:
+        pass
+    if SAMPLE_RATE not in candidatos:
+        candidatos.append(SAMPLE_RATE)
+    ultimo_error = None
+    for rate in candidatos:
+        kwargs = dict(
+            samplerate=rate, channels=1, dtype="float32", callback=_callback_audio
+        )
+        if device is not None:
+            kwargs["device"] = device
+        try:
+            stream = sd.InputStream(**kwargs)
+            return stream, rate
+        except Exception as exc:
+            ultimo_error = exc
+    raise ultimo_error or RuntimeError("No hay una frecuencia válida para el micrófono.")
 
 
 def _nombre_dispositivo(indice) -> str:
@@ -163,10 +198,11 @@ def nombre_entrada_predeterminada() -> str:
 
 
 def reiniciar_microfono() -> dict:
-    global _stream, _preroll_muestras_actuales
+    global _stream, _stream_samplerate, _preroll_muestras_actuales
     with _stream_lock:
         viejo = _stream
         _stream = None
+    _stream_samplerate = SAMPLE_RATE
     if viejo is not None:
         try:
             viejo.stop()
@@ -212,6 +248,10 @@ def _filtrar_y_dedup(dispositivos) -> list:
             continue
         bajo = nombre.lower()
         if "sound mapper" in bajo or "primary sound capture" in bajo:
+            continue
+        # WDM-KS abre pero PortAudio falla con "Blocking API not supported";
+        # ademas crea duplicados "Varios microfonos 1 ()" que no capturan.
+        if "wdm-ks" in (api or "").lower() or "wdm ks" in (api or "").lower():
             continue
         norma = re.sub(r"\s+", " ", bajo)
         entrada = {"indice": i, "nombre": nombre, "canales": canales,
@@ -336,12 +376,14 @@ def _similitud_coseno(a: np.ndarray, b: np.ndarray) -> float:
 
 def grabar_muestra(segundos: float = 4.0) -> np.ndarray:
     try:
-        import sounddevice as sd
-        audio = sd.rec(
-            int(segundos * SAMPLE_RATE), samplerate=SAMPLE_RATE, channels=1, dtype="float32",
-            device=resolver_dispositivo(),
-        )
-        sd.wait()
+        import time
+        precalentar_microfono()
+        iniciar_grabacion()
+        time.sleep(max(0.2, float(segundos)))
+        audio = detener_grabacion()
+        objetivo = int(float(segundos) * SAMPLE_RATE)
+        if len(audio) > objetivo:
+            audio = audio[-objetivo:]
         return np.asarray(audio, dtype="float32").flatten()
     except Exception as e:
         print(f"[VOZ] No se pudo grabar la muestra: {e}")
@@ -350,13 +392,9 @@ def grabar_muestra(segundos: float = 4.0) -> np.ndarray:
 
 def enrolar_voz_usuario(segundos: float = 6.0) -> bool:
     try:
-        import sounddevice as sd
-
-        audio = sd.rec(
-            int(segundos * SAMPLE_RATE), samplerate=SAMPLE_RATE, channels=1, dtype="float32",
-            device=resolver_dispositivo(),
-        )
-        sd.wait()
+        audio = grabar_muestra(segundos)
+        if audio.size == 0:
+            return False
         huella = _extraer_huella(audio.flatten())
         os.makedirs(os.path.dirname(PERFIL_VOZ_RUTA), exist_ok=True)
         np.save(PERFIL_VOZ_RUTA, huella)

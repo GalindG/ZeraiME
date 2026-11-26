@@ -71,20 +71,31 @@ class _DialogoBase(QDialog):
         self.setWindowTitle(titulo)
         self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         self.t = _tema()
+        fondo = self.t['master_b']
+        campo = "#f3fbff"
+        texto_campo = "#103447"
+        texto_claro = "#f4fcff"
+        borde = "#7fc8ff"
         self.setStyleSheet(
-            f"QDialog{{background:{self.t['master_b']};color:{self.t['texto']};}}"
-            f"QLabel{{color:{self.t['texto']};background:transparent;}}"
-            f"QLineEdit,QTextEdit,QComboBox,QSpinBox{{background:{self.t['master_a']};"
-            f"color:{self.t['texto']};border:1px solid {self.t['borde_ext']};"
-            f"border-radius:4px;padding:3px;}}"
-            f"QCheckBox{{color:{self.t['texto']};background:transparent;}}"
-            f"QToolTip{{background:{self.t['master_a']};color:{self.t['texto']};}}")
+            f"QDialog{{background:{fondo};color:{texto_claro};}}"
+            f"QLabel{{color:{texto_claro};background:transparent;}}"
+            f"QLineEdit,QTextEdit,QComboBox,QSpinBox{{background:{campo};"
+            f"color:{texto_campo};border:1px solid {borde};"
+            "border-radius:5px;padding:4px;selection-background-color:#1b86e0;"
+            "selection-color:#ffffff;}"
+            f"QComboBox QAbstractItemView{{background:{campo};color:{texto_campo};"
+            "selection-background-color:#1b86e0;selection-color:#ffffff;}"
+            f"QCheckBox{{color:{texto_claro};background:transparent;}}"
+            "QToolTip{background:#101820;color:#ffffff;border:1px solid #7fc8ff;}")
         self._layout = QVBoxLayout(self)
         self._layout.setSpacing(6)
         self.resultado.connect(self._mostrar_resultado)
 
     def _titulo(self, texto):
-        self._layout.addWidget(M.titulo_glow(texto, 11))
+        titulo = M.titulo_glow(texto, 11)
+        titulo.setStyleSheet(
+            "font-size:11px;font-weight:bold;background:transparent;color:#f4fcff;")
+        self._layout.addWidget(titulo)
 
     def _entrada(self, texto="", placeholder=""):
         e = QLineEdit(texto)

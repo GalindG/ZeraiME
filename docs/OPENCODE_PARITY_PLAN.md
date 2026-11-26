@@ -551,4 +551,4 @@ Implementado:
 - Ventana de sesiones abierta desde el chat, sin pestaÃ±a nueva.
 - MigraciÃ³n idempotente de `cache/sesiones.json`, mensajes, contexto y
   checkpoints.
-- Suite completa: 1083 tests, 1074 OK, 0 fallos, 0 errores, 9 omitidos live.
+- Suite completa: 1084 tests, 1075 OK, 0 fallos, 0 errores, 9 omitidos live.

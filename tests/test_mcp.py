@@ -55,6 +55,24 @@ class RegistryTests(TestCase):
         self.assertEqual(candidato["identifier"], "godot-mcp")
         self.assertTrue(candidato["oficial"])
 
+    def test_busqueda_no_se_detiene_antes_de_github(self):
+        ruido = [{"id": f"ruido-{i}", "titulo": f"ruido-{i}",
+                  "server_name": f"ruido-{i}", "descripcion": "MCP genérico",
+                  "fuente": "npmjs.com", "install_kind": "npm",
+                  "repositorio": "", "version": "1", "oficial": False}
+                 for i in range(8)]
+        real = {"id": "proteus-mcp", "titulo": "proteus-mcp",
+                "server_name": "Fretzzz/proteus-mcp",
+                "descripcion": "MCP server for Labcenter Proteus 8",
+                "fuente": "github.com", "install_kind": "manual",
+                "repositorio": "https://github.com/Fretzzz/proteus-mcp",
+                "version": "?", "oficial": False}
+        with patch.object(discovery, "_buscar_registro", return_value=ruido), \
+                patch.object(discovery, "_buscar_npm", return_value=ruido), \
+                patch.object(discovery, "_buscar_github", return_value=[real]):
+            resultados = discovery.buscar("proteus", 3)
+        self.assertEqual(resultados[0]["server_name"], "Fretzzz/proteus-mcp")
+
     def test_busqueda_usa_registro_y_no_inventa(self):
         respuesta = type("R", (), {
             "status_code": 200,
@@ -68,6 +86,17 @@ class RegistryTests(TestCase):
             resultados = discovery.buscar("godot")
         self.assertEqual(len(resultados), 1)
         self.assertEqual(resultados[0]["titulo"], "Godot")
+
+
+class CategoriasMCPTests(TestCase):
+    def test_objetivo_menciona_servidor_instalado_activa_mcp(self):
+        from services.tools import categorias
+        with patch("services.mcp.catalog.listar",
+                   return_value=[{"titulo": "Proteus MCP",
+                                 "server_name": "proteus-mcp"}]):
+            cats = categorias.categorias_para_objetivo(
+                "Crea un circuito en Proteus")
+        self.assertIn("mcp", cats)
 
 
 class ClientTests(TestCase):

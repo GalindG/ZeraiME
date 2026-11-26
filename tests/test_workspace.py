@@ -45,6 +45,14 @@ class WorkspaceTests(TestCase):
         self.assertIsNotNone(ruta)
         self.assertTrue(self.mod._esta_dentro(base, ruta))
 
+    def test_resolver_acepta_absoluta_dentro_del_workspace(self):
+        ruta, base = self.mod.resolver_seguro(
+            os.path.join(self.tmp.name, "sub", "nota.txt"))
+        self.assertIsNotNone(ruta)
+        self.assertTrue(self.mod._esta_dentro(base, ruta))
+        self.assertIsNone(self.mod.resolver_seguro(
+            os.path.join(os.path.dirname(self.tmp.name), "fuera.txt"))[0])
+
     def test_listar_ws(self):
         self._crear("a.txt")
         self._crear("sub/b.py")
@@ -198,6 +206,14 @@ class WorkspaceTests(TestCase):
         os.makedirs(os.path.join(self.tmp.name, "sub"))
         res = self.mod.eliminar_archivo_ws("sub")
         self.assertFalse(res["ok"])
+
+    def test_eliminar_carpeta_con_recursivo(self):
+        sub = os.path.join(self.tmp.name, "sub")
+        os.makedirs(sub)
+        self._crear("sub/dentro.txt", "x")
+        res = self.mod.eliminar_archivo_ws("sub", recursivo=True)
+        self.assertTrue(res["ok"], res)
+        self.assertFalse(os.path.exists(sub))
 
     def test_crear_pdf(self):
         res = self.mod.crear_pdf_ws("informe.pdf", titulo="Título",

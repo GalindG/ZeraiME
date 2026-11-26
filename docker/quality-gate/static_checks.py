@@ -34,34 +34,44 @@ def _linea(texto, pos):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default="/workspace")
+    ap.add_argument("--files", nargs="*", default=[])
     ns = ap.parse_args()
     root = Path(ns.root).resolve()
     htmls, scripts, estilos = {}, {}, {}
-    contador = 0
-    for base, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in {
-            ".git", ".venv", "node_modules", "cache", "__pycache__",
-            "dist", "build", ".idea",
-        }]
-        for name in files:
-            p = Path(base) / name
-            if p.suffix.lower() not in EXT:
+    candidatos = []
+    if ns.files:
+        for raw in ns.files:
+            p = Path(raw)
+            if not p.is_absolute():
+                p = root / p
+            try:
+                p = p.resolve()
+                p.relative_to(root)
+            except (OSError, ValueError):
                 continue
-            texto = _leer(p)
-            if not texto:
-                continue
-            rel = str(p.relative_to(root)).replace("\\", "/")
-            if p.suffix.lower() in (".html", ".htm"):
-                htmls[rel] = texto
-            elif p.suffix.lower() in (".js", ".mjs", ".cjs"):
-                scripts[rel] = texto
-            else:
-                estilos[rel] = texto
-            contador += 1
-            if contador >= MAX_ARCHIVOS:
-                break
-        if contador >= MAX_ARCHIVOS:
-            break
+            if p.is_file() and p.suffix.lower() in EXT:
+                candidatos.append(p)
+    else:
+        for base, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if d not in {
+                ".git", ".venv", "node_modules", "cache", "__pycache__",
+                "dist", "build", ".idea",
+            }]
+            for name in files:
+                p = Path(base) / name
+                if p.suffix.lower() in EXT:
+                    candidatos.append(p)
+    for p in candidatos[:MAX_ARCHIVOS]:
+        texto = _leer(p)
+        if not texto:
+            continue
+        rel = str(p.relative_to(root)).replace("\\", "/")
+        if p.suffix.lower() in (".html", ".htm"):
+            htmls[rel] = texto
+        elif p.suffix.lower() in (".js", ".mjs", ".cjs"):
+            scripts[rel] = texto
+        else:
+            estilos[rel] = texto
 
     problemas = []
     if not htmls and not scripts:

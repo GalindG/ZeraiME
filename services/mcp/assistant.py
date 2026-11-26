@@ -31,17 +31,19 @@ def detectar(texto):
 
 
 def _consultar_termino(texto):
-    bajo = str(texto or "")
-    m = re.search(r"\bmcp\b.*?\b(?:de|del|para|sobre)\s+(.+)$", bajo,
-                  re.IGNORECASE)
-    if m:
-        return m.group(1).strip(" .,;:!?")
-    m = re.search(r"\b(?:de|del|para|sobre)\s+(.+?)\s+\bmcp\b", bajo,
-                  re.IGNORECASE)
-    if m:
-        return m.group(1).strip(" .,;:!?")
-    return ""
-
+    bajo = str(texto or "").strip()
+    fin = (r"(?=\s+(?:y|e|para|que|dime|indica|muestra|busca|"
+           r"donde|d[o?]nde|cu[a?]l|versi[o?]n)\b|[,.;!?]|$)")
+    m = re.search(
+        r"\bmcp\b\s+(?:de|del|para|sobre)\s+(.+?)" + fin,
+        bajo, re.IGNORECASE)
+    if not m:
+        m = re.search(
+            r"\b(?:de|del|para|sobre)\s+(.+?)\s+\bmcp\b",
+            bajo, re.IGNORECASE)
+    termino = m.group(1).strip(" .,;:!?\"'") if m else ""
+    termino = re.sub(r"\s+", " ", termino).strip()
+    return termino[:60]
 
 def _confirmar(permiso_cb, accion, detalles):
     if permiso_cb:

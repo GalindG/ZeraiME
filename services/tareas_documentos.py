@@ -98,6 +98,17 @@ def _limpiar_tema(texto):
 
 def _extraer_tema(mensaje):
     texto = str(mensaje or "").strip()
+    m = re.search(
+        r"\binvestigaci[oó]n\s+(?:de|del|sobre)\s+(.+?)"
+        r"(?=\s+(?:en\s+(?:un\s+|una\s+|el\s+|la\s+)?pdf\b|"
+        r"y\s+(?:pon|ponlo|ponla|guarda|guardar|crea|crear|haz|hacer|"
+        r"manda|enviar|env[ií]a|necesito|quiero)\b)|"
+        r"\s+(?:porfa|por\s+favor)\b|[.,;!?]|$)",
+        texto, re.IGNORECASE | re.DOTALL)
+    if m:
+        tema = _limpiar_tema(m.group(1))
+        if tema:
+            return tema
     m = re.search(r"\b(?:sobre|acerca\s+de)\s+(.+)$", texto, re.IGNORECASE | re.DOTALL)
     if m:
         tema = _limpiar_tema(m.group(1))

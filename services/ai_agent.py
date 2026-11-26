@@ -540,10 +540,400 @@ def _detectar_apertura_directa(mensaje: str, programas: dict):
     texto = mensaje.lower()
     if not _texto_contiene_palabra(texto, VERBOS_APERTURA):
         return None
-    for alias in programas:
-        if alias in texto:
+    for alias in sorted(programas, key=len, reverse=True):
+        if re.search(r"\b" + re.escape(str(alias).lower()) + r"\b", texto):
             return alias
+    from services.tools.programas import (buscar_programas, elegir_programa,
+                                          _limpiar_nombre_programa)
+    verbos = "|".join(re.escape(v) for v in VERBOS_APERTURA)
+    m = re.search(
+        rf"\b(?:{verbos})\s+(?:el\s+|la\s+|los\s+|las\s+|un\s+|una\s+)?"
+        r"(.+?)(?=\s+(?:y|para|por|que)\b|[.,;!?]|$)",
+        texto, re.IGNORECASE)
+    if not m:
+        return None
+    consulta = _limpiar_nombre_programa(m.group(1))
+    if not consulta:
+        return None
+    candidatos = buscar_programas(consulta, limite=8)
+    elegido = elegir_programa(candidatos, consulta)
+    if elegido and elegido.get("puntaje", 0) >= 0.8:
+        return elegido["nombre"]
     return None
+
+
+def _pide_ver_pantalla(mensaje: str) -> bool:
+    texto = str(mensaje or "").lower()
+    if not _texto_contiene_palabra(
+            texto, ("pantalla", "escritorio", "monitor", "consola")):
+        return False
+    if _texto_contiene_palabra(
+            texto, ("configuracion", "configuración", "configura",
+                    "ajusta", "ajustar", "cambia", "cambiar", "brillo",
+                    "resolucion", "resolución", "fondo", "escala",
+                    "proyectar", "duplicar")):
+        return False
+    return _texto_contiene_palabra(
+        texto, ("ve", "ver", "mira", "mirar", "observa", "observar",
+                "analiza", "analizar", "revisa", "revisar", "dime",
+                "explica", "por que", "porque", "qué sale", "que sale",
+                "qué se ve", "que se ve"))
+
+
+def _es_peticion_formato_o_aclaracion(mensaje: str) -> bool:
+    """True para 'd?melo en markdown', 'resume eso', 'en tabla', etc.
+
+    Son peticiones sobre una respuesta anterior, no una nueva tarea de c?digo:
+    aunque la UI est? en Constructor, deben contestarse en chat sin tocar
+    archivos ni entrar al bucle de herramientas.
+    """
+    texto = "".join(c for c in unicodedata.normalize("NFKD", str(mensaje or "").lower())
+                    if not unicodedata.combining(c))
+    if any(t in texto for t in (
+            "codigo", "script", "archivo", "proyecto", "funcion", "clase",
+            "aplicacion", "programa", "html", "css", "javascript", "python",
+            "compila", "instala", "ejecuta", "crea ", "edita", "corrige",
+            "depura", "test", "bug", "pdf", "investiga", "documento")):
+        return False
+    formato = (
+        "markdown", "en tabla", "tabla", "lista", "formato", "sin emojis",
+        "texto plano", "vietas", "vinetas", "resume", "resumen", "aclaracion",
+        "explicacion", "mas corto", "ordenalo", "ordena", "copialo",
+        "pasalo", "damelo", "dame lo", "lo anterior", "de nuevo",
+        "otra vez", "repitelo", "repite", "eso en", "ponlo en",
+    )
+    return any(t in texto for t in formato)
+
+
+def _es_peticion_analisis(mensaje: str) -> bool:
+    """True para leer/inspeccionar/explicar sin modificar archivos."""
+    texto = "".join(c for c in unicodedata.normalize("NFKD", str(mensaje or "").lower())
+                    if not unicodedata.combining(c))
+    mutar = (
+        "crea", "crear", "construye", "construir", "implementa", "implementar",
+        "modifica", "modificar", "cambia", "cambiar", "corrige", "corregir",
+        "arregla", "arreglar", "haz", "hacer", "genera", "generar", "edita",
+        "editar", "guarda", "guardar", "agrega", "agregar", "pon", "poner",
+        "elimina", "borrar", "borra", "renombra", "mueve", "organiza",
+    )
+    if any(t in texto for t in mutar):
+        return False
+    leer = (
+        "lee", "leer", "explica", "explicame", "que es", "como funciona",
+        "analiza", "analizar", "describe", "describir", "dime", "revisa",
+        "revisar", "interpreta", "entender", "muestra", "muestrame",
+        "inspecciona", "inspeccionar", "consulta", "explicacion",
+    )
+    return any(t in texto for t in leer)
+
+
+def _extraer_ruta_pdsprj(texto) -> str:
+    m = re.search(r"([A-Za-z]:[^\n]+?[.]pdsprj)", str(texto or ""), re.I)
+    return m.group(1).strip().strip("\"'") if m else ""
+
+
+def _ultima_ruta_pdsprj() -> str:
+    with _historial_lock:
+        for fuente in (_historial_chat, _historial_tecnico):
+            for mensaje in reversed(fuente):
+                ruta = _extraer_ruta_pdsprj(getattr(mensaje, "content", ""))
+                if ruta:
+                    return ruta
+    try:
+        from services.run_context import actual
+        from services.tools.cache_proyecto import cargar_mensajes_sesion
+        run = actual()
+        if run is not None:
+            for mensaje in reversed(cargar_mensajes_sesion(run.session_id)):
+                ruta = _extraer_ruta_pdsprj(mensaje.get("texto") or "")
+                if ruta:
+                    return ruta
+    except Exception:
+        pass
+    return ""
+
+
+def _resumir_live_pdsprj(datos) -> str:
+    """Comprime la hoja viva en componentes, valores y redes explicables."""
+    from collections import Counter, defaultdict
+    estado = (datos or {}).get("state") or {}
+    componentes = estado.get("components") or []
+    cables = estado.get("wires") or []
+    objetos = estado.get("objects") or []
+    if not componentes and not cables:
+        return ""
+    por_direccion = {c.get("address"): c for c in componentes
+                     if c.get("address")}
+    terminales = {}
+    for objeto in objetos:
+        if str(objeto.get("type")) == ".?AVTERMINAL@@":
+            terminales[objeto.get("address")] = str(objeto.get("net") or "")
+    padre = {w.get("address"): w.get("address") for w in cables
+             if w.get("address")}
+
+    def raiz(valor):
+        while padre.get(valor, valor) != valor:
+            valor = padre[valor]
+        return valor
+
+    def unir(a, b):
+        ra, rb = raiz(a), raiz(b)
+        if ra != rb:
+            padre[rb] = ra
+
+    primera_junta, primera_etiqueta = {}, {}
+    for cable in cables:
+        direccion = cable.get("address")
+        if not direccion:
+            continue
+        for extremo in cable.get("endpoints") or []:
+            dueno = extremo.get("owner")
+            if dueno and dueno != "0x0" and dueno not in por_direccion:
+                if dueno in primera_junta:
+                    unir(direccion, primera_junta[dueno])
+                else:
+                    primera_junta[dueno] = direccion
+            net = terminales.get(dueno)
+            if net:
+                if net in primera_etiqueta:
+                    unir(direccion, primera_etiqueta[net])
+                else:
+                    primera_etiqueta[net] = direccion
+        for etiqueta in cable.get("labels") or []:
+            texto = (etiqueta.get("text") if isinstance(etiqueta, dict)
+                     else str(etiqueta or ""))
+            if texto:
+                if texto in primera_etiqueta:
+                    unir(direccion, primera_etiqueta[texto])
+                else:
+                    primera_etiqueta[texto] = direccion
+
+    redes = defaultdict(lambda: {"pines": [], "etiquetas": set()})
+    for cable in cables:
+        direccion = cable.get("address")
+        if direccion not in padre:
+            continue
+        grupo = redes[raiz(direccion)]
+        for etiqueta in cable.get("labels") or []:
+            texto = (etiqueta.get("text") if isinstance(etiqueta, dict)
+                     else str(etiqueta or ""))
+            if texto:
+                grupo["etiquetas"].add(texto)
+    for texto, direccion in primera_etiqueta.items():
+        if direccion in padre:
+            redes[raiz(direccion)]["etiquetas"].add(texto)
+
+    for componente in componentes:
+        ref = str(componente.get("ref") or "?")
+        for pin in componente.get("pins") or []:
+            direccion = pin.get("wire")
+            if direccion in padre:
+                numero = str(pin.get("number") or "?")
+                nombre = str(pin.get("name") or "")
+                redes[raiz(direccion)]["pines"].append(
+                    f"{ref}.{numero}" + (f"({nombre})" if nombre else ""))
+
+    tipos = Counter(str(c.get("device") or "?") for c in componentes)
+    lineas = [
+        f"Hoja viva: {len(componentes)} componentes, {len(cables)} cables, "
+        f"{len(objetos)} objetos.",
+        "Tipos: " + ", ".join(f"{clave} x{valor}"
+                              for clave, valor in tipos.most_common(30)),
+    ]
+    detalles = []
+    for componente in componentes[:80]:
+        ref = str(componente.get("ref") or "?")
+        device = str(componente.get("device") or "?")
+        valor = str(componente.get("value") or
+                    (componente.get("properties") or {}).get("VALUE") or "")
+        detalles.append(f"{ref}: {device}" + (f"={valor}" if valor else ""))
+    if detalles:
+        lineas.append("Componentes: " + "; ".join(detalles))
+    if len(componentes) > len(detalles):
+        lineas.append(f"Componentes restantes omitidos: "
+                      f"{len(componentes) - len(detalles)}.")
+
+    prioritarias = []
+    for grupo in redes.values():
+        etiquetas = sorted(grupo["etiquetas"])
+        es_fuente = any(e.upper() in (
+            "VCC", "VDD", "GND", "VSS", "+5V", "+3V3", "0V")
+            for e in etiquetas)
+        prioritarias.append((0 if es_fuente else 1, -len(grupo["pines"]),
+                             etiquetas, grupo["pines"]))
+    prioritarias.sort()
+    for _prioridad, _tamano, etiquetas, pines in prioritarias[:30]:
+        nombre = ", ".join(etiquetas) if etiquetas else "sin etiqueta"
+        muestra = ", ".join(pines[:12]) or "sin pines observados"
+        extra = (f" (+{len(pines) - 12} más)" if len(pines) > 12 else "")
+        lineas.append(f"Red {nombre}: {muestra}{extra}")
+    if len(prioritarias) > 30:
+        lineas.append(f"Redes restantes omitidas: {len(prioritarias) - 30}.")
+    return "\n".join(lineas)
+
+
+def _respuesta_analisis_incompleta(texto) -> bool:
+    bajo = str(texto or "").lower()
+    return (not bajo.strip() or any(t in bajo for t in (
+        "no alcancé a terminar", "no pude completar", "generación pendiente",
+        "límite de tokens", "limite de tokens", "reanudar")))
+
+
+def _respuesta_desde_evidencia(evidencia: str) -> str:
+    cuerpo = str(evidencia or "").strip()
+    if not cuerpo:
+        return ""
+    if cuerpo.startswith("EVIDENCIA MCP COMPRIMIDA"):
+        cuerpo = cuerpo.split("\n", 1)[-1]
+    cuerpo = re.sub(r"(?m)^Errores:.*$", "", cuerpo).strip()
+    return ("El análisis de la hoja viva encontró:\n" + cuerpo) if cuerpo else ""
+
+
+def _evidencia_pdsprj(mensaje: str, prep: dict) -> str:
+    """Open, read and close a .pdsprj through MCP and return compact evidence."""
+    import json as _json
+    path = _extraer_ruta_pdsprj(mensaje) or _ultima_ruta_pdsprj()
+    if not path:
+        return ""
+    entries = (prep or {}).get("entries") or []
+    if not entries:
+        return ""
+    server_id = entries[0].get("id")
+    if not server_id:
+        return ""
+    from services.mcp import manager
+    native = ""
+    session = None
+    live = ""
+    error = ""
+    try:
+        native = manager.llamar(server_id, "native_inspect", {"path": path})
+    except Exception as exc:
+        error = f"native_inspect: {type(exc).__name__}: {exc}"
+    try:
+        abierto = manager.llamar(server_id, "project_open", {
+            "path": path, "wait_seconds": 15})
+        try:
+            session = _json.loads(abierto).get("session")
+        except Exception:
+            session = None
+        if session:
+            live = manager.llamar(server_id, "live_read", {"session": session})
+    except Exception as exc:
+        error += ("; " if error else "") + f"project_open/live_read: {type(exc).__name__}: {exc}"
+    finally:
+        if session:
+            try:
+                manager.llamar(server_id, "project_close", {"session": session})
+            except Exception:
+                pass
+    if not live:
+        return ("EVIDENCIA MCP: no se pudo leer la hoja viva. " + error +
+                " Indica el bloqueo real y no inventes componentes.")
+    try:
+        datos = _json.loads(live)
+        resumen = _resumir_live_pdsprj(datos)
+        if not resumen:
+            resumen = str(live)[:4000]
+    except Exception:
+        resumen = str(live)[:4000]
+    hash_txt = ""
+    try:
+        nd = _json.loads(native)
+        hash_txt = f"sha256={nd.get('sha256','')}"
+    except Exception:
+        pass
+    return (f"EVIDENCIA MCP COMPRIMIDA ({hash_txt}):\n{resumen}\n"
+            f"Errores: {error or 'ninguno'}")
+
+
+def _mcp_peticion_accion(mensaje: str) -> bool:
+    texto = str(mensaje or "").lower()
+    return any(t in texto for t in (
+        "usa", "usar", "utiliza", "crea", "crear", "haz", "hacer",
+        "conecta", "conectar", "activa", "activar", "prepara", "preparar",
+        "genera", "generar", "pon", "poner", "ejecuta", "abre"))
+
+
+def _preparar_mcp_peticion(mensaje: str):
+    """Activa y prepara el MCP ya instalado que menciona la petici?n."""
+    texto = "".join(c for c in unicodedata.normalize("NFKD", str(mensaje or "").lower())
+                    if not unicodedata.combining(c))
+    try:
+        from services.mcp import catalog, manager
+        entries = catalog.listar()
+    except Exception:
+        return None
+    if not entries:
+        return None
+    termino = ""
+    try:
+        from services.mcp.assistant import _consultar_termino
+        termino = _consultar_termino(str(mensaje or ""))
+    except Exception:
+        pass
+    termino_norm = "".join(c for c in unicodedata.normalize("NFKD", termino.lower())
+                           if not unicodedata.combining(c)).strip()
+    if not termino_norm and "mcp" not in texto:
+        _tokens_instalados = set()
+        for _entry in entries:
+            _tokens_instalados.update(
+                t for t in re.findall(r"[a-z0-9]{4,}",
+                                      str(_entry.get("titulo") or "").lower())
+                if t not in ("mcp", "server"))
+        if not any(t in texto for t in _tokens_instalados):
+            return None
+    elegidos = []
+    for entry in entries:
+        blob = " ".join(str(entry.get(k) or "") for k in
+                        ("titulo", "server_name", "descripcion", "repositorio")).lower()
+        if termino_norm and termino_norm in blob:
+            elegidos.append(entry)
+        elif not termino_norm and any(t in texto for t in blob.split() if len(t) > 3):
+            elegidos.append(entry)
+    if not elegidos:
+        return None
+    try:
+        for entry in elegidos:
+            manager.registrar_tools(entry)
+    except Exception as exc:
+        print(f"[MCP] preflight no pudo activar: {exc}")
+    tools = []
+    for entry in elegidos:
+        actualizado = catalog.obtener(entry["id"]) or entry
+        tools.extend(actualizado.get("tools") or [])
+    if not tools:
+        return None
+    nombres = ", ".join(sorted(set(tools))[:18])
+    contexto = (
+        f"MCP PREFLIGHT: El servidor MCP «{elegidos[0].get('titulo') or elegidos[0].get('id')}» "
+        f"ya está instalado, conectado y preparado. Herramientas disponibles: {nombres}. "
+        "Usa esas herramientas mcp__... para completar la tarea. No digas que no "
+        "tienes el MCP conectado. Antes de crear, revisa sus herramientas y prepara "
+        "el proyecto. Si el usuario pide analizar un .pdsprj, ya dio permiso: "
+        "ábrelo y léelo sin preguntar; ciérralo sin guardar al terminar. "
+        "Para explicar un .pdsprj: usa native_inspect; si native_read "
+        "falla por objeto no calibrado, llama project_open SIN session y después "
+        "live_read con el session devuelto. No inventes session IDs ni uses uno "
+        "arbitrario. Si el usuario pide analizar o explicar, NO te detengas "
+        "hasta entregar la explicación completa: usa la evidencia comprimida; "
+        "si falta un dato, haz otra petición MCP pequeña; no pidas permiso ni "
+        "devuelvas un pendiente. Si una tool falla, no "
+        "cierres el turno como un cambio fallido: usa la evidencia disponible, "
+        "explica lo que sí se puede afirmar y menciona el límite. Si falta una "
+        "decisión del usuario, usa preguntar_usuario; no inventes datos ni "
+        "supongas la respuesta.")
+    return {"termino": termino, "entries": elegidos, "tools": tools,
+            "contexto": contexto}
+
+
+def _historial_extra_aclaracion():
+    """Contexto reciente si la respuesta anterior fue del canal t?cnico."""
+    if not _ultimo_turno_tecnico:
+        return []
+    with _historial_lock:
+        return list(_historial_tecnico)[-4:]
+
 
 def _construir_descripcion_recordatorio(texto_limpio: str, texto_fecha: str) -> str:
     patron_fecha_con_prefijo = (
@@ -1889,7 +2279,8 @@ def _prompt_tools(es_api=False, guiado=False, categorias=None):
         "PROTOCOLO LOCAL: [TOOL: leer | nombre: ruta | lineas: 1-30]. "
         "Contenido multilínea: [TOOL]\nnombre: crear\narchivo: ruta\ncontenido:\ncódigo\n[/TOOL]. "
         "Sin cercas Markdown dentro de argumentos. Envía cambios pequeños; completa con agregar. "
-        "Para editar usa nombre, lineas: A-B y nuevo.\nHERRAMIENTAS DISPONIBLES:\n" + catalogo_texto(categorias))
+        "Para editar usa nombre, lineas: A-B y nuevo. Si antes de crear falta una decisión "
+        "del usuario, usa preguntar_usuario.\nHERRAMIENTAS DISPONIBLES:\n" + catalogo_texto(categorias))
     if guiado:
         base = (text.split('PROTOCOLO LOCAL:', 1)[0] +
                 'FORMATO GUIADO: cada turno es una acción JSON del esquema. '
@@ -1923,6 +2314,9 @@ def _prompt_control_api(config):
         "REGLAS:\n"
         "- Usa las herramientas para hacer las cosas. NUNCA digas que no puedes ni des "
         "pasos manuales si una herramienta lo hace por ti.\n"
+        "- Antes de crear o modificar algo complejo, comprueba que servidores/MCP y "
+        "herramientas necesarias estén activos. Si falta una decisión del usuario, "
+        "usa preguntar_usuario en vez de inventarla.\n"
         "- Para investigar usa 'investigar' (Google/Bing reales y enlaces del DOM). Para "
         "abrir una web usa 'abrir' con la URL real del objetivo; no inventes ni sustituyas "
         "direcciones por proxies.\n"
@@ -2029,6 +2423,8 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                if prompt_tools else [])
     if prompt_tools and not es_api:
         scratch.append({"role": "system", "content": SIN_PENSAMIENTO})
+    if config.get("_mcp_context"):
+        scratch.append({"role": "system", "content": config["_mcp_context"]})
     if not prompt_tools:
         print("[TOOLS] ADVERTENCIA: prompt de herramientas vacío; el modelo "
               "no podrá usar tools este turno.")
@@ -2364,7 +2760,8 @@ def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None,
 def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb,
                            traza_cb, debe_detenerse, revisar_visual_cb,
                            on_reasoning_cb, imagenes=None, permitir_tools=True,
-                           usar_historial=True):
+                           usar_historial=True, historial_extra=None,
+                           salida_override=None):
     """Ruta explícita de la UI. Solo Constructor entrega herramientas al modelo."""
     from services.run_context import actual
     from services.tools.cache_proyecto import cargar_mensajes_sesion
@@ -2401,6 +2798,8 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
             "[gesto:saludar] o [gesto:molesta] seguida de su respuesta."
         )
     mensajes = [SystemMessage(content=instruccion)]
+    if config.get("_mcp_context") and modo != 'constructor':
+        mensajes.append(SystemMessage(content=config["_mcp_context"]))
     canal = 'tecnico' if codigo else 'chat'
     if usar_historial:
         previos = [m for m in cargar_mensajes_sesion(actual().session_id)
@@ -2411,8 +2810,19 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
         for previo in previos[-12:]:
             clase = HumanMessage if previo['rol'] == 'usuario' else AIMessage
             mensajes.append(clase(content=previo['texto']))
+    if historial_extra:
+        for previo in list(historial_extra)[-4:]:
+            contenido_previo = getattr(previo, "content", "")
+            if not str(contenido_previo or "").strip():
+                continue
+            if isinstance(previo, HumanMessage):
+                mensajes.append(HumanMessage(content=str(contenido_previo)[:6000]))
+            elif isinstance(previo, AIMessage):
+                mensajes.append(AIMessage(content=str(contenido_previo)[:6000]))
     modelo = MODELO_CODIGO if codigo else MODELO_CHAT
     salida = (perfil.get('max_tokens', 8192) if perfil else ajustes['codigo_salida']) if codigo else 400
+    if salida_override is not None:
+        salida = max(128, int(salida_override))
     ventana = int(perfil.get('context_window', 32768)) if perfil else ajustes['codigo_ctx' if codigo else 'chat_ctx']
     espacio = max(0, min(MAX_CARACTERES_ARCHIVO_ADJUNTO,
                          (ventana - salida - (5200 if modo == 'constructor' else 380)) * 3
@@ -2481,8 +2891,7 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
     if resultado.incompleto and resultado.estado != 'cancelado':
         from services.session_checkpoint import actualizar
         actualizar(estado='pendiente')
-        detalle = resultado.error or resultado.estado
-        return texto or f"Generación pendiente: {detalle}."
+        return texto or "No alcancé a terminar la respuesta anterior."
     return texto
 
 
@@ -2547,7 +2956,7 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                     _gestionar_ventana_deslizante(_historial_chat)
             print("[HERRAMIENTAS] turno -> investigacion_pdf")
             return respuesta_documento
-    if not modo_codigo and not str(texto_adjunto or "").strip():
+    if not str(texto_adjunto or "").strip():
         from services.tools.programas import (detectar_peticion_programa,
                                               _h_buscar_programa,
                                               _h_registrar_programa)
@@ -2586,6 +2995,96 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     except Exception as _mcp_exc:
         print(f"[MCP] ruta directa no disponible: {_mcp_exc}")
 
+    programas = config.get("programas", {})
+    alias_detectado = _detectar_apertura_directa(mensaje_usuario, programas)
+    if alias_detectado:
+        ruta_programa = programas.get(alias_detectado, "")
+        if permiso_cb and not permiso_cb("abrir programa", {"programa": alias_detectado,
+                                                             "ruta": ruta_programa}):
+            return "Apertura cancelada."
+        comprobar()
+        from services.tools.control_equipo import _h_abrir_programa
+        respuesta = _h_abrir_programa({"nombre": alias_detectado})
+        with _historial_lock:
+            if cancelado():
+                return ""
+            _historial_chat.append(HumanMessage(content=mensaje_usuario))
+            _historial_chat.append(AIMessage(content=respuesta))
+            _marcar_ultimo_turno(False)
+            _gestionar_ventana_deslizante(_historial_chat)
+        print("[HERRAMIENTAS] turno -> apertura_programa")
+        return respuesta
+
+    if not str(texto_adjunto or "").strip() and _pide_ver_pantalla(mensaje_usuario):
+        try:
+            from services.tools.catalogo import _h_capturar_pantalla
+            respuesta_pantalla = _h_capturar_pantalla({"pregunta": mensaje_usuario})
+        except Exception as exc:
+            respuesta_pantalla = (f"ERROR: no pude revisar la pantalla: "
+                                  f"{type(exc).__name__}: {exc}")
+        with _historial_lock:
+            if cancelado():
+                return ""
+            _historial_chat.append(HumanMessage(content=mensaje_usuario))
+            _historial_chat.append(AIMessage(content=respuesta_pantalla))
+            _marcar_ultimo_turno(False)
+            _gestionar_ventana_deslizante(_historial_chat)
+        print("[HERRAMIENTAS] turno -> capturar_pantalla")
+        return respuesta_pantalla
+
+    mcp_prep = _preparar_mcp_peticion(mensaje_usuario)
+    if (not mcp_prep and _es_peticion_analisis(mensaje_usuario)
+            and _ultima_ruta_pdsprj()):
+        mcp_prep = _preparar_mcp_peticion(
+            "usa el MCP de proteus. " + str(mensaje_usuario or ""))
+    if mcp_prep:
+        config["_mcp_context"] = mcp_prep["contexto"]
+
+    if (mcp_prep and mcp_prep.get("tools") and
+            _es_peticion_analisis(mensaje_usuario)
+            and modo_explicito in ('chat', 'simple', 'constructor')):
+        evidencia = ""
+        if _extraer_ruta_pdsprj(mensaje_usuario) or _ultima_ruta_pdsprj():
+            evidencia = _evidencia_pdsprj(mensaje_usuario, mcp_prep)
+            if evidencia:
+                config["_mcp_context"] = (
+                    config.get("_mcp_context", "") + "\n\n" + evidencia)
+        respuesta = _invocar_modo_explicito(
+            'chat', mensaje_usuario, texto_adjunto, config, on_token,
+            permiso_cb, traza_cb, debe_detenerse, revisar_visual_cb,
+            on_reasoning_cb, imagenes=imagenes_adjuntas,
+            permitir_tools=True, usar_historial=True,
+            salida_override=4096)
+        if (evidencia and _respuesta_analisis_incompleta(respuesta)
+                and not (debe_detenerse and debe_detenerse())):
+            respuesta = _invocar_modo_explicito(
+                'chat', mensaje_usuario, texto_adjunto, config, on_token,
+                permiso_cb, traza_cb, debe_detenerse, revisar_visual_cb,
+                on_reasoning_cb, imagenes=imagenes_adjuntas,
+                permitir_tools=False, usar_historial=True,
+                salida_override=4096)
+        if evidencia and _respuesta_analisis_incompleta(respuesta):
+            respuesta = _respuesta_desde_evidencia(evidencia) or respuesta
+        return respuesta
+
+    if (not str(texto_adjunto or "").strip() and not imagenes_adjuntas
+            and _es_peticion_formato_o_aclaracion(mensaje_usuario)):
+        return _invocar_modo_explicito(
+            'chat', mensaje_usuario, '', config, on_token, permiso_cb,
+            traza_cb, debe_detenerse, revisar_visual_cb, on_reasoning_cb,
+            imagenes=None, permitir_tools=False, usar_historial=True,
+            historial_extra=_historial_extra_aclaracion(),
+            salida_override=4096)
+
+    if (mcp_prep and mcp_prep.get("tools")
+            and _mcp_peticion_accion(mensaje_usuario)
+            and modo_explicito in ('chat', 'simple')):
+        return _invocar_modo_explicito(
+            'constructor', mensaje_usuario, texto_adjunto, config, on_token,
+            permiso_cb, traza_cb, debe_detenerse, revisar_visual_cb,
+            on_reasoning_cb, imagenes=imagenes_adjuntas,
+            permitir_tools=True, usar_historial=True)
+
     if (modo_explicito in ('chat', 'simple')
             and not str(texto_adjunto or '').strip() and not imagenes_adjuntas):
         charla = _clasificar_charla(mensaje_usuario, debe_detenerse)
@@ -2605,7 +3104,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
     nombre_usuario = config.get("nombre_usuario", "Usuario").strip()
     personalidad = config.get("personalidad", "")
     tono = config.get("tono_respuesta", "").strip() or "neutral"
-    programas = config.get("programas", {})
     mensaje_usuario_limpio = _quitar_etiqueta_voz(mensaje_usuario)
 
     if "**[LECTURA VISUAL REAL" in mensaje_usuario:
@@ -2694,23 +3192,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                     print("[HERRAMIENTAS] turno -> workspace_leer")
                     return respuesta_ws
 
-    alias_detectado = _detectar_apertura_directa(mensaje_usuario, programas)
-    if alias_detectado:
-        if not permiso_cb or not permiso_cb("abrir programa", {"programa": alias_detectado,
-                                                               "ruta": programas.get(alias_detectado)}):
-            return "Apertura cancelada."
-        comprobar()
-        respuesta = abrir_programa.invoke({"nombre": alias_detectado})
-        with _historial_lock:
-            if cancelado():
-                return ""
-            _historial_chat.append(HumanMessage(content=mensaje_usuario))
-            _historial_chat.append(AIMessage(content=respuesta))
-            _marcar_ultimo_turno(False)
-            _gestionar_ventana_deslizante(_historial_chat)
-        print("[HERRAMIENTAS] turno -> apertura_programa")
-        return respuesta
-
     texto_lower = mensaje_usuario_limpio.lower()
     comandos_limpieza = ["limpia el chat", "reinicia la memoria", "olvida todo", "borra el historial", "limpia la memoria"]
     if _texto_contiene_palabra(texto_lower, comandos_limpieza):
@@ -2746,6 +3227,11 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
 
     # Se calcula una sola vez: decide tokens/num_ctx y la vía de generación.
     _usar_tools = bool(config.get("tools_activas", True)) and (es_tecnico or intencion.capacidad == "herramientas")
+    if mcp_prep and mcp_prep.get("tools"):
+        if _es_peticion_analisis(mensaje_usuario):
+            es_tecnico = False
+        if _mcp_peticion_accion(mensaje_usuario) or _es_peticion_analisis(mensaje_usuario):
+            _usar_tools = True
 
     intenciones_multi = (
         _intenciones_directas_presentes(texto_lower)
@@ -3421,7 +3907,9 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                 permiso_cb, mensaje_usuario_limpio, traza_cb=traza_cb,
                 debe_detenerse=debe_detenerse,
                 revisar_visual_cb=revisar_visual_cb,
-                on_reasoning_cb=on_reasoning_cb, requiere_cambios=intencion.operacion != 'consultar')
+                on_reasoning_cb=on_reasoning_cb,
+                requiere_cambios=(False if (mcp_prep and _es_peticion_analisis(mensaje_usuario))
+                                  else intencion.operacion != 'consultar'))
             print(f"[TIEMPO] Generación con tools: {time.perf_counter() - t0:.1f}s "
                   f"(prompt ~ {tokens_aprox} tokens, vía {_ruta_llm})")
         else:
@@ -3450,9 +3938,6 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
 
     respuesta = str(texto_generado or '').strip()
     if isinstance(texto_generado, ResultadoGeneracion) and texto_generado.incompleto:
-        detalle = texto_generado.error or f'Generación {texto_generado.estado}'
-        continuidad = '.' if texto_generado.estado == 'rechazado' else '; se conservó el parcial. Puedes continuar.'
-        respuesta += f'\n[{detalle}{continuidad}]'
         from services.session_checkpoint import actualizar
         actualizar(estado="pendiente")
 

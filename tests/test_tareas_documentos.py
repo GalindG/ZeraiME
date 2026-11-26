@@ -37,6 +37,17 @@ class DeteccionTests(unittest.TestCase):
             "averigua sobre la luna y necesito un pdf")
         self.assertEqual(tarea["tema"], "la luna")
 
+    def test_detecta_investigacion_de_tema_antes_de_pdf(self):
+        for mensaje in (
+                "Hazme una investigaci\u00f3n de Umamusume en un pdf y ponlo en mi escritorio",
+                "Hazme una investigacion de Umamusume en un pdf y ponlo en mi escritorio",
+                "Prepara una investigaci\u00f3n sobre Umamusume en un PDF y gu\u00e1rdalo en el escritorio"):
+            with self.subTest(mensaje=mensaje):
+                tarea = td.detectar_tarea_investigacion_pdf(mensaje)
+                self.assertIsNotNone(tarea)
+                self.assertEqual(tarea["tema"], "Umamusume")
+                self.assertTrue(tarea["escritorio"])
+
     def test_detecta_reanudacion_de_plan_pendiente(self):
         plan = {"items": [
             {"texto": "Investigar sobre Zelda Ocarina of Time"},
@@ -519,6 +530,25 @@ class EjecucionTests(unittest.TestCase):
             self.assertEqual(respuesta, "PDF OK")
             ejecutar.assert_called_once()
             modo.assert_not_called()
+
+    def test_investigacion_de_tema_antes_de_pdf_llega_al_pipeline(self):
+        from services import ai_agent
+        with patch.object(
+                ai_agent, "cargar_configuracion",
+                return_value={"_interaccion": "chat", "programas": {}}), \
+                patch.object(td, "ejecutar_investigacion_pdf",
+                             return_value="PDF OK") as ejecutar, \
+                patch.object(ai_agent, "_invocar_modo_explicito") as modo:
+            respuesta = ai_agent.invocar_ia.__wrapped__(
+                "Hazme una investigaci\u00f3n de Umamusume en un pdf y "
+                "ponlo en mi escritorio",
+                modo_codigo=False)
+        self.assertEqual(respuesta, "PDF OK")
+        ejecutar.assert_called_once()
+        tarea = ejecutar.call_args.args[0]
+        self.assertEqual(tarea["tema"], "Umamusume")
+        self.assertTrue(tarea["escritorio"])
+        modo.assert_not_called()
 
     def test_invocar_ia_crea_documento_de_imagen_sin_pedir_ruta(self):
         from services import ai_agent

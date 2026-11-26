@@ -105,6 +105,8 @@ class MenuMcpTests(TestCase):
                   DialogoArchivos(), DialogoOffice(), DialogoPDF(),
                   DialogoEditarLatex()):
             self.assertTrue(d.windowTitle())
+            self.assertIn("#f3fbff", d.styleSheet())
+            self.assertIn("#f4fcff", d.styleSheet())
             if isinstance(d, DialogoDocumento):
                 self.assertTrue(d.titulo_doc.placeholderText().startswith("T") and d.titulo_doc.placeholderText().endswith("tulo"))
                 self.assertIn("Introducci", d.contenido.toPlainText())

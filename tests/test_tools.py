@@ -2313,6 +2313,17 @@ class CompletitudTests(TestCase):
         problemas = self.mod._puerta_de_calidad(["d.js"], tr, 1)
         self.assertTrue(any("VACÍA" in p for p in problemas), problemas)
 
+    def test_sesion_no_mezcla_html_en_tarea_ps1(self):
+        self.assertEqual(
+            self.mod._lista_proyecto_actual(
+                ["registro_universal.ps1"], ["Viejo.html", "Factura.html"]),
+            ["registro_universal.ps1"])
+        self.assertEqual(
+            self.mod._lista_proyecto_actual(
+                ["main.py"], ["helper.py", "Viejo.html"]),
+            ["main.py", "helper.py"])
+
+
 class TodoterrenoTests(TestCase):
     @classmethod
     def setUpClass(cls):

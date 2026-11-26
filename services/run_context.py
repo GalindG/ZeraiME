@@ -20,14 +20,16 @@ class RunContext:
     run_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     started: float = field(default_factory=time.time)
     cancel_event: threading.Event = field(default_factory=threading.Event, compare=False)
+    pregunta_cb: object = field(default=None, compare=False)
 
     @classmethod
-    def crear(cls, session_id, workspace, config):
+    def crear(cls, session_id, workspace, config, pregunta_cb=None):
         snapshot = dict(config)
         if '_proveedores' not in snapshot:
             from model.provider_config import obtener_config_api
             snapshot['_proveedores'] = {role: obtener_config_api(role) for role in ('chat', 'codigo', 'vision')}
-        return cls(str(session_id), str(Path(workspace).resolve()), json.dumps(snapshot, ensure_ascii=False))
+        return cls(str(session_id), str(Path(workspace).resolve()),
+                   json.dumps(snapshot, ensure_ascii=False), pregunta_cb=pregunta_cb)
 
     @property
     def config(self):

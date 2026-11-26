@@ -85,6 +85,37 @@ class QtCompactoTests(TestCase):
         z.quick_show(anclado=True)
         self.assertEqual(z.quick_entrada.toPlainText(), "Uno\nDos")
 
+    def test_preguntar_desde_el_avatar_abre_al_lado_y_deja_el_cuadro_fijo(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QPushButton
+
+        z = self.z
+        z.avatar.detener_caminata()
+        z._alternar_menu_burbuja()
+        preguntar = next(boton for boton in z.burbuja_menu.findChildren(QPushButton)
+                         if boton.text() == "Preguntar")
+        z.burbuja_entrada.setPlainText("Borrador del avatar")
+        junto_al_sprite = z._junto_avatar(usar_sprite=True)
+
+        with patch.object(z.avatar, "caminar_hasta", wraps=z.avatar.caminar_hasta) as caminar:
+            QTest.mouseClick(preguntar, Qt.LeftButton)
+            self.assertTrue(z.quick.isVisible())
+            self.assertEqual(z.quick_entrada.toPlainText(), "Borrador del avatar")
+            posicion = z.quick.pos()
+            self.assertEqual((posicion.x(), posicion.y()), junto_al_sprite)
+            z.avatar.move(z.avatar.x() - 75, z.avatar.y() + 30)
+            self.assertNotEqual((posicion.x(), posicion.y()), z._junto_avatar(usar_sprite=True))
+            QTest.qWait(350)
+            self.assertEqual(z.quick.pos(), posicion)
+            z.quick.hide()
+            caminar.assert_not_called()
+
+            QTest.mouseClick(z.b_preguntar, Qt.LeftButton)
+            self.assertTrue(z.quick.isVisible())
+            caminar.assert_called_with(*z._lado_libre(z.quick), al_llegar="abrir",
+                                       pantalla=z.quick.screen())
+
     def test_walk_cycles_and_lateral_gaze_holds_its_final_frame(self):
         from PySide6.QtCore import QPoint
         a = self.z.avatar
@@ -318,6 +349,54 @@ class QtCompactoTests(TestCase):
         self.assertTrue(z.quick.isVisible())
         self.assertFalse(z.actividad_avatar.isVisible())
 
+    def test_escucha_continua_inicia_y_actualiza_estado(self):
+        class FakeListener:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+                self.activo = False
+            def iniciar(self, **kwargs):
+                self.iniciado = True
+            def set_activo(self, activo):
+                self.activo = bool(activo)
+        with patch("services.voice.wake_word.WakeWordListener", FakeListener), \
+                patch("services.voice.voice_input.reiniciar_microfono",
+                      return_value={}):
+            self.z._set_escucha(True)
+        self.assertIsNotNone(self.z.listener)
+        self.assertTrue(getattr(self.z.listener, "iniciado", False))
+        self.assertTrue(self.z.listener.activo)
+        self.z._set_escucha(False)
+        self.assertFalse(self.z.listener.activo)
+
+    def test_panel_general_muestra_medidor_y_estado_del_microfono(self):
+        from view_qt.tabs_qt import PanelGeneral
+        panel = PanelGeneral("Frutiger Aero")
+        try:
+            self.assertTrue(hasattr(panel, "medidor_mic"))
+            self.assertTrue(hasattr(panel, "lbl_mic_estado"))
+            panel._actualizar_nivel_mic(0.6)
+            self.assertAlmostEqual(panel.medidor_mic._nivel, 0.6, places=2)
+            panel.mostrar_estado_mic("Escuchando prueba")
+            self.assertEqual(panel.lbl_mic_estado.text(), "Escuchando prueba")
+        finally:
+            panel.close()
+            panel.deleteLater()
+
+    def test_eliminar_memoria_usa_la_entrada_seleccionada(self):
+        from view_qt.tabs_qt import PanelGeneral
+        panel = PanelGeneral("Frutiger Aero")
+        try:
+            panel.lista_mem.clear()
+            panel.lista_mem.addItem("gustos: dise?o")
+            panel.lista_mem.setCurrentRow(0)
+            with patch("model.memory_manager.eliminar_nota") as eliminar, \
+                    patch.object(panel, "_recargar_mem"):
+                panel._mem_del()
+            eliminar.assert_called_once_with("gustos")
+        finally:
+            panel.close()
+            panel.deleteLater()
+
     def test_perfiles_aislan_personalidad_y_renombran(self):
         import tempfile
         from pathlib import Path as _Path
@@ -378,6 +457,47 @@ class QtCompactoTests(TestCase):
         z.burbuja_roleplay.setChecked(False)
         self.assertFalse(z.config.get("roleplay_activo"))
         self.assertFalse(chat.btn_roleplay.isChecked())
+
+    def test_globo_dura_mas_y_se_cierra_con_x(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        z = self.z
+        z.avatar.show()
+        z.avatar.decir("Hola, esto es una respuesta normal.")
+        self.assertTrue(z.avatar.globo.isVisible())
+        self.assertTrue(z.avatar.globo.cerrar.isVisible())
+        self.assertGreaterEqual(z.avatar._globo_timer.interval(), 12000)
+        QTest.mouseClick(z.avatar.globo.cerrar, Qt.LeftButton)
+        self.assertFalse(z.avatar.globo.isVisible())
+        self.assertFalse(z.avatar._globo_timer.isActive())
+
+        z.avatar.decir("Texto largo. " * 30)
+        self.assertTrue(z.avatar.globo.isVisible())
+        self.assertFalse(z.avatar._globo_timer.isActive())
+        self.assertTrue(z.avatar.globo.cerrar.isVisible())
+
+    def test_tooltip_con_alto_contraste(self):
+        from view_qt import motor_aero as M
+        qss = M.qss("Frutiger Aero")
+        self.assertIn("QToolTip", qss)
+        self.assertIn("background:#101820", qss)
+        self.assertIn("color:#ffffff", qss)
+
+    def test_combo_avatar_popup_tiene_contraste_en_claro_y_oscuro(self):
+        from view_qt import motor_aero as M
+        from view_qt.tabs_qt import PanelGeneral, _estilizar_combo
+        panel = PanelGeneral("Frutiger Aero")
+        try:
+            qss = panel.combo_avatar.view().styleSheet()
+            self.assertIn("#eaf6ff", qss)
+            self.assertIn("#0e3a5c", qss)
+            _estilizar_combo(panel.combo_avatar, M.tok("Aero Dark"))
+            qss = panel.combo_avatar.view().styleSheet()
+            self.assertIn("#10201a", qss)
+            self.assertIn("#eafff0", qss)
+        finally:
+            panel.close()
+            panel.deleteLater()
 
     def test_ventana_maestra_usa_el_icono_de_zeraime(self):
         self.assertFalse(self.z.maestro.windowIcon().isNull())

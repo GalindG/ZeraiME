@@ -43,3 +43,13 @@ class ContextoTests(TestCase):
                 self.assertNotIn(
                     "*(Estas hablando con",
                     self.mod.inyectar_identidad_oculta(caso))
+
+
+class RunContextTests(TestCase):
+    def test_pregunta_cb_no_rompe_serializacion(self):
+        from services.run_context import RunContext
+        run = RunContext.crear("s", ".", {"x": 1},
+                               pregunta_cb=lambda pregunta, opciones=None: "ok")
+        self.assertEqual(run.config["x"], 1)
+        self.assertNotIn("pregunta_cb", run.config)
+        self.assertEqual(run.pregunta_cb("?", None), "ok")

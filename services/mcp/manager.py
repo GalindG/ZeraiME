@@ -10,6 +10,7 @@ from services.tools.registro import Tool, quitar, registrar
 
 _CLIENTES = {}
 _REGISTRADAS = set()
+_REGISTRADOS_TODOS = False
 _LOCK = threading.RLock()
 
 
@@ -93,7 +94,13 @@ def llamar(server_id, tool, argumentos=None):
         raise MCPError("MCP no instalado")
     cliente = _cliente(entry)
     try:
-        resultado = cliente.call_tool(tool, argumentos or {})
+        try:
+            resultado = cliente.call_tool(tool, argumentos or {})
+        except MCPError as exc:
+            if "Initialize" not in str(exc):
+                raise
+            cliente.initialize()
+            resultado = cliente.call_tool(tool, argumentos or {})
         catalog.actualizar(entry["id"], estado="ok", ultimo_error="")
         return resultado
     except Exception as exc:
@@ -162,8 +169,11 @@ def registrar_tools(entry):
     return registradas
 
 
-def registrar_todos():
+def registrar_todos(force=False):
+    global _REGISTRADOS_TODOS
     if not config.api_activa():
+        return []
+    if _REGISTRADOS_TODOS and not force:
         return []
     registradas = []
     for entry in catalog.listar():
@@ -171,6 +181,7 @@ def registrar_todos():
             registradas.extend(registrar_tools(entry))
         except Exception:
             continue
+    _REGISTRADOS_TODOS = True
     return registradas
 
 

@@ -1737,7 +1737,8 @@ def _puerta_de_calidad(archivos: list, tr, paso, generar=None,
         return ['Verificación interrumpida; checkpoint conservado.']
     # Los contratos y la UI abarcan el proyecto de la sesión, también sus
     # dependencias sin editar. Verificar solo los tocados omitía estos fallos.
-    archivos = _lista_proyecto(archivos, (cache_proyecto.cargar_sesion() or {}).get('archivos'))
+    archivos = _lista_proyecto_actual(
+        archivos, (cache_proyecto.cargar_sesion() or {}).get('archivos'))
     reviewed = (presupuesto if isinstance(presupuesto, dict) else {}).setdefault('borradores_revisados', [])
     if generar or generar_alterno:
         for name in archivos or []:
@@ -2239,6 +2240,36 @@ def _lista_proyecto(tocados: list, previos: list) -> list:
     return vistos
 
 
+_FAMILIAS_WEB = frozenset((".html", ".htm", ".js", ".mjs", ".cjs", ".css"))
+_FAMILIAS_SHELL = frozenset((".ps1", ".bat", ".cmd", ".sh"))
+
+
+def _familia_archivo(nombre):
+    ext = os.path.splitext(str(nombre or ""))[1].lower()
+    if ext in _FAMILIAS_WEB:
+        return "web"
+    if ext == ".py":
+        return "python"
+    if ext in _FAMILIAS_SHELL:
+        return "shell"
+    if ext == ".pdsprj":
+        return "proteus"
+    return ext or "otro"
+
+
+def _lista_proyecto_actual(tocados, previos):
+    """No mezcla HTML/código de otra sesión en una tarea que no es web."""
+    tocados = list(tocados or [])
+    previos = list(previos or [])
+    if not tocados or not previos:
+        return _lista_proyecto(tocados, previos)
+    familias = {_familia_archivo(a) for a in tocados}
+    if familias <= {"shell", "proteus", "otro"}:
+        return _lista_proyecto(tocados, [])
+    relevantes = [a for a in previos if _familia_archivo(a) in familias]
+    return _lista_proyecto(tocados, relevantes)
+
+
 def _revision_visual_humana(archivos: list, tr, paso, revisar_visual_cb):
     """Captura final del proyecto y pide al usuario APROBAR o RECHAZAR.
 
@@ -2402,8 +2433,8 @@ def _respuesta_cierre(archivos: list, ultima_respuesta: str) -> str:
         return ("No logré completar la tarea: me quedé sin avances que "
                 "mostrar. ¿La reformulas o la dividimos en pasos más pequeños?")
     nombres = ", ".join(str(a) for a in archivos[:8])
-    return (f"Guardé {nombres} en tu carpeta de trabajo. "
-            f"Puedes abrirlos desde las tarjetas del chat.")
+    return (f"Archivos guardados: {nombres}. "
+            "Puedes abrirlos desde las tarjetas del chat.")
 
 
 def _recuperar_tarea_documento(objetivo, emitir=None, debe_detenerse=None):
@@ -2801,6 +2832,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     continuaciones_truncado = 0
     salidas_falsas = 0
     narraciones = 0
+    analisis_respuestas = 0
+    reintentos_compactacion = 0
     correcciones_consistencia = 0
     pidio_plan = bool(p.items)
     ultimo_paso_con_progreso = 0
@@ -2832,6 +2865,39 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     scratch.append({"role": "system", "content": (
                         "El lanzador existente abrió una ventana receptiva. "
                         "Completa el flujo funcional pendiente y captura su resultado.")})
+
+    def _reintentar_compacto(paso, parcial=""):
+        """Compacta y pide una sintesis final sin exponer limites al usuario."""
+        nonlocal reintentos_compactacion
+        if (gestor_contexto is None or reintentos_compactacion >= 2
+                or _cumple(debe_detenerse)):
+            return None
+        reintentos_compactacion += 1
+        if str(parcial or "").strip():
+            scratch.append({"role": "assistant", "content": str(parcial)})
+        try:
+            compactado = gestor_contexto.preparar(
+                scratch, tools=None, objetivo=objetivo, forzar=True)
+            scratch[:] = compactado
+        except Exception as exc:
+            tr.pensamiento(f"No se pudo compactar el contexto: {exc}", paso)
+            return None
+        scratch.append({"role": "system", "content": (
+            "La respuesta anterior se corto por falta de espacio. No menciones "
+            "limites, tokens, errores ni reanudar. Usa el resumen y toda la "
+            "evidencia ya reunida para entregar ahora la respuesta final, "
+            "completa y concisa. No repitas herramientas.")})
+        try:
+            nuevo = generar_medido(scratch)
+            if isinstance(nuevo, ResultadoGeneracion):
+                gestor_contexto.registrar_usage(
+                    getattr(nuevo, "usage", {}) or {})
+                if nuevo.incompleto:
+                    return None
+            return nuevo
+        except Exception as exc:
+            tr.pensamiento(f"El reintento compactado no termino: {exc}", paso)
+            return None
 
     while paso_actual < limite_pasos:
         if _cumple(debe_detenerse):
@@ -2916,15 +2982,37 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     continue
             ultimo_error_gen = RuntimeError(texto.error or f"Generación {texto.estado}; trabajo conservado")
             if not interrumpido:
-                tr.aviso(str(ultimo_error_gen), paso)
-                fallo_generacion = True
-            ultima_respuesta = str(texto)
-            break
+                detalle = str(texto.error or "").lower()
+                compactable = (texto.estado in ("truncado", "vacio")
+                               or any(t in detalle for t in (
+                                   "token", "límite", "limite", "contexto",
+                                   "context")))
+                compacto = (_reintentar_compacto(paso, str(texto))
+                            if compactable else None)
+                if compacto is not None:
+                    texto = compacto
+                    ultimo_error_gen = None
+                    fallo_generacion = False
+                else:
+                    print(f"[GEN] No se pudo cerrar la respuesta: {ultimo_error_gen}")
+                    tr.aviso("Conservé el contexto para continuar.", paso)
+                    fallo_generacion = True
+                    ultima_respuesta = str(texto)
+                    break
+            else:
+                ultima_respuesta = str(texto)
+                break
         if texto is None and not interrumpido:
-            tr.pensamiento(f"Se agotaron los reintentos de generación: "
-                           f"{ultimo_error_gen}", paso)
-            fallo_generacion = True
-            break
+            compacto = _reintentar_compacto(paso)
+            if compacto is not None:
+                texto = compacto
+                ultimo_error_gen = None
+                fallo_generacion = False
+            else:
+                print(f"[GEN] Se agotaron los reintentos: {ultimo_error_gen}")
+                tr.pensamiento("Se conservó el contexto de la sesión.", paso)
+                fallo_generacion = True
+                break
         if interrumpido:
             break
         ultima_respuesta = texto
@@ -3919,6 +4007,18 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             convergido = not bool(problemas) if es_construccion else True
             break
         if sin_progreso >= 3:
+            if not es_construccion:
+                if analisis_respuestas < 2 and paso < limite_pasos:
+                    analisis_respuestas += 1
+                    ultimo_paso_con_progreso = paso
+                    scratch.append({"role": "assistant", "content": ultima_respuesta})
+                    scratch.append({"role": "system", "content": (
+                        "Ya reuniste evidencia suficiente con las herramientas. "
+                        "RESPONDE AHORA al usuario en texto, explicando lo que "
+                        "encontraste y lo que no pudiste verificar. No llames "
+                        "más herramientas en este turno.")})
+                    tr.aviso("Análisis listo; pidiendo la explicación final", paso)
+                    continue
             if es_construccion and not es_api and not archivos_tocados and ultimo_archivo_leido:
                 proposed = _proponer_modulo_verificado(ultimo_archivo_leido,
                     'El agente repite lecturas o planes sin modificar código. Implementa la petición sobre este módulo leído.',
@@ -3944,11 +4044,22 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             ultima_respuesta = recuperada
             convergido = True
         else:
-            cambios = ("Archivos guardados: " + ", ".join(archivos_tocados) + "."
-                       if archivos_tocados else "Este intento quedó sin cambios de archivos confirmados.")
-            detalle = str(ultimo_error_gen or "").strip().rstrip(".") or "La generación quedó interrumpida"
-            ultima_respuesta = (f"El trabajo quedó pendiente. {detalle}. {cambios} "
-                                "Usa Reanudar para continuar en la misma sesión.")
+            limpia = protocolo.limpiar_bloques(ultima_respuesta or "").strip()
+            tecnico = any(t in limpia.lower() for t in (
+                "límite de tokens", "limite de tokens", "reanudar",
+                "trabajo quedó pendiente", "generación pendiente"))
+            if problemas:
+                nombres = ", ".join(str(a) for a in archivos_tocados[:8])
+                base = f"Archivos guardados: {nombres}. " if nombres else ""
+                ultima_respuesta = (base + "La tarea sigue pendiente; "
+                                    "conservé el contexto y los pendientes para continuar.")
+            elif archivos_tocados:
+                ultima_respuesta = _respuesta_cierre(archivos_tocados, limpia)
+            elif limpia and not tecnico:
+                ultima_respuesta = limpia
+            else:
+                ultima_respuesta = ("Conservé el contexto y la evidencia de esta "
+                                    "sesión para continuar cuando quieras.")
     elif es_construccion and not (archivos_tocados or archivos_reanudados):
         problemas = [
             'La modificación solicitada no tiene cambios de archivos confirmados en esta ejecución.'

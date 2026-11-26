@@ -1,9 +1,12 @@
 """Paneles General / Programas / Chat sobre el motor Frutiger Aero."""
 
+import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QCursor
+import numpy as np
+
+from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtGui import QCursor, QPainter, QColor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
                                QComboBox, QSlider, QTextEdit, QTextBrowser,
                                QScrollArea, QFileDialog, QMenu, QApplication,
@@ -15,8 +18,108 @@ from view_qt import motor_aero as M
 from view_qt.panel_agente_qt import PanelAgenteQt
 
 
+class MedidorNivel(QWidget):
+    """Medidor en vivo del nivel de entrada del micrófono."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._nivel = 0.0
+        self._pico = 0.0
+        self.setMinimumHeight(26)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setAccessibleName("Nivel del micrófono")
+        self._timer = QTimer(self)
+        self._timer.setInterval(80)
+        self._timer.timeout.connect(self._decaer)
+        self._timer.start()
+
+    def set_nivel(self, nivel):
+        try:
+            nivel = max(0.0, min(1.0, float(nivel)))
+        except (TypeError, ValueError):
+            nivel = 0.0
+        self._nivel = nivel
+        self._pico = max(nivel, self._pico * 0.92)
+        self.update()
+
+    def _decaer(self):
+        if self._nivel > 0.0:
+            self._nivel = max(0.0, self._nivel * 0.72)
+        if self._pico > 0.0:
+            self._pico = max(0.0, self._pico * 0.86)
+        self.update()
+
+    def paintEvent(self, _evento):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(self.rect(), QColor("#0d2d38"))
+        barras = 30
+        margen = 4
+        ancho_total = max(1, self.width() - margen * 2)
+        hueco = 2
+        ancho = max(1.0, (ancho_total - hueco * (barras - 1)) / barras)
+        alto = max(4, self.height() - margen * 2)
+        for i in range(barras):
+            fraccion = (i + 1) / barras
+            activa = fraccion <= max(self._nivel, self._pico)
+            if fraccion > 0.9:
+                color = QColor("#eb5757")
+            elif fraccion > 0.7:
+                color = QColor("#f2c94c")
+            else:
+                color = QColor("#53d769")
+            if not activa:
+                color.setAlpha(45)
+            x = margen + i * (ancho + hueco)
+            altura = alto if activa else max(3, int(alto * 0.18))
+            p.fillRect(int(x), self.height() - margen - altura,
+                       max(1, int(ancho)), altura, color)
+        p.end()
+
+
 def _titulo(texto):
     return M.titulo_glow(texto)
+
+
+def _estilizar_combo(combo, tema=None):
+    t = tema or M.actual()
+    claro = bool(t.get("claro"))
+    fondo = "#eaf6ff" if claro else "#10201a"
+    texto = "#0e3a5c" if claro else "#eafff0"
+    borde = t.get("borde_ext") or ("#8fc8e8" if claro else "#4f8f78")
+    acento = t.get("tab") or "#1b86e0"
+    qss = (
+        f"QAbstractItemView{{background:{fondo};color:{texto};"
+        f"border:1px solid {borde};outline:0;padding:2px;"
+        f"selection-background-color:{acento};selection-color:#ffffff;}}"
+        f"QAbstractItemView::item{{background:{fondo};color:{texto};"
+        "min-height:20px;padding:3px 5px;}"
+        f"QAbstractItemView::item:selected{{background:{acento};color:#ffffff;}}"
+    )
+    vista = combo.view()
+    if vista is not None:
+        vista.setStyleSheet(qss)
+        viewport = vista.viewport()
+        if viewport is not None:
+            viewport.setStyleSheet(f"background:{fondo};color:{texto};")
+        popup = vista.window()
+        if popup is not None and popup is not combo:
+            popup.setStyleSheet(
+                f"QFrame{{background:{fondo};border:1px solid {borde};}}"
+                f"QAbstractItemView{{background:{fondo};color:{texto};}}")
+    combo.setStyleSheet(
+        f"QComboBox QAbstractItemView{{background:{fondo};color:{texto};"
+        f"selection-background-color:{acento};selection-color:#ffffff;}}")
+    return combo
+
+
+def _combo_elastico(combo, largo=10):
+    combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(int(largo))
+    combo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+    combo.setMinimumWidth(0)
+    _estilizar_combo(combo)
+    return combo
 
 
 def _pct_escala(valor):
@@ -41,6 +144,8 @@ class _PanelBase(QWidget):
             if not b.objectName().startswith("eli"):
                 b._a, b._b = M._c(t["tab"]).lighter(160).name(), t["tab"]
             b.update()
+        for combo in self.findChildren(QComboBox):
+            _estilizar_combo(combo, t)
         self.update()
 
 
@@ -51,6 +156,8 @@ class PanelGeneral(_PanelBase):
     voz_estado = Signal(str)
     escucha_cambiada = Signal(bool)
     probar_activacion = Signal()
+    microfono_cambiado = Signal()
+    nivel_mic = Signal(float)
 
     def __init__(self, nombre, parent=None):
         super().__init__(nombre, parent)
@@ -60,22 +167,32 @@ class PanelGeneral(_PanelBase):
         lay.setSpacing(4)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         inner = QWidget()
+        inner.setMinimumWidth(0)
         v = QVBoxLayout(inner)
         v.setContentsMargins(3, 3, 3, 3)
         v.setSpacing(4)
         cfg = cargar_configuracion()
         self.mic_resultado.connect(self._mostrar_mic)
         self.voz_estado.connect(lambda txt: self.lbl_voz_estado.setText(txt))
+        self.nivel_mic.connect(self._actualizar_nivel_mic)
+        try:
+            from services.voice.voice_input import registrar_sink_audio, quitar_sink_audio
+            registrar_sink_audio(self._medir_audio)
+            self.destroyed.connect(lambda *_: quitar_sink_audio(self._medir_audio))
+        except Exception:
+            pass
 
         v.addWidget(_titulo("Perfil activo"))
         card = M.TarjetaCristal()
         cl = QVBoxLayout(card)
-        self.combo_perfil = QComboBox()
+        self.combo_perfil = _combo_elastico(QComboBox(), 12)
         self._recargar_perfiles()
         self.combo_perfil.activated.connect(self._cambiar_perfil)
         cl.addWidget(self.combo_perfil)
-        hb = QHBoxLayout()
+        grid_perfil = QGridLayout()
+        grid_perfil.setSpacing(3)
         b_nuevo = M.BotonGel("Nuevo", t["tab"])
         b_dup = M.BotonGel("Duplicar", t["tab"])
         b_ren = M.BotonGel("Renombrar", t["tab"])
@@ -85,19 +202,21 @@ class PanelGeneral(_PanelBase):
         b_dup.clicked.connect(self._duplicar)
         b_ren.clicked.connect(self._renombrar)
         b_eli.clicked.connect(self._eliminar)
-        for b in (b_nuevo, b_dup, b_ren, b_eli):
-            hb.addWidget(b)
-        cl.addLayout(hb)
+        grid_perfil.addWidget(b_nuevo, 0, 0)
+        grid_perfil.addWidget(b_dup, 0, 1)
+        grid_perfil.addWidget(b_ren, 1, 0)
+        grid_perfil.addWidget(b_eli, 1, 1)
+        cl.addLayout(grid_perfil)
         v.addWidget(card)
 
         v.addWidget(_titulo("Avatar"))
         card_av = M.TarjetaCristal()
         cav = QVBoxLayout(card_av)
-        self.combo_avatar = QComboBox()
+        self.combo_avatar = _combo_elastico(QComboBox(), 12)
         self._recargar_avatares()
         self.combo_avatar.currentTextChanged.connect(self._avatar)
         cav.addWidget(self.combo_avatar)
-        hb_imp = QHBoxLayout()
+        hb_imp = QVBoxLayout()
         b_gif = M.BotonGel("Importar imagen / GIF", t["tab"], alto=24)
         b_dir = M.BotonGel("Importar carpeta", t["tab"], alto=24)
         b_gif.clicked.connect(lambda: self._importar_avatar(False))
@@ -123,14 +242,22 @@ class PanelGeneral(_PanelBase):
         v.addWidget(self.ed_user)
 
         hb2 = QHBoxLayout()
-        self.combo_sexo_ia = QComboBox()
+        col_sexo_ia = QVBoxLayout()
+        col_sexo_ia.setSpacing(2)
+        col_sexo_ia.addWidget(QLabel("Género de la IA"))
+        self.combo_sexo_ia = _combo_elastico(QComboBox(), 8)
         self.combo_sexo_ia.addItems(["Femenino", "Masculino"])
         self.combo_sexo_ia.setCurrentText(cfg.get("sexo_ia", "Femenino"))
-        self.combo_sexo_user = QComboBox()
+        col_sexo_ia.addWidget(self.combo_sexo_ia)
+        col_sexo_user = QVBoxLayout()
+        col_sexo_user.setSpacing(2)
+        col_sexo_user.addWidget(QLabel("Tu género"))
+        self.combo_sexo_user = _combo_elastico(QComboBox(), 8)
         self.combo_sexo_user.addItems(["Masculino", "Femenino"])
         self.combo_sexo_user.setCurrentText(cfg.get("sexo_usuario", "Masculino"))
-        hb2.addWidget(self.combo_sexo_ia)
-        hb2.addWidget(self.combo_sexo_user)
+        col_sexo_user.addWidget(self.combo_sexo_user)
+        hb2.addLayout(col_sexo_ia)
+        hb2.addLayout(col_sexo_user)
         v.addLayout(hb2)
 
         v.addWidget(_titulo("Personalidad"))
@@ -146,7 +273,7 @@ class PanelGeneral(_PanelBase):
         adv = M.TarjetaCristal()
         av = QVBoxLayout(adv)
         av.addWidget(_titulo("Voz de la IA"))
-        self.combo_voz = QComboBox()
+        self.combo_voz = _combo_elastico(QComboBox(), 10)
         self._voces_listas = False
         self.combo_voz.addItem(cfg.get("voz_tts", "default"))
         av.addWidget(self.combo_voz)
@@ -178,11 +305,15 @@ class PanelGeneral(_PanelBase):
         av.addWidget(b_pv)
 
         av.addWidget(_titulo("Escucha continua"))
-        self.ck_escucha = QCheckBox("Activar escucha (di \"Zerai\" + mensaje)")
+        self.ck_escucha = QCheckBox("Escucha continua")
         self.ck_escucha.setChecked(bool(cfg.get("escucha_continua_activa", False)))
         self.ck_escucha.toggled.connect(self.escucha_cambiada)
         av.addWidget(self.ck_escucha)
-        self.combo_sens = QComboBox()
+        ayuda_escucha = QLabel('Di "Zerai" + tu mensaje para activarla.')
+        ayuda_escucha.setWordWrap(True)
+        ayuda_escucha.setMinimumWidth(0)
+        av.addWidget(ayuda_escucha)
+        self.combo_sens = _combo_elastico(QComboBox(), 6)
         self.combo_sens.addItems(["Baja", "Media", "Alta"])
         self.combo_sens.setCurrentText(cfg.get("sensibilidad_wake", "Media"))
         av.addWidget(self.combo_sens)
@@ -190,9 +321,9 @@ class PanelGeneral(_PanelBase):
         self.ed_palabra.setPlaceholderText("Palabra de activación (vacío = nombre IA)")
         av.addWidget(self.ed_palabra)
 
-        av.addWidget(_titulo("Micrófono de entrada"))
+        av.addWidget(_titulo("Micrófono"))
         hb_mic = QHBoxLayout()
-        self.combo_mic = QComboBox()
+        self.combo_mic = _combo_elastico(QComboBox(), 10)
         self._mics_listos = False
         self._mapa_mics = {"Predeterminado del sistema": None}
         self.combo_mic.addItem(cfg.get("microfono_nombre") or "Predeterminado del sistema")
@@ -201,11 +332,19 @@ class PanelGeneral(_PanelBase):
         hb_mic.addWidget(self.combo_mic, 1)
         hb_mic.addWidget(b_am)
         av.addLayout(hb_mic)
-        b_pm = M.BotonGel("Probar micrófono (4s)", t["tab"], alto=24)
+        self.combo_mic.currentTextChanged.connect(self._microfono_cambiado)
+        av.addWidget(QLabel("Nivel de entrada"))
+        self.medidor_mic = MedidorNivel()
+        av.addWidget(self.medidor_mic)
+        self.lbl_mic_estado = QLabel("Micrófono inactivo.")
+        self.lbl_mic_estado.setWordWrap(True)
+        av.addWidget(self.lbl_mic_estado)
+        self._recargar_mics()
+        b_pm = M.BotonGel("Probar micrófono", t["tab"], alto=24)
         b_pm.clicked.connect(self._probar_mic)
-        b_pvz = M.BotonGel("Configurar mi voz (6s)", t["tab"], alto=24)
+        b_pvz = M.BotonGel("Configurar mi voz", t["tab"], alto=24)
         b_pvz.clicked.connect(self._perfil_voz)
-        b_pa = M.BotonGel("Probar activación (10s)", t["tab"], alto=24)
+        b_pa = M.BotonGel("Probar activación", t["tab"], alto=24)
         b_pa.clicked.connect(self.probar_activacion)
         av.addWidget(b_pm)
         av.addWidget(b_pvz)
@@ -220,14 +359,14 @@ class PanelGeneral(_PanelBase):
         hb_c.addWidget(b_ex)
         av.addLayout(hb_c)
 
-        av.addWidget(_titulo("Mensajes automáticos"))
+        av.addWidget(_titulo("Mensajes"))
         self.ed_msg_exito = QLineEdit(cfg.get("mensaje_exito", "¡Listo!"))
         self.ed_msg_bateria = QLineEdit(cfg.get("mensaje_bateria", ""))
         self.ed_msg_record = QLineEdit(cfg.get("mensaje_recordatorio", ""))
         for w in (self.ed_msg_exito, self.ed_msg_bateria, self.ed_msg_record):
             av.addWidget(w)
 
-        av.addWidget(_titulo("Vocabulario aprendido"))
+        av.addWidget(_titulo("Vocabulario"))
         self.lista_vocab = QListWidget()
         self.lista_vocab.setMinimumHeight(72)
         self.lista_vocab.setMaximumHeight(110)
@@ -238,46 +377,48 @@ class PanelGeneral(_PanelBase):
         hb_v = QHBoxLayout()
         self.ed_vocab = QLineEdit()
         self.ed_vocab.setPlaceholderText("Palabra o término para agregar")
-        b_va = M.BotonGel("Agregar", t["tab"], alto=24)
+        b_va = M.BotonGel("Agregar término", t["tab"], alto=24)
         b_va.clicked.connect(self._vocab_add)
-        b_vd = M.BotonGel("Eliminar", "#B94A48", alto=24, peligro=True)
+        b_vd = M.BotonGel("Eliminar término", "#B94A48", alto=24, peligro=True)
         b_vd.clicked.connect(self._vocab_del)
+        b_vd.setToolTip("Elimina el término seleccionado de Vocabulario")
         hb_v.addWidget(self.ed_vocab, 1)
         hb_v.addWidget(b_va)
         hb_v.addWidget(b_vd)
         av.addLayout(hb_v)
 
         av.addWidget(_titulo("Memoria personal"))
+        b_md = M.BotonGel("Eliminar memoria seleccionada", "#B94A48",
+                          alto=24, peligro=True)
+        b_md.clicked.connect(self._mem_del)
+        b_md.setToolTip("Elimina la entrada seleccionada de Memoria personal")
+        av.addWidget(b_md)
         self.lista_mem = QListWidget()
         self.lista_mem.setMinimumHeight(120)
         self.lista_mem.setMaximumHeight(170)
         self.lista_mem.setToolTip("Datos que Zerai recuerda entre conversaciones")
         self._recargar_mem()
         av.addWidget(self.lista_mem)
-        av.addWidget(QLabel("Nueva entrada de memoria"))
-        hb_m = QHBoxLayout()
-        col_k = QVBoxLayout()
-        col_k.addWidget(QLabel("Clave (ej. gustos)"))
+        av.addWidget(QLabel("Nueva memoria"))
+        hb_m = QVBoxLayout()
+        lbl_k = QLabel("Clave (ej. gustos)")
+        lbl_k.setWordWrap(True)
+        lbl_k.setMinimumWidth(0)
+        hb_m.addWidget(lbl_k)
         self.ed_mem_k = QLineEdit()
         self.ed_mem_k.setPlaceholderText("Ej. gustos")
-        col_k.addWidget(self.ed_mem_k)
-        col_v = QVBoxLayout()
-        col_v.addWidget(QLabel("Valor (ej. le gusta el diseño)"))
+        hb_m.addWidget(self.ed_mem_k)
+        lbl_v = QLabel("Valor (ej. le gusta el diseño)")
+        lbl_v.setWordWrap(True)
+        lbl_v.setMinimumWidth(0)
+        hb_m.addWidget(lbl_v)
         self.ed_mem_v = QLineEdit()
         self.ed_mem_v.setPlaceholderText("Ej. le gusta el diseño")
-        col_v.addWidget(self.ed_mem_v)
+        hb_m.addWidget(self.ed_mem_v)
         b_ma = M.BotonGel("Agregar dato", t["tab"], alto=24)
         b_ma.clicked.connect(self._mem_add)
-        b_md = M.BotonGel("Eliminar", "#B94A48", alto=24, peligro=True)
-        b_md.clicked.connect(self._mem_del)
-        hb_m.addLayout(col_k, 1)
-        hb_m.addLayout(col_v, 1)
         av.addLayout(hb_m)
-        hb_m2 = QHBoxLayout()
-        hb_m2.addStretch(1)
-        hb_m2.addWidget(b_ma)
-        hb_m2.addWidget(b_md)
-        av.addLayout(hb_m2)
+        av.addWidget(b_ma)
         v.addWidget(adv)
 
         v.addWidget(b_guardar)
@@ -525,10 +666,27 @@ class PanelGeneral(_PanelBase):
                 self._mapa_mics[nombre] = m.get("indice")
         self.combo_mic.addItems(list(self._mapa_mics))
         guardado = str(cfg.get("microfono_nombre") or "").strip()
-        if guardado in self._mapa_mics:
+        if guardado and guardado in self._mapa_mics:
             self.combo_mic.setCurrentText(guardado)
-        else:
+        elif not guardado:
             self.combo_mic.setCurrentIndex(0)
+        else:
+            # El dispositivo guardado ya no existe o era WDM-KS (inutilizable).
+            # Migrar a la primera entrada real en vez de caer en silencio.
+            nombres = list(self._mapa_mics)
+            elegido = 0
+            for i, nombre in enumerate(nombres[1:], 1):
+                bajo = nombre.lower()
+                if not any(x in bajo for x in
+                           ("asignador de sonido", "stereo mix", "mezcla est",
+                            "loopback", "voicemeeter out", "what u hear")):
+                    elegido = i
+                    break
+            self.combo_mic.setCurrentIndex(elegido)
+            cfg["microfono_nombre"] = self.combo_mic.currentText()
+            cfg["microfono_dispositivo"] = self._mapa_mics.get(
+                self.combo_mic.currentText())
+            guardar_configuracion(cfg)
         self.combo_mic.blockSignals(False)
         self._mics_listos = True
 
@@ -546,36 +704,108 @@ class PanelGeneral(_PanelBase):
         import threading
         threading.Thread(target=w, daemon=True).start()
 
+    def _actualizar_nivel_mic(self, nivel):
+        if hasattr(self, "medidor_mic"):
+            self.medidor_mic.set_nivel(nivel)
+
+    def _medir_audio(self, chunk):
+        try:
+            audio = np.asarray(chunk, dtype="float32").flatten()
+            if audio.size == 0:
+                return
+            rms = float(np.sqrt(np.mean(np.square(audio))))
+        except Exception:
+            return
+        ahora = time.monotonic()
+        if ahora - getattr(self, "_ultimo_nivel_mic", 0.0) < 0.05:
+            return
+        self._ultimo_nivel_mic = ahora
+        self.nivel_mic.emit(min(1.0, (rms / 0.08) ** 0.5))
+
+    def _microfono_cambiado(self, _nombre=""):
+        if not getattr(self, "_mics_listos", False):
+            return
+        self._guardar_identidad()
+        self.lbl_mic_estado.setText("Micrófono guardado; listo para probar.")
+        self.microfono_cambiado.emit()
+
+    def mostrar_estado_mic(self, texto):
+        try:
+            self.lbl_mic_estado.setText(str(texto or ""))
+        except Exception:
+            pass
+
     def _perfil_voz(self):
+        if getattr(self, "_probando_mic", False):
+            return
+        self._guardar_identidad()
+        self._probando_mic = True
+        self.lbl_mic_estado.setText("Grabando muestra de voz durante 6 s...")
+
         def w():
             try:
+                from services.voice import voice_input as vi
+                try:
+                    vi.reiniciar_microfono()
+                except Exception:
+                    pass
                 from services.voice.voice_input import enrolar_voz_usuario
                 ok = enrolar_voz_usuario(6.0)
                 self.mic_resultado.emit(
                     "Perfil de voz guardado" if ok else "No se pudo guardar el perfil")
             except Exception as exc:
                 self.mic_resultado.emit(f"Error de perfil de voz: {exc}")
+            finally:
+                self._probando_mic = False
         import threading
         threading.Thread(target=w, daemon=True).start()
 
     def _probar_mic(self):
+        if getattr(self, "_probando_mic", False):
+            return
+        self._guardar_identidad()
+        self._probando_mic = True
+        self.lbl_mic_estado.setText("Grabando 4 s. Habla ahora para ver el nivel...")
+
         def w():
-            import time
             try:
                 from services.voice import voice_input as vi
+                try:
+                    vi.reiniciar_microfono()
+                except Exception:
+                    pass
                 vi.iniciar_grabacion()
                 time.sleep(4)
                 audio = vi.detener_grabacion()
+                if getattr(audio, "size", 0) == 0:
+                    self.mic_resultado.emit(
+                        "No se capturó audio. Revisa el micrófono seleccionado y el nivel.")
+                    return
+                pico = float(np.abs(audio).max())
+                rms = float(np.sqrt(np.mean(np.square(audio))))
+                if pico < 0.001:
+                    self.mic_resultado.emit(
+                        f"Audio capturado: {len(audio) / 16000:.1f} s, pero "
+                        f"pico {pico:.3f} / RMS {rms:.3f}: silencio digital. "
+                        "Revisa el mute físico/tecla del micrófono, la privacidad "
+                        "de Windows o, si usas WO Mic, que el celular esté conectado "
+                        "y transmitiendo. También prueba otro dispositivo de entrada.")
+                    return
                 res = vi.procesar_audio(audio)
                 texto = (res or {}).get("texto", "")
-                self.mic_resultado.emit(texto or "(sin transcripción)")
+                self.mic_resultado.emit(
+                    f"Audio capturado: {len(audio) / 16000:.1f} s · "
+                    f"pico {pico:.2f} · RMS {rms:.3f}. "
+                    + (texto or "(sin transcripción)"))
             except Exception as exc:
                 self.mic_resultado.emit(f"Error de micrófono: {exc}")
+            finally:
+                self._probando_mic = False
         import threading
         threading.Thread(target=w, daemon=True).start()
 
     def _mostrar_mic(self, texto):
-        QMessageBox.information(self, "Micrófono", texto)
+        self.mostrar_estado_mic(texto)
 
     def _importar_avatar(self, carpeta):
         from model.avatar_assets import importar_avatar
@@ -623,7 +853,13 @@ class PanelGeneral(_PanelBase):
 
     def _vocab_del(self):
         it = self.lista_vocab.currentItem()
-        if not it:
+        if it is None:
+            seleccion = self.lista_vocab.selectedItems()
+            it = seleccion[0] if seleccion else None
+        if it is None:
+            QMessageBox.information(
+                self, "Vocabulario",
+                "Selecciona primero un t?rmino de la lista de Vocabulario.")
             return
         cfg = cargar_configuracion()
         lst = cfg.get("vocabulario_extra", []) or []
@@ -656,7 +892,13 @@ class PanelGeneral(_PanelBase):
 
     def _mem_del(self):
         it = self.lista_mem.currentItem()
-        if not it:
+        if it is None:
+            seleccion = self.lista_mem.selectedItems()
+            it = seleccion[0] if seleccion else None
+        if it is None:
+            QMessageBox.information(
+                self, "Memoria personal",
+                "Selecciona primero una entrada de Memoria personal.")
             return
         k = it.text().split(":", 1)[0].strip()
         try:

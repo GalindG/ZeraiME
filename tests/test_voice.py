@@ -204,6 +204,17 @@ class VoiceTests(TestCase):
         self.assertEqual(resultado[0]["nombre"], "Micro Real")
         self.assertEqual(resultado[0]["indice"], 0)
 
+    def test_filtrar_y_dedup_descarta_wdm_ks(self):
+        fakes = [
+            {"name": "Varios micrófonos 1 ()", "max_input_channels": 2,
+             "api": "Windows WDM-KS"},
+            {"name": "Varios micrófonos (Intel)", "max_input_channels": 2,
+             "api": "Windows WASAPI"},
+        ]
+        resultado = self.mod._filtrar_y_dedup(fakes)
+        self.assertEqual(len(resultado), 1)
+        self.assertEqual(resultado[0]["nombre"], "Varios micrófonos (Intel)")
+
     def test_filtrar_y_dedup_fusiona_truncado_mme(self):
         fakes = [
             {"name": "Voicemeeter Out B2 (VB-Audio Vo", "max_input_channels": 8, "api": "MME"},
@@ -235,6 +246,46 @@ class VoiceTests(TestCase):
         cfg = {"microfono_dispositivo": 42, "microfono_nombre": "Desconectado"}
         self.assertIsNone(self.mod.resolver_dispositivo(cfg, disponibles))
         self.assertIsNone(self.mod.resolver_dispositivo({}, disponibles))
+
+    def test_abrir_stream_usa_frecuencia_nativa(self):
+        vistos = {}
+
+        class FakeSD:
+            @staticmethod
+            def query_devices(device):
+                return {"default_samplerate": 48000}
+
+            @staticmethod
+            def InputStream(**kwargs):
+                vistos.update(kwargs)
+                return object()
+
+        stream, rate = self.mod._abrir_stream(FakeSD, 54)
+        self.assertIsNotNone(stream)
+        self.assertEqual(rate, 48000)
+        self.assertEqual(vistos["samplerate"], 48000)
+
+    def test_callback_audio_remuestrea_a_16k(self):
+        try:
+            import numpy as np
+        except ModuleNotFoundError:
+            self.skipTest("numpy no est? instalado.")
+        viejo_rate = self.mod._stream_samplerate
+        viejos = list(self.mod._grabacion_frames)
+        viejo_activo = self.mod._grabacion_activa
+        try:
+            self.mod._stream_samplerate = 48000
+            self.mod._grabacion_frames = []
+            self.mod._grabacion_activa = True
+            self.mod._callback_audio(np.ones((4800, 1), dtype="float32"),
+                                     4800, None, None)
+            audio = self.mod.detener_grabacion()
+            self.assertEqual(len(audio), 1600)
+            self.assertAlmostEqual(float(audio.max()), 1.0, places=3)
+        finally:
+            self.mod._stream_samplerate = viejo_rate
+            self.mod._grabacion_frames = viejos
+            self.mod._grabacion_activa = viejo_activo
 
     def test_dispositivo_en_uso_estructura(self):
         uso = self.mod.dispositivo_en_uso()

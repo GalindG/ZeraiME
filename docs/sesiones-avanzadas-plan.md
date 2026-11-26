@@ -334,7 +334,7 @@ Completado:
 - BotÃ³n `Sesiones` y acciÃ³n en el menÃº del chat.
 - MigraciÃ³n y compresiÃ³n al iniciar `main_qt.py`.
 - Pruebas nuevas de manager, compresiÃ³n, fork, migraciÃ³n, bÃºsqueda y UI.
-- Suite completa: 1083 tests, 1074 OK, 0 fallos, 0 errores, 9 omitidos live.
+- Suite completa: 1084 tests, 1075 OK, 0 fallos, 0 errores, 9 omitidos live.
 
 Pendiente de una segunda pasada, no bloqueante:
 

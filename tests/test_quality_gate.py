@@ -74,6 +74,16 @@ class QualityGateTests(TestCase):
             self.assertFalse(datos["ok"])
             self.assertTrue(datos["problemas"])
 
+    def test_fallback_host_no_revisa_html_ajeno_al_archivo_actual(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "registro.ps1").write_text("$ErrorActionPreference = 'Stop'\n",
+                                               encoding="utf-8")
+            (root / "Viejo.html").write_text(HTML_ROTO, encoding="utf-8")
+            datos = quality_gate._fallback_host(root, ["registro.ps1"], "fast")
+            self.assertTrue(datos["ok"])
+            self.assertFalse(any("Viejo.html" in p for p in datos["problemas"]))
+
 
 class DockerControlTests(TestCase):
     def test_asegurar_docker_ya_disponible(self):

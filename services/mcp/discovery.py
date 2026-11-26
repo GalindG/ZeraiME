@@ -63,7 +63,11 @@ def _candidato_npm(item):
         return None
     paquete = item.get("package") or {}
     nombre = paquete.get("name") or item.get("name")
-    if not nombre or "mcp" not in str(nombre).lower():
+    if not nombre:
+        return None
+    descripcion = str(paquete.get("description") or "")
+    if ("mcp" not in str(nombre).lower()
+            and "mcp" not in descripcion.lower()):
         return None
     version = (paquete.get("version") or
                (paquete.get("dist-tags") or {}).get("latest") or "?")
@@ -92,7 +96,11 @@ def _candidato_github(item):
     if not isinstance(item, dict):
         return None
     nombre = item.get("full_name") or item.get("name")
-    if not nombre or "mcp" not in str(nombre).lower():
+    if not nombre:
+        return None
+    descripcion = str(item.get("description") or "")
+    if ("mcp" not in str(nombre).lower()
+            and "mcp" not in descripcion.lower()):
         return None
     return {
         "id": _slug(nombre),
@@ -104,7 +112,7 @@ def _candidato_github(item):
         "repositorio": item.get("html_url") or "",
         "website": item.get("html_url") or "",
         "install_kind": "manual",
-        "runtime": "",
+        "runtime": str(item.get("language") or "").lower(),
         "identifier": str(item.get("html_url") or ""),
         "package": {},
         "remote": {},
@@ -142,8 +150,9 @@ def _buscar_npm(consulta):
 def _buscar_github(consulta):
     try:
         resp = requests.get("https://api.github.com/search/repositories", params={
-            "q": f"{consulta} mcp", "per_page": 5,
-        }, headers=HEADERS, timeout=10)
+            "q": f"{consulta} mcp", "per_page": 10, "sort": "stars",
+            "order": "desc",
+        }, headers=HEADERS, timeout=12)
         if resp.status_code != 200:
             return []
         return [_candidato_github(item) for item in resp.json().get("items", [])]
@@ -153,13 +162,28 @@ def _buscar_github(consulta):
 
 def _puntaje(candidato, consulta):
     texto = " ".join(str(candidato.get(k) or "") for k in
-                     ("titulo", "server_name", "descripcion")).lower()
-    terminos = [t for t in re.findall(r"[a-z0-9]+", consulta.lower()) if len(t) > 2]
-    puntos = sum(3 for t in terminos if t in texto)
+                     ("titulo", "server_name", "descripcion",
+                      "repositorio", "website")).lower()
+    terminos = [t for t in re.findall(r"[a-z0-9]+", consulta.lower())
+                if len(t) > 2]
+    if not any(t in texto for t in terminos):
+        return -1
+    puntos = sum(4 for t in terminos if t in texto)
     if consulta.lower() in texto:
-        puntos += 6
-    if candidato.get("oficial"):
+        puntos += 10
+    titulo = str(candidato.get("titulo") or "").lower()
+    if terminos and all(t in titulo for t in terminos):
+        puntos += 12
+    if "mcp" in titulo:
+        puntos += 8
+    dominio = ("eda", "electronic", "schematic", "circuit", "pcb",
+               "labcenter", "spice", "simulation", "microcontroller")
+    if any(t in texto for t in dominio):
+        puntos += 5
+    if candidato.get("fuente") == "github.com":
         puntos += 3
+    if candidato.get("oficial"):
+        puntos += 2
     if candidato.get("install_kind") in ("npm", "pypi", "remote"):
         puntos += 2
     if candidato.get("repositorio"):
@@ -171,17 +195,23 @@ def buscar(consulta, limite=3):
     termino = str(consulta or "").strip()
     if not termino:
         return []
-    candidatos = _buscar_registro(termino)
-    if len(candidatos) < limite:
-        candidatos += _buscar_npm(termino)
-    if len(candidatos) < limite:
-        candidatos += _buscar_github(termino)
+    # Consultar TODAS las fuentes, no solo hasta completar el limite:
+    # npm suele devolver ruido y antes impedia llegar a GitHub.
+    candidatos = []
+    for buscar_fuente in (_buscar_registro, _buscar_npm, _buscar_github):
+        try:
+            candidatos.extend(buscar_fuente(termino) or [])
+        except Exception:
+            continue
     vistos, unicos = set(), []
     for item in candidatos:
         if not item:
             continue
-        clave = item.get("server_name") or item.get("identifier") or item.get("id")
-        if clave in vistos:
+        if _puntaje(item, termino) < 0:
+            continue
+        clave = (item.get("server_name") or item.get("identifier")
+                 or item.get("id") or "").lower()
+        if not clave or clave in vistos:
             continue
         vistos.add(clave)
         unicos.append(item)

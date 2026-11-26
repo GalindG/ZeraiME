@@ -1,5 +1,6 @@
 """Quality Gate externo (Docker) para el código generado."""
 from pathlib import Path
+import hashlib
 import json
 import os
 import shutil
@@ -12,7 +13,7 @@ from services import docker_control
 IMAGEN = "zeraime-quality:latest"
 MARCA = "__ZERAI_QUALITY__"
 FIN = "__ZERAI_END__"
-_CACHE = {"imagen": 0.0, "ok": False}
+_CACHE = {"imagen": 0.0, "ok": False, "fresca": None, "sha": ""}
 
 
 def _raiz(workspace=None):
@@ -49,10 +50,37 @@ def imagen_instalada(timeout=6):
     return _CACHE["ok"]
 
 
+def _sha_fuente():
+    if _CACHE.get("sha"):
+        return _CACHE["sha"]
+    digest = hashlib.sha256()
+    raiz = Path(__file__).resolve().parent.parent / "docker" / "quality-gate"
+    for nombre in ("runner.py", "static_checks.py", "Dockerfile"):
+        try:
+            digest.update((raiz / nombre).read_bytes())
+        except OSError:
+            pass
+    _CACHE["sha"] = digest.hexdigest()
+    return _CACHE["sha"]
+
+
+def imagen_fresca(timeout=6):
+    if not imagen_instalada(timeout):
+        return False
+    r = docker_control.ejecutar_docker(
+        ["image", "inspect", IMAGEN, "--format",
+         '{{ index .Config.Labels "zeraime.source_sha" }}'],
+        timeout=timeout)
+    actual = (getattr(r, "stdout", "") or "").strip() if r else ""
+    _CACHE["fresca"] = bool(r and r.returncode == 0 and actual == _sha_fuente())
+    return _CACHE["fresca"]
+
+
 def estado():
     return {
         "docker": docker_control.docker_disponible(),
         "imagen": imagen_instalada(),
+        "imagen_fresca": imagen_fresca(),
         "imagen_nombre": IMAGEN,
     }
 
@@ -107,8 +135,11 @@ def _fallback_host(root, files, mode):
                 problemas.append(f"{rel}: {(r.stderr or '')[:300]}")
     estatico = Path(__file__).resolve().parents[1] / "docker" / "quality-gate" / "static_checks.py"
     if estatico.is_file():
+        comando = [sys.executable, str(estatico), "--root", str(root)]
+        if files:
+            comando += ["--files", *files]
         r = subprocess.run(
-            [sys.executable, str(estatico), "--root", str(root)],
+            comando,
             capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=45,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -174,11 +205,19 @@ def gate(workspace, archivos=None, mode="fast", tr=None, paso=None,
          timeout=None):
     root = _raiz(workspace)
     files = _relativos(root, archivos)
-    datos = _ejecutar_contenedor(
-        root, files, mode, timeout or (180 if mode == "complete" else 75))
+    docker_listo = (docker_control.docker_disponible()
+                    and imagen_fresca())
+    if (docker_control.docker_disponible() and not docker_listo):
+        _avisar(tr, "[calidad] Imagen Docker desactualizada; usando gate local. "
+                    "Reconstruye zeraime-quality para usar Docker.", paso)
+    datos = None
+    if docker_listo:
+        datos = _ejecutar_contenedor(
+            root, files, mode, timeout or (180 if mode == "complete" else 75))
     if datos is None:
         datos = _fallback_host(root, files, mode)
-        _avisar(tr, "[calidad] Docker no disponible; usando gate local.", paso)
+        if not docker_listo:
+            _avisar(tr, "[calidad] Gate local aplicado.", paso)
     _verificar(tr, datos, paso)
     return datos
 
@@ -211,9 +250,12 @@ def instalar_imagen(progreso=None):
         except Exception:
             pass
     r = docker_control.ejecutar_docker(
-        ["build", "-t", IMAGEN, str(dockerfile)], timeout=1800)
+        ["build", "-t", IMAGEN,
+         "--label", f"zeraime.source_sha={_sha_fuente()}",
+         str(dockerfile)], timeout=1800)
     ok = bool(r and r.returncode == 0)
     _CACHE["imagen"] = 0.0
+    _CACHE["fresca"] = ok
     if progreso:
         try:
             progreso("Imagen lista" if ok else "No se pudo construir la imagen")

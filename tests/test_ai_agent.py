@@ -431,6 +431,197 @@ class AIAgentPureTests(TestCase):
             )
         )
 
+    def test_detectar_apertura_directa_resuelve_instalado(self):
+        candidato = {"nombre": "whatRust", "ruta": "C:/whatRust.lnk",
+                     "origen": "men? Inicio", "puntaje": 1.0}
+        with patch("services.tools.programas.buscar_programas",
+                   return_value=[candidato]), \
+                patch("services.tools.programas.elegir_programa",
+                      return_value=candidato):
+            self.assertEqual(
+                self.mod._detectar_apertura_directa("abre whatrust", {}),
+                "whatRust",
+            )
+
+    def test_pide_ver_pantalla_solo_para_observar(self):
+        self.assertTrue(self.mod._pide_ver_pantalla(
+            "Ve mi pantalla y dime porque sale eso en mi consola"))
+        self.assertTrue(self.mod._pide_ver_pantalla("mira mi monitor"))
+        self.assertFalse(self.mod._pide_ver_pantalla(
+            "abre la configuracion de pantalla"))
+        self.assertFalse(self.mod._pide_ver_pantalla(
+            "cambia el brillo de la pantalla"))
+
+    def test_ruta_apertura_programa_funciona_en_constructor(self):
+        cfg = {"_interaccion": "constructor", "programas": {},
+               "tools_activas": True, "nombre_ia": "Zerai",
+               "nombre_usuario": "Galin", "personalidad": "",
+               "tono_respuesta": "neutral"}
+        with patch.object(self.mod, "cargar_configuracion", return_value=cfg), \
+                patch.object(self.mod, "_detectar_apertura_directa",
+                             return_value="whatRust"), \
+                patch("services.tools.control_equipo._h_abrir_programa",
+                      return_value="OK abr? whatRust.") as abrir:
+            respuesta = self.mod.invocar_ia.__wrapped__(
+                "abre whatrust", modo_codigo=True)
+        self.assertEqual(respuesta, "OK abr? whatRust.")
+        abrir.assert_called_once_with({"nombre": "whatRust"})
+
+    def test_ruta_pantalla_captura_y_analiza(self):
+        cfg = {"_interaccion": "constructor", "programas": {},
+               "tools_activas": True, "nombre_ia": "Zerai",
+               "nombre_usuario": "Galin", "personalidad": "",
+               "tono_respuesta": "neutral"}
+        with patch.object(self.mod, "cargar_configuracion", return_value=cfg), \
+                patch("services.tools.catalogo._h_capturar_pantalla",
+                      return_value="Captura guardada\nAnalisis: error visible") as cap:
+            respuesta = self.mod.invocar_ia.__wrapped__(
+                "Ve mi pantalla y dime porque sale eso en mi consola",
+                modo_codigo=True)
+        self.assertIn("Analisis: error visible", respuesta)
+        cap.assert_called_once()
+
+    def test_analisis_mcp_no_exige_cambios_de_archivos(self):
+        cfg = {"_interaccion": "constructor", "programas": {},
+               "tools_activas": True, "nombre_ia": "Zerai",
+               "nombre_usuario": "Galin", "personalidad": "",
+               "tono_respuesta": "neutral"}
+        prep = {"tools": ["native_read"], "contexto": "MCP listo",
+                "entries": [{"id": "proteus-mcp"}]}
+        with patch.object(self.mod, "cargar_configuracion", return_value=cfg), \
+                patch.object(self.mod, "_preparar_mcp_peticion",
+                             return_value=prep), \
+                patch.object(self.mod, "_invocar_modo_explicito",
+                             return_value="EXPLICACION") as modo:
+            respuesta = self.mod.invocar_ia.__wrapped__(
+                "Lee el archivo PRACTICA.pdsprj y explica c?mo funciona",
+                modo_codigo=True)
+        self.assertEqual(respuesta, "EXPLICACION")
+        self.assertEqual(modo.call_args.args[0], "chat")
+        self.assertTrue(modo.call_args.kwargs["permitir_tools"])
+        self.assertEqual(modo.call_args.kwargs["salida_override"], 4096)
+
+    def test_resumen_live_pdsprj_comprime_componentes_y_redes(self):
+        estado = {
+            "components": [
+                {"ref": "U1", "device": "MM74C922", "address": "0x1",
+                 "pins": [{"number": "1", "name": "A", "wire": "0x10"}]},
+                {"ref": "R1", "device": "RES", "value": "10k",
+                 "address": "0x2",
+                 "pins": [{"number": "1", "name": "1", "wire": "0x10"}]},
+                {"ref": "D1", "device": "LED", "address": "0x3",
+                 "pins": [{"number": "1", "name": "A", "wire": "0x0"}]},
+            ],
+            "wires": [{
+                "address": "0x10",
+                "endpoints": [{"owner": "0x1", "xy": [0, 0]},
+                              {"owner": "0x2", "xy": [1, 0]}],
+                "labels": [{"text": "VCC"}],
+            }],
+            "objects": [],
+        }
+        texto = self.mod._resumir_live_pdsprj({"state": estado})
+        self.assertIn("3 componentes", texto)
+        self.assertIn("MM74C922", texto)
+        self.assertIn("R1: RES=10k", texto)
+        self.assertIn("Red VCC: U1.1(A), R1.1(1)", texto)
+
+    def test_evidencia_pdsprj_hace_varias_peticiones_y_cierra(self):
+        import json
+        live = json.dumps({"state": {
+            "components": [
+                {"ref": "U1", "device": "MM74C922", "address": "0x1",
+                 "pins": [{"number": "1", "name": "A", "wire": "0x10"}]},
+            ],
+            "wires": [{
+                "address": "0x10",
+                "endpoints": [{"owner": "0x1", "xy": [0, 0]},
+                              {"owner": "0x0", "xy": [1, 0]}],
+                "labels": [{"text": "VCC"}],
+            }],
+            "objects": [],
+        }})
+        prep = {"entries": [{"id": "proteus-mcp"}]}
+        with patch("services.mcp.manager.llamar", side_effect=[
+                json.dumps({"sha256": "abc"}),
+                json.dumps({"session": "s1"}),
+                live,
+                json.dumps({"status": "closed"})]) as llamar:
+            texto = self.mod._evidencia_pdsprj(
+                "C:/x/PRACTICA.pdsprj", prep)
+        self.assertIn("EVIDENCIA MCP COMPRIMIDA", texto)
+        self.assertIn("Red VCC: U1.1(A)", texto)
+        self.assertEqual([call.args[1] for call in llamar.call_args_list],
+                         ["native_inspect", "project_open", "live_read",
+                          "project_close"])
+
+    def test_analisis_con_evidencia_sigue_haciendo_peticiones_y_responde(self):
+        cfg = {"_interaccion": "constructor", "programas": {},
+               "tools_activas": True, "nombre_ia": "Zerai",
+               "nombre_usuario": "Galin", "personalidad": "",
+               "tono_respuesta": "neutral"}
+        prep = {"tools": ["live_read"], "contexto": "MCP listo",
+                "entries": [{"id": "proteus-mcp"}]}
+        with patch.object(self.mod, "cargar_configuracion", return_value=cfg), \
+                patch.object(self.mod, "_preparar_mcp_peticion",
+                             return_value=prep), \
+                patch.object(self.mod, "_ultima_ruta_pdsprj",
+                             return_value="C:/x/PRACTICA.pdsprj"), \
+                patch.object(self.mod, "_evidencia_pdsprj",
+                             return_value="EVIDENCIA COMPRIMIDA"), \
+                patch.object(self.mod, "_invocar_modo_explicito",
+                             side_effect=["", "EXPLICACION COMPLETA"]) as modo:
+            respuesta = self.mod.invocar_ia.__wrapped__(
+                "Analiza y explícame bien el circuito del .pdsprj",
+                modo_codigo=True)
+        self.assertEqual(respuesta, "EXPLICACION COMPLETA")
+        self.assertEqual(modo.call_count, 2)
+        self.assertTrue(modo.call_args_list[0].kwargs["permitir_tools"])
+        self.assertFalse(modo.call_args_list[1].kwargs["permitir_tools"])
+        self.assertIn("EVIDENCIA COMPRIMIDA",
+                      modo.call_args_list[0].args[3]["_mcp_context"])
+
+    def test_preflight_activa_mcp_instalado(self):
+        entry = {"id": "proteus-mcp", "titulo": "Proteus MCP",
+                 "server_name": "proteus-mcp", "tools": ["native_export"]}
+        with patch("services.mcp.catalog.listar", return_value=[entry]), \
+                patch("services.mcp.catalog.obtener", return_value=entry), \
+                patch("services.mcp.manager.registrar_tools") as tools, \
+                patch("services.mcp.assistant._consultar_termino",
+                      return_value="proteus"):
+            prep = self.mod._preparar_mcp_peticion(
+                "Usa el MCP de proteus y haz un circuito")
+        self.assertIsNotNone(prep)
+        self.assertEqual(prep["entries"][0]["id"], "proteus-mcp")
+        self.assertIn("native_export", prep["tools"])
+        self.assertIn("preguntar_usuario", prep["contexto"])
+        tools.assert_called_once_with(entry)
+
+    def test_peticion_markdown_no_entra_al_constructor(self):
+        cfg = {"_interaccion": "constructor", "programas": {},
+               "tools_activas": True, "nombre_ia": "Zerai",
+               "nombre_usuario": "Galin", "personalidad": "",
+               "tono_respuesta": "neutral"}
+        with patch.object(self.mod, "cargar_configuracion", return_value=cfg), \
+                patch.object(self.mod, "_invocar_modo_explicito",
+                             return_value="LISTO") as modo:
+            respuesta = self.mod.invocar_ia.__wrapped__(
+                "Dámelo en markdown porfa", modo_codigo=True)
+        self.assertEqual(respuesta, "LISTO")
+        self.assertEqual(modo.call_args.args[0], "chat")
+        self.assertFalse(modo.call_args.kwargs["permitir_tools"])
+        self.assertEqual(modo.call_args.kwargs["salida_override"], 4096)
+
+    def test_peticion_de_codigo_en_markdown_sigue_siendo_codigo(self):
+        self.assertFalse(self.mod._es_peticion_formato_o_aclaracion(
+            "Dame un código en markdown para ordenar una lista"))
+        self.assertTrue(self.mod._es_peticion_formato_o_aclaracion(
+            "Dámelo en markdown porfa"))
+
+    def test_peticion_pdf_no_se_confunde_con_formato(self):
+        self.assertFalse(self.mod._es_peticion_formato_o_aclaracion(
+            "Hazme una investigación de Umamusume en un pdf y ponlo en mi escritorio"))
+
     def test_tokens_codigo_no_corta(self):
         num_ctx, max_tokens = self.mod._calcular_num_ctx_y_max_tokens_tecnico(
             "hazme un juego tipo tetris en javascript", "")

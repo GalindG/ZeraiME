@@ -10,6 +10,7 @@ No toca Tkinter: solo sistema de archivos y strings.
 
 import os
 import re
+import shutil
 
 from model.config_manager import cargar_configuracion
 
@@ -53,10 +54,10 @@ def _esta_dentro(base: str, candidato: str) -> bool:
 
 
 def resolver_seguro(nombre: str):
-    """Devuelve (ruta_absoluta | None, base) para un nombre relativo.
+    """Devuelve (ruta_absoluta | None, base) dentro de la carpeta de trabajo.
 
-    ``None`` significa que la ruta intenta salir de la carpeta de trabajo o
-    es absoluta/unidad/UNC y por tanto se rechaza.
+    Acepta rutas relativas y absolutas que estén dentro del workspace. Rechaza
+    rutas fuera, unidades sueltas, rutas relativas a unidad y UNC.
     """
     base = ruta_base()
     if nombre is None:
@@ -65,9 +66,14 @@ def resolver_seguro(nombre: str):
     if not n:
         return None, base
     n = n.replace("\\", os.sep).replace("/", os.sep)
-    if os.path.isabs(n) or re.match(r"^[a-zA-Z]:", n) or n.startswith(("\\\\", "//")):
+    if n.startswith(("\\\\", "//")):
         return None, base
-    candidato = os.path.abspath(os.path.join(base, n))
+    if re.match(r"^[a-zA-Z]:(?![\\/])", n):
+        return None, base
+    if os.path.isabs(n) or re.match(r"^[a-zA-Z]:[\\/]", n):
+        candidato = os.path.abspath(n)
+    else:
+        candidato = os.path.abspath(os.path.join(base, n))
     if not _esta_dentro(base, candidato):
         return None, base
     return candidato, base
@@ -354,17 +360,29 @@ def renombrar_ws(origen: str, destino: str) -> dict:
     return {"ok": True, "ruta": ruta_d, "rel": os.path.relpath(ruta_d, base)}
 
 
-def eliminar_archivo_ws(nombre: str) -> dict:
-    """Elimina un archivo (no carpetas) dentro de la carpeta de trabajo."""
+def eliminar_archivo_ws(nombre: str, recursivo: bool = False) -> dict:
+    """Elimina un archivo o, con ``recursivo``, una carpeta del workspace."""
     from services.run_context import comprobar
     comprobar()
     ruta, base = resolver_seguro(nombre)
     if ruta is None:
         return {"ok": False, "error": "Ruta fuera de la carpeta de trabajo."}
     if os.path.isdir(ruta):
-        return {"ok": False, "error": "Por seguridad no borro carpetas."}
+        if os.path.normcase(os.path.abspath(ruta)) == os.path.normcase(os.path.abspath(base)):
+            return {"ok": False, "error": "No borro la raíz del workspace."}
+        if not recursivo:
+            return {"ok": False,
+                    "error": ("Es una carpeta. Repite con recursivo: true "
+                              "si de verdad quieres borrarla completa.")}
+        try:
+            shutil.rmtree(ruta)
+        except OSError as e:
+            return {"ok": False, "error": f"No pude eliminar la carpeta: {e}"}
+        print(f"[WORKSPACE] Eliminada carpeta {os.path.relpath(ruta, base)}")
+        return {"ok": True, "rel": os.path.relpath(ruta, base),
+                "carpeta": True}
     if not os.path.isfile(ruta):
-        return {"ok": False, "error": f"No encontré el archivo: {nombre}"}
+        return {"ok": False, "error": f"No encontrǸ el archivo: {nombre}"}
     try:
         os.remove(ruta)
     except OSError as e:

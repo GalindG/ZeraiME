@@ -54,11 +54,21 @@ class EjecutarRiesgoTests(TestCase):
 
     def test_destructivos_denegados(self):
         for cmd in ("format C:", "diskpart", "bcdedit", "rm -rf /",
-                    "del /f /s /q C:\\*", "reg add HKLM\\x",
-                    "shutdown /s"):
+                    "shutdown /s", "mkfs.ext4 /dev/sda"):
             with self.subTest(cmd=cmd):
                 self.assertEqual(self.mod.evaluar_riesgo(cmd)["nivel"],
                                  "denegado")
+
+    def test_borrados_y_permisos_piden_confirmacion_critica(self):
+        for cmd in ("del /f /s /q C:\\temp\\*",
+                    "rd /s /q C:\\temp\\basura",
+                    "takeown /f C:\\temp /r /d S",
+                    "icacls C:\\temp /grant usuario:F /t",
+                    "reg add HKLM\\x", "cipher /w:C:\\temp"):
+            with self.subTest(cmd=cmd):
+                riesgo = self.mod.evaluar_riesgo(cmd)
+                self.assertEqual(riesgo["nivel"], "confirmar")
+                self.assertTrue(riesgo.get("critico"))
 
     def test_desconocido_pide_confirmacion(self):
         self.assertEqual(self.mod.evaluar_riesgo("hacer-algo-raro")["nivel"],
@@ -114,6 +124,18 @@ class EjecutarComandoTests(TestCase):
         salida = self.mod._h_ejecutar({"comando": _cmd_print("99")})
         self.assertIn("exit 0", salida)
         self.assertIn("99", salida)
+
+    def test_comando_critico_autorizado_se_ejecuta(self):
+        from services.confirmaciones import confirmaciones
+        sub = os.path.join(self.tmp.name, "borrar")
+        os.makedirs(sub)
+        with open(os.path.join(sub, "x.txt"), "w", encoding="utf-8") as f:
+            f.write("x")
+        with confirmaciones(lambda _n, _d: True):
+            salida = self.mod._h_ejecutar({
+                "comando": 'rd /s /q "borrar"', "interprete": "cmd"})
+        self.assertNotIn("bloqueado", salida.lower())
+        self.assertFalse(os.path.exists(sub))
 
     def test_segundo_plano_y_listado(self):
         datos = self.mod.iniciar_segundo_plano(

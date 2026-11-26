@@ -19,6 +19,16 @@ class MCPAssistantTests(TestCase):
         self.assertTrue(res["manejado"])
         self.assertIn("Godot", res["texto"])
 
+    def test_consultar_termino_ignora_instruccion_extra(self):
+        self.assertEqual(
+            assistant._consultar_termino(
+                "Busca un MCP de proteus y dime para que versión de proteus es"),
+            "proteus")
+        self.assertEqual(assistant._consultar_termino(
+            "Descarga un MCP de Godot"), "Godot")
+        self.assertEqual(assistant._consultar_termino(
+            "Busca un MCP de Labcenter Proteus"), "Labcenter Proteus")
+
     def test_buscar_muestra_candidatos_y_pide_confirmacion(self):
         candidato = {"id": "godot", "titulo": "Godot", "version": "1",
                      "fuente": "registry", "install_kind": "npm",

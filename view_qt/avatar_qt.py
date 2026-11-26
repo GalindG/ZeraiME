@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal, QPoint, QRect, QEvent
 from PySide6.QtGui import QGuiApplication, QPixmap, QImage, QCursor, QRegion
-from PySide6.QtWidgets import QWidget, QLabel, QVBoxLayout
+from PySide6.QtWidgets import QWidget, QLabel, QVBoxLayout, QPushButton
 
 from model.avatar_assets import INCLUIDO, MAX_CUADROS, cargar_cuadros, datos_avatar, es_copia_anterior
 from model.config_manager import cargar_configuracion
@@ -37,6 +37,8 @@ def _pixmap(img, dpr):
 
 
 class Globo(QWidget):
+    cerrada = Signal()
+
     def __init__(self, tema_nombre, parent=None):
         super().__init__(parent)
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
@@ -45,19 +47,40 @@ class Globo(QWidget):
         lay.setContentsMargins(2, 2, 2, 2)
         self.lbl = QLabel("")
         self.lbl.setWordWrap(True)
+        self.lbl.setMaximumWidth(300)
         self.lbl.setStyleSheet(
-            "background:rgba(30,60,90,200);color:#fff;border-radius:10px;"
-            "padding:5px;font-size:11px;")
-        self.lbl.setMaximumWidth(232)
+            "background:rgba(30,60,90,210);color:#fff;border-radius:10px;"
+            "padding:5px 24px 5px 7px;font-size:11px;")
+        self.cerrar = QPushButton("\u00d7", self)
+        self.cerrar.setFixedSize(18, 18)
+        self.cerrar.setCursor(Qt.PointingHandCursor)
+        self.cerrar.setToolTip("Cerrar mensaje")
+        self.cerrar.setAccessibleName("Cerrar mensaje")
+        self.cerrar.setStyleSheet(
+            "QPushButton{background:rgba(0,0,0,70);color:#fff;border:none;"
+            "border-radius:9px;font-size:13px;font-weight:bold;padding:0;}"
+            "QPushButton:hover{background:rgba(0,0,0,120);}")
+        self.cerrar.clicked.connect(self._cerrar)
         lay.addWidget(self.lbl)
         self.hide()
+
+    def _cerrar(self):
+        self.hide()
+        self.cerrada.emit()
+
+    def resizeEvent(self, evento):
+        super().resizeEvent(evento)
+        self.cerrar.move(self.width() - 22, 4)
+        self.cerrar.raise_()
 
     def mostrar(self, texto, pos):
         self.lbl.setText(texto)
         self.adjustSize()
+        self.cerrar.move(self.width() - 22, 4)
         self.move(pos)
         self.show()
         self.raise_()
+        self.cerrar.raise_()
 
 
 _EXTENSIONES_IMAGEN = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
@@ -93,6 +116,7 @@ class AvatarQt(QWidget):
         self._globo_timer = QTimer(self)
         self._globo_timer.setSingleShot(True)
         self._globo_timer.timeout.connect(self.globo.hide)
+        self.globo.cerrada.connect(self._globo_timer.stop)
         self._tam = 200
         self._cache = {}
         self._lado = "derecha"
@@ -352,9 +376,14 @@ class AvatarQt(QWidget):
 
     def decir(self, texto):
         if texto and self.isVisible():
+            texto = str(texto)
             self.globo.mostrar(texto, self.pos())
             self.globo.move(self._pos_globo())
-            self._globo_timer.start(5500)
+            self._globo_timer.stop()
+            # El texto largo se queda hasta que el usuario pulse la X.
+            if len(texto) <= 260:
+                duracion = max(12000, min(30000, 10000 + len(texto) * 60))
+                self._globo_timer.start(duracion)
 
     def hablar_iniciar(self):
         empezando = not self._hablando
