@@ -302,7 +302,8 @@ class PanelAgenteQt(QWidget):
             self.pensamiento_delta(ev.get("texto", ""))
         elif tipo == "tool_inicio":
             params = ev.get("params") or {}
-            resumen = ", ".join(f"{k}={str(v)[:40]}" for k, v in list(params.items())[:4])
+            from services.tools.traza import resumir_parametros
+            resumen = resumir_parametros(params)
             self._linea(f"▶ <b>{_esc(ev.get('nombre'))}</b> {_esc(resumen)}", "#1e6fd9")
         elif tipo == "tool_fin":
             icono = "✓" if ev.get("ok") else "✗"

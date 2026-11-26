@@ -170,8 +170,8 @@ class BurbujaTraza(ctk.CTkFrame):
                 self._fila("🧠 " + txt.replace("\n", " ")[:400], TENUE)
         elif tipo == "tool_inicio":
             self._paso = max(self._paso, ev.get("paso", self._paso))
-            args = ", ".join(f"{k}={str(v)[:40]}"
-                             for k, v in (ev.get("params") or {}).items())
+            from services.tools.traza import resumir_parametros
+            args = resumir_parametros(ev.get("params"))
             lbl = self._fila(f"🔧 {ev.get('nombre')}({args})  ⏳", AMBAR)
             self._tool_actual[ev.get("nombre")] = lbl
         elif tipo == "tool_fin":

@@ -2261,37 +2261,41 @@ def _tecnicas_estilo_texto(max_chars: int = 3500) -> str:
         return ""
 
 
-def _prompt_tools(es_api=False, guiado=False, categorias=None):
+_PROTOCOLO_TEXTO = (
+    "Usa [TOOL: nombre | parámetro: valor] o bloques [TOOL] y [/TOOL] "
+    "con un parámetro por línea. Un contenido multilínea va en el último campo, sin cercas Markdown."
+)
+
+
+def _prompt_tools(es_api=False, guiado=False, categorias=None, *, solo=None, excluidas=()):
     from services.tools.catalogo import registrar_catalogo
     from services.tools.registro import catalogo_texto
+
     registrar_catalogo()
-    text = (
-        "Eres un agente de programación. Entiende la petición y el proyecto existente. "
-        "Haz un plan con pasos comprobables y trabaja en módulos pequeños. "
-        "Lee archivos y símbolos relevantes antes de editar. Mantén contratos entre módulos. "
-        "Usa entorno para identificar runtimes, instalar para dependencias y descargar para recursos de Internet. "
-        "Usa crear para iniciar y editar/agregar para completar. "
-        "Verifica con build, pruebas y UI real según el entorno. "
-        "Un análisis de sintaxis no demuestra funcionalidad. Indica las comprobaciones no disponibles. "
-        "Corrige la causa del fallo; no ocultes errores con retornos vacíos ni elimines funciones requeridas. "
-        "Las herramientas modifican el disco real. No repitas escrituras confirmadas. "
-        "Informa archivos, comprobaciones y pendientes en español.\n"
-        "PROTOCOLO LOCAL: [TOOL: leer | nombre: ruta | lineas: 1-30]. "
-        "Contenido multilínea: [TOOL]\nnombre: crear\narchivo: ruta\ncontenido:\ncódigo\n[/TOOL]. "
-        "Sin cercas Markdown dentro de argumentos. Envía cambios pequeños; completa con agregar. "
-        "Para editar usa nombre, lineas: A-B y nuevo. Si antes de crear falta una decisión "
-        "del usuario, usa preguntar_usuario.\nHERRAMIENTAS DISPONIBLES:\n" + catalogo_texto(categorias))
+    flujo = (
+        "Trabaja como agente de ZeraiME. Para una tarea sencilla usa directamente la herramienta suficiente. "
+        "Para un proyecto o varios entregables crea un plan breve con pasos comprobables. "
+        "Inspecciona los manifiestos, archivos y símbolos relevantes; consulta entorno si falta conocer el runtime. "
+        "Usa crear para archivos de texto completos, editar para cambios precisos y documento_crear o "
+        "el conversor o programa disponible para formatos estructurados y binarios. "
+        "Respeta las rutas solicitadas. Ejecutar es para construir, probar y lanzar el proyecto. "
+        "Completa los módulos y sus dependencias antes de verificar. Comprueba el punto de entrada y "
+        "los flujos pedidos con una prueba real del entorno. Registra lo creado, verificado y abierto "
+        "con actualizar_plan y el tipo correspondiente. La sintaxis por sí sola no prueba el funcionamiento. "
+        "Si hay errores, usa la salida observada para corregir su causa. Al recuperar una sesión, continúa "
+        "el siguiente paso pendiente y revisa la evidencia antes de repetir escrituras. "
+        "Si falta una decisión indispensable del usuario, usa preguntar_usuario. "
+        "Al cerrar, informa en español los archivos, las pruebas realizadas y los pendientes."
+    )
+    if es_api:
+        return flujo + "\n[FORMATO NATIVO] Usa las funciones declaradas en esta llamada."
     if guiado:
-        base = (text.split('PROTOCOLO LOCAL:', 1)[0] +
-                'FORMATO GUIADO: cada turno es una acción JSON del esquema. '
-                'herramienta selecciona una función del catálogo y argumentos contiene sus parámetros reales. '
-                'En herramientas de archivos, nombre es la ruta del archivo (por ejemplo modulo.py), no una función. '
-                'Para crear o editar, contenido/nuevo debe ser la implementación concreta y ejecutable de la petición. '
-                'Edita por rangos de líneas con lineas y nuevo: no copies la fuente anterior ni encabezados del contexto. '
-                'Completa módulos con cambios pequeños; usa agregar para fragmentos contiguos. '
-                'Para finalizar usa herramienta responder y su campo respuesta.\nHERRAMIENTAS DISPONIBLES:\n' + catalogo_texto(categorias))
-        return base
-    return text
+        formato = ("[FORMATO JSON] Emite una acción del esquema con herramienta y argumentos. "
+                   "Para finalizar usa responder y su campo respuesta.")
+    else:
+        formato = "[FORMATO TEXTO] " + _PROTOCOLO_TEXTO
+    catalogo = catalogo_texto(categorias, solo=solo, excluidas=excluidas)
+    return f"{flujo}\n{formato}\nHERRAMIENTAS DISPONIBLES:\n{catalogo}"
 
 
 def _prompt_control_api(config):
@@ -2359,7 +2363,9 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                        permiso_cb, objetivo, traza_cb=None, debe_detenerse=None,
                        revisar_visual_cb=None, on_reasoning_cb=None, requiere_cambios=None,
                        prompt_override=None):
-    from services.tools.bucle import _CONTROL_PROGRESO, _TOOLS_LECTURA, ejecutar_tarea
+    from services.tools.bucle import _CONTROL_PROGRESO, _TOOLS_LECTURA, _es_tarea_construccion, ejecutar_tarea
+    from services.tools.progreso import herramienta_preferida, herramienta_restringida
+    from model.agent_loop_settings import obtener as ajustes_bucle
     from services.tools import asistente_local, protocolo
 
     es_api = isinstance(llm, ClienteAPIOnline)
@@ -2392,15 +2398,17 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             except Exception:
                 pass
             from langchain_core.messages import HumanMessage, SystemMessage
-            return str(cliente.invoke([
+            return cliente.invoke([
                 SystemMessage(content=(
                     "Eres un compactador de contexto. Devuelve solo el resumen "
                     "pedido, sin herramientas y sin inventar datos.")),
                 HumanMessage(content=prompt),
-            ]))
+            ])
 
+        politica_api = PoliticaContexto.desde_perfil(api_cfg)
+        politica_api.umbral_compactacion = ajustes_bucle()["compactacion"]
         gestor_contexto = GestorContexto(
-            PoliticaContexto.desde_perfil(api_cfg),
+            politica_api,
             workspace=None,
             session_id=(actual().session_id if actual() else None),
             resumir_cb=_resumir_contexto, emitir=traza_cb)
@@ -2412,13 +2420,13 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             PoliticaContexto(
                 ventana=ventana_local,
                 reserva_salida=min(salida_local, max(256, ventana_local // 4)),
-                umbral_compactacion=1.0,
+                umbral_compactacion=ajustes_bucle()["compactacion"],
             ),
             workspace=None,
             session_id=(actual().session_id if actual() else None),
             resumir_cb=None,
             emitir=traza_cb)
-    prompt_tools = prompt_override if prompt_override is not None else _prompt_tools(es_api=es_api, guiado=not es_api and isinstance(llm, ClienteLocal) and ajustes['acciones_estructuradas'], categorias=categorias_iniciales if es_api else None)
+    prompt_tools = prompt_override if prompt_override is not None else _prompt_tools(es_api=bool(es_api and llm.tools), guiado=not es_api and isinstance(llm, ClienteLocal) and ajustes['acciones_estructuradas'], categorias=categorias_iniciales if es_api else None)
     scratch = ([{"role": "system", "content": prompt_tools}]
                if prompt_tools else [])
     if prompt_tools and not es_api:
@@ -2481,39 +2489,35 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             cats = set(categorias_iniciales)
             cats.update(config.get("_categorias_extra") or [])
             llm_turno = llm.con_tools(esquemas_nativos(cats))
+        restringida = herramienta_restringida()
+        if restringida and es_api and llm_turno.tools:
+            llm_turno = llm_turno.con_tools(
+                [t for t in llm_turno.tools if t["function"]["name"] != restringida])
         last_action = max((i for i, m in enumerate(msgs) if m.get('role') == 'assistant'), default=-1)
         force_action = agent_turn and any(m.get('role') == 'system'
             and str(m.get('content', '')).startswith(_CONTROL_PROGRESO) for m in msgs[last_action + 1:])
         if force_action and es_api and llm_turno.tools:
             llm_turno = llm_turno.con_tools([t for t in llm_turno.tools if t["function"]["name"] not in _TOOLS_LECTURA])
+        autorizadas = None
+        schema = None
         if guided:
             from services.local_actions import esquema, ACCIONES_DE_PROGRESO, ACCIONES_NUCLEO
-            schema = esquema(ACCIONES_DE_PROGRESO if force_action else ACCIONES_NUCLEO)
+            autorizadas = (ACCIONES_DE_PROGRESO if force_action else ACCIONES_NUCLEO) - {restringida}
+            schema = esquema(autorizadas)
             llm_turno = llm.con_formato(schema)
-        if agent_turn:
-            instruction = ("Usa funciones nativas para actuar. Al concluir responde con archivos, comprobaciones y pendientes." if es_api and llm.tools else
-                           "Devuelve una sola llamada [TOOL] completa para el siguiente paso. "
-                           "Escribe un módulo pequeño por vez; lee el resultado antes de seguir. "
-                           "Usa exactamente el protocolo y los nombres disponibles; no escribas un tutorial.")
-            if guided:
-                instruction = ('Devuelve una sola acción JSON: {"herramienta":"nombre exacto",'
-                    '"argumentos":{...},"respuesta":""}. Usa los parámetros del catálogo. '
-                    'Para terminar: {"herramienta":"responder","argumentos":{},"respuesta":"resultado y pendientes"}. '
-                    'No escribas [TOOL], Markdown ni tutoriales: Python adapta el JSON al protocolo. '
-                    'Si aún no hay plan, usa herramienta plan con argumentos items (pasos separados por ;). '
-                    'No crees un archivo de plan. Escribe como máximo 60 líneas de código por acción; '
-                    'completa archivos con agregar y comprueba cada módulo antes de avanzar.')
-            if guided:
-                # Los archivos llegan después de la pregunta en scratch. El
-                # modelo pequeño debe ver la tarea actual al final, sin otra
-                # copia que consuma presupuesto o desplace el código relevante.
-                last_user = max((i for i, message in enumerate(msgs) if message.get('role') == 'user'), default=-1)
-                if last_user >= 0:
-                    msgs = [message for i, message in enumerate(msgs) if i != last_user] + [msgs[last_user]]
-            msgs = [*msgs, {"role": "system", "content": instruction}]
+            ultimo_usuario = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=-1)
+            if ultimo_usuario >= 0:
+                msgs = [m for i, m in enumerate(msgs) if i != ultimo_usuario] + [msgs[ultimo_usuario]]
+        if agent_turn and prompt_override is None:
+            prompt_efectivo = _prompt_tools(
+                es_api=bool(es_api and llm_turno.tools), guiado=guided,
+                categorias=categorias_iniciales if es_api else None,
+                solo=autorizadas, excluidas={restringida})
+            msgs = [dict(m, content=prompt_efectivo) if m.get("role") == "system"
+                    and m.get("content") == prompt_tools else m for m in msgs]
         if gestor_contexto is not None:
             msgs = gestor_contexto.preparar(
-                msgs, tools=llm_turno.tools if es_api else None,
+                msgs, tools=llm_turno.tools if es_api else (schema if guided else None),
                 objetivo=objetivo_contextual)
         else:
             msgs = preparar_contexto(msgs, context, output,
@@ -2545,10 +2549,15 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                     pass
 
         with _generacion_lock:
+            parametros = parametros_continuacion
+            preferida = herramienta_preferida()
+            if es_api and preferida and any(t["function"]["name"] == preferida for t in llm_turno.tools):
+                parametros = {**parametros_continuacion,
+                              "tool_choice": {"type": "function", "function": {"name": preferida}}}
             return complete(_invocar_con_stream(llm_turno, lc, _token_envuelto,
                                        debe_detenerse=_parar,
                                        on_reasoning=on_reasoning_cb,
-                                       parametros_continuacion=parametros_continuacion))
+                                       parametros_continuacion=parametros))
 
     # Canal ALTERNO (temperatura alta) para los reintentos de la cirugía del
     # bucle: mismos watchdogs (tiempo por paso, debe_detenerse).
@@ -2600,12 +2609,13 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             scratch, _generar, emitir=traza_cb, pedir_permiso=permiso_cb,
             objetivo=objetivo_contextual, debe_detenerse=debe_detenerse,
             max_pasos=max_pasos, generar_alterno=_generar_alterno,
-            es_api=es_api, es_codigo=bool(es_tecnico and requiere_cambios is not False),
+            es_api=es_api, es_codigo=bool(requiere_cambios is not False and (
+                es_tecnico or _es_tarea_construccion(objetivo))),
             gestor_contexto=gestor_contexto,
             revisar_visual_cb=revisar_visual_cb if ajustes["revision_visual"] else None)
         # Un segundo turno acotado evita devolver "Usa Reanudar" al usuario:
         # el agente retoma el estado guardado y termina los pendientes.
-        if (es_api and es_tecnico and res.get("agotado")
+        if (es_api and es_tecnico and res.get("agotado") and res.get("motivo_cierre") != "bucle"
                 and not (debe_detenerse and debe_detenerse())):
             print("[RECUPERACION] reintento automático tras cierre incompleto")
             recuperacion = [dict(m) for m in scratch]
@@ -2710,21 +2720,27 @@ def _invocar_con_stream(llm, mensajes, on_token=None, debe_detenerse=None,
             other = MODELO_CHAT if llm.model == MODELO_CODIGO else MODELO_CODIGO
             descargar_modelo_local(other)
         opciones = {"parametros_peticion": parametros} if parametros else {}
-        if on_token is None:
-            return normalizar_resultado(llm.invoke(lc, **opciones))
+        def invocar_api(mensajes_api):
+            if on_token is None:
+                return llm.invoke(mensajes_api, **opciones)
+            return llm.stream(mensajes_api, on_token, debe_detenerse=stopped,
+                              on_reasoning=on_reasoning, **opciones)
+
         if api:
             try:
-                return normalizar_resultado(llm.stream(lc, on_token,
-                    debe_detenerse=stopped, on_reasoning=on_reasoning, **opciones))
+                return normalizar_resultado(invocar_api(lc))
             except ErrorAPI as exc:
-                # Fallback solo por rechazo explícito de tools antes de ejecutar nada.
-                if llm.tools and llm.tools_mode == 'auto' and exc.status_code in (400, 404, 422) and any(
-                        word in str(exc).lower() for word in ("tool", "function")):
-                    llm.tools = []
-                    lc = [*lc, {"role": "system", "content": "Este endpoint no acepta funciones nativas. Usa el protocolo de bloques [TOOL] descrito en las instrucciones."}]
-                    return normalizar_resultado(llm.stream(lc, on_token,
-                        debe_detenerse=stopped, on_reasoning=on_reasoning, **opciones))
-                raise
+                if not (llm.tools and llm.tools_mode == "auto" and exc.status_code in (400, 404, 422)
+                        and any(word in str(exc).lower() for word in ("tool", "function"))):
+                    raise
+                from services.tools.registro import catalogo_texto
+                permitidas = {t["function"]["name"] for t in llm.tools}
+                llm.tools = []
+                opciones = {"parametros_peticion": {k: v for k, v in parametros.items() if k != "tool_choice"}}
+                texto = _PROTOCOLO_TEXTO + "\n" + catalogo_texto(solo=permitidas)
+                return normalizar_resultado(invocar_api([*lc, {"role": "system", "content": texto}]))
+        if on_token is None:
+            return normalizar_resultado(llm.invoke(lc))
         parts, metadata, usage = [], {}, {}
         stream = llm.stream(lc)
         try:
@@ -2836,7 +2852,10 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
     contenido_llm = _contenido_con_imagenes(
         contenido, imagenes or [], rol if perfil is not None else None)
     mensajes.append(HumanMessage(content=contenido_llm))
-    llm = _obtener_llm(modelo, 0.1 if codigo else 0.65, KEEP_ALIVE,
+    from model.agent_loop_settings import obtener as ajustes_bucle
+    opciones_codigo = ajustes_bucle()
+    llm = _obtener_llm(modelo, opciones_codigo["temperatura"] if codigo else 0.65, KEEP_ALIVE,
+                      opciones_codigo["repeat_penalty"] if codigo else CHAT_PENALIZACION_BASE,
                       max_tokens=salida, num_ctx=ajustes['codigo_ctx' if codigo else 'chat_ctx'])
     if modo == 'constructor':
         from services.confirmaciones import confirmaciones
@@ -3489,11 +3508,13 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
 
     contiene_cifras_sistema = bool(mensaje_sistema_oculto and re.search(r'\d', mensaje_sistema_oculto))
 
+    from model.agent_loop_settings import obtener as ajustes_bucle
+    opciones_codigo = ajustes_bucle()
     es_edicion_pura = False
     if es_tecnico:
         modelo_elegido = MODELO_CODIGO
-        temperatura = 0.0
-        penalizacion = CODE_PENALIZACION_BASE
+        temperatura = opciones_codigo["temperatura"]
+        penalizacion = opciones_codigo["repeat_penalty"]
         historial = _historial_tecnico
         es_edicion_pura = _es_peticion_edicion_pura(mensaje_usuario)
         if es_edicion_pura:
@@ -3518,8 +3539,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
             # tools activas hay que escribir archivos COMPLETOS en los bloques:
             # 150/400 tokens no alcanzan físicamente.
             modelo_elegido = MODELO_CODIGO
-            temperatura = 0.0
-            penalizacion = CODE_PENALIZACION_BASE
+            temperatura = opciones_codigo["temperatura"]
+            penalizacion = opciones_codigo["repeat_penalty"]
             max_tokens_respuesta = None
         else:
             max_tokens_respuesta = CHAT_MAX_TOKENS_LARGO if respuesta_larga_solicitada else CHAT_MAX_TOKENS_CORTO

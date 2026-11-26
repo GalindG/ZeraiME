@@ -128,30 +128,51 @@ def _h_abrir_programa(p):
 
 
 def _h_abrir(p):
-    objetivo = (p.get("ruta") or p.get("url") or p.get("nombre")
-                or p.get("programa") or "").strip()
+    from pathlib import Path
+    from urllib.parse import urlsplit
+    from urllib.request import url2pathname
+    import webbrowser
+
+    from services.tools.archivos import TextoArchivo, error
+    from utils.workspace import resolver_seguro
+
+    estricto = bool(p.get("ruta_o_url"))
+    objetivo = (p.get("ruta_o_url") or p.get("ruta") or p.get("url") or
+                p.get("nombre") or p.get("programa") or "").strip()
     if not objetivo:
-        return "ERROR: falta 'ruta', 'url' o 'nombre'."
-    if re.match(r"^https?://", objetivo) or objetivo.startswith("www."):
-        import webbrowser
-        url = objetivo if objetivo.startswith("http") else "https://" + objetivo
-        webbrowser.open(url)
-        return f"OK abrí {url} en el navegador."
-    if objetivo.startswith("ms-settings:"):
+        return error("ruta_faltante", "Indica la ruta o URL que quieres abrir.")
+    partes = urlsplit(objetivo)
+    if partes.scheme in ("http", "https") or objetivo.startswith("www."):
+        url = objetivo if partes.scheme else "https://" + objetivo
+        if not webbrowser.open(url):
+            return error("apertura_fallida", f"No se pudo abrir {url}.")
+        return TextoArchivo(f"OK abrí {url} en el navegador.", {"ok": True, "url": url})
+    archivo_url = partes.scheme == "file"
+    if archivo_url and partes.netloc not in ("", "localhost"):
+        return error("ruta_no_permitida", "La URL del archivo debe ser local.")
+    if objetivo.startswith("ms-settings:") and not estricto:
         os.startfile(objetivo)
         return f"OK abrí {objetivo}."
-    ruta = normalizar_ruta(objetivo)
-    if os.path.exists(ruta):
-        if ruta_peligrosa(ruta):
-            from services.confirmaciones import autorizar
-            if not autorizar("abrir", {"ruta": ruta}, obligatoria=True):
-                return "CANCELADO: el usuario no autorizó abrir esa ruta del sistema."
-        os.startfile(ruta)
-        return f"OK abrí {ruta}."
+    ruta_solicitada = url2pathname(partes.path) if archivo_url else objetivo
+    ruta, _ = resolver_seguro(ruta_solicitada, permitir_raices=True)
+    if ruta and Path(ruta).exists():
+        if archivo_url:
+            if not webbrowser.open(Path(ruta).as_uri()):
+                return error("apertura_fallida", f"No se pudo abrir {ruta}.")
+        else:
+            os.startfile(ruta)
+        return TextoArchivo(f"OK abrí {ruta}.", {"ok": True, "ruta": ruta})
+    if estricto or archivo_url:
+        return error("ruta_no_permitida", "La ruta no existe o sale de las raíces permitidas.")
+    ruta_legacy = normalizar_ruta(objetivo)
+    if os.path.exists(ruta_legacy):
+        from services.confirmaciones import autorizar
+        if not autorizar("abrir", {"ruta": ruta_legacy}, obligatoria=True):
+            return "CANCELADO: el usuario no autorizó abrir esa ruta externa."
+        os.startfile(ruta_legacy)
+        return TextoArchivo(f"OK abrí {ruta_legacy}.", {"ok": True, "ruta": ruta_legacy})
     return _h_abrir_programa({"nombre": objetivo})
 
-
-# ----------------------------------------------------------------- red
 
 def _h_red(p):
     accion = (p.get("accion") or "estado").strip().lower()

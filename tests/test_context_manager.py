@@ -64,13 +64,33 @@ class GestorTests(TestCase):
 
     def test_calibra_factor_con_usage_real(self):
         self.gestor._ultimo_estimado = 100
-        self.gestor.registrar_usage({"prompt_tokens": 200,
-                                     "completion_tokens": 20})
-        self.assertAlmostEqual(self.gestor._factor, 1.2, places=2)
-        self.gestor._ultimo_estimado = 100
-        self.gestor.registrar_usage({"prompt_tokens": 100,
-                                     "completion_tokens": 20})
-        self.assertAlmostEqual(self.gestor._factor, 1.16, places=2)
+        for reales in (100, 104, 103, 105, 200, 101, 104, 106, 102, 103):
+            self.gestor.registrar_usage({"prompt_tokens": reales, "completion_tokens": 20})
+        for origen in ("compactacion", "resumen", "verificacion"):
+            self.gestor.registrar_usage({"prompt_tokens": 900}, origen=origen)
+        self.assertAlmostEqual(self.gestor._factor, 1.03, places=2)
+        self.assertEqual(len(self.gestor._muestras), 10)
+
+    def test_varias_compactaciones_y_reapertura_conservan_pares_y_pendientes(self):
+        mensajes = [{"role": "system", "content": "instrucciones"},
+                    {"role": "system", "content": "PLAN GUARDADO: verificar cambios"},
+                    {"role": "user", "content": "Petición vigente exacta"}]
+        for turno in range(3):
+            mensajes.extend({"role": "assistant", "content": f"detalle {i} " + "l" * 300}
+                            for i in range(20 * turno, 20 * (turno + 1)))
+            call = {"id": f"c{turno}", "type": "function",
+                    "function": {"name": "probar", "arguments": "{}"}}
+            mensajes += [{"role": "assistant", "content": "", "tool_calls": [call]},
+                         {"role": "tool", "tool_call_id": call["id"], "content": "prueba observada"}]
+            vista = self.gestor.preparar(mensajes, forzar=True)
+            self.assertTrue(any("verificar cambios" in m["content"] for m in vista))
+            self.assertTrue(any(m["content"] == "Petición vigente exacta" for m in vista))
+            self.assertIn(call["id"], {m.get("tool_call_id") for m in vista})
+        reabierto = GestorContexto(self.gestor.politica, workspace=self.tmp.name, session_id="test")
+        self.assertTrue(reabierto._resumen)
+        vista = reabierto.preparar(mensajes, forzar=True)
+        self.assertTrue(any("verificar cambios" in m["content"] for m in vista))
+        self.assertEqual(self.gestor._resumen, reabierto._resumen)
 
     def test_registra_usage_real_sin_romper_contexto(self):
         self.gestor.registrar_usage({

@@ -472,11 +472,8 @@ class PanelAgente(ctk.CTkFrame):
         elif tipo == "tool_inicio":
             nombre = ev.get("nombre", "?")
             params = ev.get("params") or {}
-            detalle = ""
-            for k in ("nombre", "archivo", "consulta", "patron", "url"):
-                if params.get(k):
-                    detalle = str(params[k])[:36]
-                    break
+            from services.tools.traza import resumir_parametros
+            detalle = resumir_parametros(params)
             clave = f"{ev.get('paso')}:{nombre}:{detalle}"
             self._fila_actividad(
                 f"🔧 {nombre}({detalle}) ⏳" if detalle else f"🔧 {nombre} ⏳",

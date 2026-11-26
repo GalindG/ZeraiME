@@ -6,13 +6,13 @@ from services.generation import ResultadoGeneracion
 
 
 ACCIONES_DE_PROGRESO = frozenset({'crear', 'editar', 'agregar', 'mover', 'mkdir', 'eliminar',
-    'ejecutar', 'ejecutar_python', 'instalar', 'descargar', 'probar', 'verificar', 'ui_web', 'ui_escritorio'})
+    'abrir', 'actualizar_plan', 'ejecutar', 'ejecutar_python', 'instalar', 'descargar', 'probar', 'verificar', 'ui_web', 'ui_escritorio'})
 
 # Superficie de acción mínima para modelos pequeños: menos ramas en la gramática
 # GBNF = compilación más rápida y menos confusión. El bucle amplía con
 # ACCIONES_DE_PROGRESO cuando necesita forzar progreso.
 ACCIONES_NUCLEO = frozenset({'crear', 'editar', 'agregar', 'leer', 'listar', 'mkdir',
-    'plan', 'plan_marcar', 'probar'})
+    'plan', 'plan_marcar', 'actualizar_plan', 'probar', 'ejecutar', 'abrir', 'entorno', 'documento_crear'})
 
 
 def esquema(permitidas=None):
