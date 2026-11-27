@@ -981,6 +981,9 @@ def investigar(consulta, profundidad="completa", aviso_cb=None, instruccion=""):
         aviso(f"Tema normalizado: ?{consulta_busqueda}?.")
     consulta = consulta_busqueda or tema_plan
 
+    from services.web_summarizer import comenzar_investigacion
+    comenzar_investigacion(consulta)
+
     try:
         from model.config_manager import cargar_configuracion
         config = cargar_configuracion()

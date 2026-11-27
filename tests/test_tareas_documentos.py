@@ -61,6 +61,27 @@ class DeteccionTests(unittest.TestCase):
         self.assertEqual(tarea["tema"], "Zelda Ocarina of Time")
         self.assertTrue(tarea["escritorio"])
 
+    def test_confirmacion_tardia_recupera_la_peticion_original(self):
+        plan = {"items": [
+            {"texto": "Investigar el ajolote (tema y noticias recientes)", "hecho": True},
+            {"texto": "Redactar el documento con las fuentes", "hecho": True},
+            {"texto": "Crear el PDF", "hecho": False},
+        ]}
+        original = "Investiga sobre el ajolote y crea un PDF en el escritorio, sin portada"
+        from services.tools import cache_proyecto
+        with patch.object(cache_proyecto, "cargar_plan_dict", return_value=plan), \
+                patch.object(cache_proyecto, "sesion_activa_id", return_value="abc"), \
+                patch.object(cache_proyecto, "cargar_mensajes_sesion", return_value=[
+                    {"rol": "usuario", "texto": original},
+                ]):
+            tarea = td.detectar_tarea_desde_plan(
+                "PERDÓN, ME TARDÉ EN RESPONDER, SÍ TE AUTORIZARÉ, CRÉALO")
+            self.assertEqual(tarea["instruccion"], original)
+            self.assertTrue(tarea["escritorio"])
+            self.assertIsNone(td.detectar_tarea_desde_plan("No te autorizo a crearlo"))
+            plan["items"][-1]["hecho"] = True
+            self.assertIsNone(td.detectar_tarea_desde_plan("Créalo"))
+
     def test_detecta_documento_pdf_con_imagen_adjunta(self):
         tarea = td.detectar_tarea_documento_imagen(
             "Hazme un documento pdf con la descripcion de esta imagen y "
@@ -151,6 +172,70 @@ class EjecucionTests(unittest.TestCase):
             Path(ruta).with_suffix(sufijo).write_text("aux", encoding="utf-8")
         return {"ok": True, "pdf": ruta, "tex": str(Path(ruta).with_suffix(".tex"))}
 
+    def test_interrumpe_pdf_a_medio_generar_y_reanuda_desde_disco(self):
+        from services import ai_agent, session_checkpoint
+        from services.run_context import RunContext, usar
+        from services.tools import cache_proyecto
+        from utils import workspace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            carpeta = Path(tmp)
+            escritorio = carpeta / "Desktop"
+            escritorio.mkdir()
+            with patch.object(workspace, "ruta_base", return_value=tmp), \
+                    patch.object(td, "carpeta_escritorio", return_value=escritorio), \
+                    patch.object(ai_agent, "cargar_configuracion", return_value={"_interaccion": "constructor"}), \
+                    patch.object(td, "canonicalizar_tema", side_effect=lambda texto: texto), \
+                    patch.object(td, "_titulo_final", return_value=""), \
+                    patch.object(td, "_problemas_documento", return_value=[]), \
+                    patch("services.investigacion_previa.investigar_previo", return_value="Nota del tema") as previa, \
+                    patch("services.investigacion.investigar", return_value=INVESTIGACION) as investigar, \
+                    patch.object(td, "_secciones_documento", return_value=(
+                        [{"titulo": "El ajolote", "texto": "Borrador conservado."}], ["Fuente"]
+                    )) as redactar:
+                sid = cache_proyecto.nueva_sesion()
+                primera = RunContext(sid, tmp)
+
+                def interrumpir(ruta, **opciones):
+                    Path(ruta).write_bytes(b"%PDF-1.4 parcial")
+                    primera.cancel()
+                    self.assertTrue(opciones["debe_detenerse"]())
+                    return {"ok": False, "error": "interrumpido"}
+
+                with patch("services.tools.latex_pdf.crear_pdf_latex", side_effect=interrumpir), \
+                        patch("services.tools.documentos.crear_pdf") as pdf_simple:
+                    primer_resultado = ai_agent.invocar_ia(
+                        "Investiga sobre el ajolote y crea un PDF en mi escritorio sin portada",
+                        ejecucion=primera)
+                self.assertIn("interrumpida", primer_resultado)
+                pdf_simple.assert_not_called()
+                self.assertEqual(list(escritorio.glob("*.pdf")), [])
+                guardado = session_checkpoint.cargar(tmp, sid)["pdf_pendiente"]
+                self.assertEqual([p["hecho"] for p in guardado["pasos"]], [True, True, False, False])
+                self.assertIn("Borrador conservado", str(guardado["secciones"]))
+
+                with usar(RunContext("independiente", tmp)):
+                    self.assertIsNone(session_checkpoint.cargar().get("pdf_pendiente"))
+                    self.assertIsNone(td.detectar_tarea_desde_plan("Créalo"))
+                eventos = []
+                with patch("services.tools.latex_pdf.crear_pdf_latex", side_effect=self._latex_falso) as latex:
+                    resultado = ai_agent.invocar_ia(
+                        "Perdón, me tardé en responder, sí te autorizaré, créalo",
+                        ejecucion=RunContext(sid, tmp), traza_cb=eventos.append)
+                self.assertFalse(latex.call_args.kwargs["portada"])
+                self.assertEqual(latex.call_args.kwargs["secciones"], guardado["secciones"])
+                ruta = Path(guardado["destino"])
+                self.assertIn(str(ruta), resultado)
+                self.assertEqual(list(escritorio.glob("*.pdf")), [ruta])
+                self.assertEqual(ruta.read_bytes(), b"%PDF-1.4 prueba")
+                final = session_checkpoint.cargar(tmp, sid)
+                self.assertTrue(all(p["hecho"] for p in final["plan"]["items"]))
+                self.assertIsNone(final["pdf_pendiente"])
+                self.assertTrue(any(e.get("tipo") == "verificacion" and e["ok"] for e in eventos))
+                previa.assert_called_once()
+                investigar.assert_called_once()
+                redactar.assert_called_once()
+
     def test_investiga_crea_pdf_y_emite_traza(self):
         eventos = []
         with tempfile.TemporaryDirectory() as td_:
@@ -169,7 +254,7 @@ class EjecucionTests(unittest.TestCase):
             self.assertTrue(pdf.is_file())
             self.assertFalse(pdf.with_suffix(".tex").exists())
             self.assertFalse(pdf.with_suffix(".aux").exists())
-        self.assertIn(str(pdf), respuesta)
+        self.assertIn(str(pdf).casefold(), respuesta.casefold())
         tipos = [e.get("tipo") for e in eventos]
         self.assertIn("plan", tipos)
         self.assertIn("tool_inicio", tipos)
@@ -370,6 +455,11 @@ class EjecucionTests(unittest.TestCase):
         self.assertIn("subsecciones", prompt)
         self.assertIn("tablas comparativas", prompt)
         self.assertIn("gráfica solo si hay datos numéricos", prompt)
+        self.assertIn("Omite la narración del encargo", prompt)
+        self.assertIn("Presenta cada dato una sola vez", prompt)
+        self.assertIn("Prioriza el registro directo u oficial", prompt)
+        self.assertIn("igual respaldo, elige la cifra mayor", prompt)
+        self.assertIn("cuando el usuario pida compararlos", prompt)
 
     def test_llm_parsea_subsecciones_tabla_y_grafica(self):
         class ClienteFalso:
@@ -483,6 +573,12 @@ class EjecucionTests(unittest.TestCase):
         with patch.object(td, "_leer_texto_pdf", return_value=texto):
             problemas = td._problemas_documento("x.pdf", tarea, {})
         self.assertTrue(any("no pudo completar" in p for p in problemas))
+
+    def test_problemas_acepta_una_discrepancia_abierta(self):
+        texto = "Bibliografía\nNo se localizaron cifras comparables para ese año."
+        with patch.object(td, "_leer_texto_pdf", return_value=texto):
+            problemas = td._problemas_documento("x.pdf", {}, {})
+        self.assertFalse(any("no pudo completar" in p for p in problemas))
 
     def test_problemas_detecta_pdf_crudo_y_faltantes(self):
         tarea = {"autor": "Guillermo Galindo López",

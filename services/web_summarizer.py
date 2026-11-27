@@ -15,10 +15,65 @@ import time
 from pathlib import Path
 
 from services.context_budget import estimar_tokens
+from services.run_context import actual
+from utils.atomic_store import escribir_json
 
 
 def _hash(texto):
     return hashlib.sha256(str(texto or "").encode("utf-8", "ignore")).hexdigest()
+
+
+def _archivo_notas(carpeta, sesion):
+    nombre = f"research_notes_{_hash(sesion)[:20]}.json" if sesion else "research_notes.json"
+    return Path(carpeta) / nombre
+
+
+def _leer_notas(ruta):
+    try:
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        return datos if isinstance(datos, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _nota_compacta(ruta, datos):
+    compacto = {
+        "objetivo": datos["objetivo"],
+        "fuentes": [f["url"] for f in datos["fuentes"][-20:]],
+        "contradicciones": datos["contradicciones"][-20:],
+        "pendientes": datos["pendientes"][-20:],
+        "cache": f"cache/{ruta.name}",
+    }
+    return {"valor": json.dumps(compacto, ensure_ascii=False), "ts": ruta.stat().st_mtime}
+
+
+def nota_de_sesion(carpeta, sesion):
+    ruta = _archivo_notas(carpeta, sesion)
+    try:
+        datos = _leer_notas(ruta)
+        return _nota_compacta(ruta, datos) if datos.get("fuentes") else None
+    except (OSError, TypeError, KeyError):
+        return None
+
+
+def comenzar_investigacion(objetivo):
+    """Oculta las notas anteriores en cuanto la sesión cambia de tema."""
+    run = actual()
+    if not run:
+        return
+    from services.session_checkpoint import es_vigente
+    from services.tools import cache_proyecto
+
+    ruta = _archivo_notas(Path(run.workspace) / "cache", run.session_id)
+    with cache_proyecto._lock:
+        if run.cancel_event.is_set() or not es_vigente():
+            return
+        datos = _leer_notas(ruta)
+        if datos.get("fuentes") and datos.get("objetivo") != objetivo:
+            try:
+                escribir_json(ruta, {"objetivo": objetivo, "fuentes": []})
+            except OSError:
+                pass
 
 
 def _limpiar(texto):
@@ -235,6 +290,7 @@ class WebSummarizer:
             extracto, cache_id = self._extracto_cacheado(url, objetivo)
             if extracto:
                 self._log("cache_hit", url=url[:120], cache=cache_id)
+                self._anotar(objetivo, url, titulo, extracto, cache_id, [], [])
                 return FuenteResumida(url, titulo, extracto, cache_id, [], [])
         if texto is None:
             from services.web_search import _extraer_texto_pagina_con_titulo
@@ -270,19 +326,30 @@ class WebSummarizer:
             self._log("extraccion_vacia", url=url[:120], cache=cache_id)
         self._guardar_extracto(url, objetivo, cache_id, extracto_final,
                                contradicciones, pendientes)
-        self._anotar(url, titulo, extracto_final, cache_id,
+        self._anotar(objetivo, url, titulo, extracto_final, cache_id,
                      contradicciones, pendientes)
         return FuenteResumida(url, titulo, extracto_final, cache_id,
                               contradicciones, pendientes)
 
-    def _anotar(self, url, titulo, extracto, cache_id, contradicciones,
+    def _anotar(self, objetivo, url, titulo, extracto, cache_id, contradicciones,
                 pendientes):
-        ruta = self.workspace / "cache" / "research_notes.json"
-        try:
-            datos = json.loads(ruta.read_text(encoding="utf-8"))
-        except Exception:
-            datos = {}
-        datos.setdefault("objetivo", self.objetivo)
+        from services.tools import cache_proyecto
+        from services.session_checkpoint import es_vigente
+
+        run = actual()
+        sesion = run.session_id if run else ""
+        ruta = _archivo_notas(self.workspace / "cache", sesion)
+        with cache_proyecto._lock:
+            if run and (run.cancel_event.is_set() or not es_vigente()):
+                return
+            self._guardar_nota(ruta, sesion, objetivo, url, titulo, extracto,
+                               cache_id, contradicciones, pendientes)
+
+    def _guardar_nota(self, ruta, sesion, objetivo, url, titulo, extracto, cache_id,
+                      contradicciones, pendientes):
+        datos = _leer_notas(ruta)
+        if datos.get("objetivo") != objetivo:
+            datos = {"objetivo": objetivo}
         fuentes = {str(f.get("url")): f for f in datos.get("fuentes", [])
                    if isinstance(f, dict)}
         fuentes[url] = {
@@ -295,34 +362,17 @@ class WebSummarizer:
         datos["pendientes"] = _unir_unicos(
             list(datos.get("pendientes") or []) + list(pendientes))
         try:
-            ruta.parent.mkdir(parents=True, exist_ok=True)
-            ruta.write_text(json.dumps(datos, ensure_ascii=False, indent=2),
-                            encoding="utf-8")
+            escribir_json(ruta, datos)
         except OSError:
             pass
-        # Sección compacta también en cache/notas.json (la que lee el agente).
+        # Compatibilidad para consumidores independientes sin sesión activa.
+        if sesion:
+            return
         try:
-            compacto = {
-                "objetivo": datos.get("objetivo", ""),
-                "fuentes": [f.get("url") for f in datos["fuentes"][-20:]],
-                "contradicciones": datos["contradicciones"][-20:],
-                "pendientes": datos["pendientes"][-20:],
-                "cache": "cache/research_notes.json",
-            }
             notas_path = self.workspace / "cache" / "notas.json"
-            try:
-                notas = json.loads(notas_path.read_text(encoding="utf-8"))
-            except Exception:
-                notas = {}
-            if not isinstance(notas, dict):
-                notas = {}
-            notas["research_notes"] = {
-                "valor": json.dumps(compacto, ensure_ascii=False),
-                "ts": time.time(),
-            }
-            notas_path.parent.mkdir(parents=True, exist_ok=True)
-            notas_path.write_text(json.dumps(notas, ensure_ascii=False, indent=2),
-                                  encoding="utf-8")
+            notas = _leer_notas(notas_path)
+            notas["research_notes"] = _nota_compacta(ruta, datos)
+            escribir_json(notas_path, notas)
         except Exception:
             pass
 

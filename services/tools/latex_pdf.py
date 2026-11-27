@@ -47,6 +47,18 @@ def _parrafos(texto):
     return [p.strip() for p in str(texto or "").split("\n\n") if p.strip()]
 
 
+def _vineta_bibliografica(item):
+    texto = str(item).strip()
+    enlace = re.search(r"(?:^|\s)(https?://[^\s]+)$", texto)
+    if not enlace:
+        return _tex(texto)
+    url = enlace[1].replace("{", "%7B").replace("}", "%7D").replace("\\", "%5C")
+    titulo = texto[:enlace.start()].rstrip()
+    if titulo:
+        return r"\href{" + url + "}{" + _tex(titulo) + "}"
+    return r"\url{" + url + "}"
+
+
 def _bloque_tabla(filas):
     if not filas:
         return []
@@ -143,7 +155,7 @@ def _plantilla(titulo, autor, margenes, interlineado, portada, contenido,
         r"\usepackage{geometry}",
         r"\geometry{margin=" + _tex(margenes) + "}",
         r"\usepackage{graphicx}",
-        r"\usepackage{hyperref}",
+        r"\usepackage[colorlinks=true,linkcolor=black,urlcolor=blue]{hyperref}",
         r"\usepackage{enumitem}",
         r"\usepackage{booktabs}",
         r"\usepackage{array}",
@@ -199,8 +211,10 @@ def _plantilla(titulo, autor, margenes, interlineado, portada, contenido,
                 if explicacion:
                     lineas.append(r"\begin{center}\small "
                                   + _tex(explicacion) + r"\end{center}")
+            bibliografia = str(titulo_sec).strip().casefold() in {"bibliografía", "referencias"}
             for item in sec.get("bullets") or []:
-                lineas.append(r"\begin{itemize}\item " + _tex(item) + r"\end{itemize}")
+                contenido_item = _vineta_bibliografica(item) if bibliografia else _tex(item)
+                lineas.append(r"\begin{itemize}\item " + contenido_item + r"\end{itemize}")
             if sec.get("tabla"):
                 lineas += _bloque_tabla(sec["tabla"])
             for sub in sec.get("subsecciones") or []:
@@ -244,30 +258,37 @@ def _plantilla(titulo, autor, margenes, interlineado, portada, contenido,
     return "\n".join(lineas)
 
 
-def _compilar(tex_path, timeout=240):
+def _compilar(tex_path, timeout=240, *, debe_detenerse=None):
+    from services.run_context import comunicar
+    from services.tools.ejecutar import _matar_arbol
+
     base, exe = _bin()
     if not exe:
         return {"ok": False, "error": "LaTeX no está instalado. Instala MiKTeX."}
     env = dict(os.environ)
     env["PATH"] = str(base) + os.pathsep + env.get("PATH", "")
-    resultados = []
     for _ in range(2):
         try:
-            proc = subprocess.run(
+            with subprocess.Popen(
                 [str(exe), "-interaction=nonstopmode", "-halt-on-error",
                  "-enable-installer", tex_path.name],
-                cwd=str(tex_path.parent), capture_output=True, text=True,
-                timeout=timeout, env=env,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                cwd=str(tex_path.parent), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, errors="replace", env=env, start_new_session=os.name != "nt",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
+                try:
+                    stdout, _ = comunicar(proc, timeout, _matar_arbol,
+                                          debe_detenerse=debe_detenerse)
+                except subprocess.TimeoutExpired:
+                    _matar_arbol(proc)
+                    raise
         except subprocess.TimeoutExpired:
             return {"ok": False, "error": "LaTeX excedió el tiempo de compilación."}
-        resultados.append(proc)
         if proc.returncode != 0:
             log = tex_path.with_suffix(".log")
             detalle = ""
             if log.exists():
                 detalle = log.read_text(encoding="utf-8", errors="ignore")[-4000:]
-            detalle += "\n" + (proc.stdout or "")[-1500:]
+            detalle += "\n" + (stdout or "")[-1500:]
             return {"ok": False, "error": detalle.strip(),
                     "tex": str(tex_path)}
     pdf = tex_path.with_suffix(".pdf")
@@ -279,7 +300,7 @@ def _compilar(tex_path, timeout=240):
 
 def crear_pdf_latex(ruta, titulo="Documento", autor="", secciones=None,
                     margenes="2.5cm", interlineado="1.15", portada=True,
-                    investigar=False, consulta="", imagen_portada=None):
+                    investigar=False, consulta="", imagen_portada=None, *, debe_detenerse=None):
     destino = resolver_salida(ruta)
     if destino.suffix.lower() != ".pdf":
         destino = destino.with_suffix(".pdf")
@@ -328,7 +349,7 @@ def crear_pdf_latex(ruta, titulo="Documento", autor="", secciones=None,
                            contenido, fuentes, imagen)
     tex_path.write_text(texto_tex, encoding="utf-8")
     try:
-        resultado = _compilar(tex_path)
+        resultado = _compilar(tex_path, debe_detenerse=debe_detenerse)
     finally:
         for temporal in temporales:
             try:

@@ -66,11 +66,11 @@ def comprobar():
         raise OperacionCancelada('Ejecución cancelada')
 
 
-def comunicar(proc, timeout, matar):
+def comunicar(proc, timeout, matar, *, debe_detenerse=None):
     """Drena pipes y observa cancelación durante la espera, sin perder salida."""
     end = time.monotonic() + timeout
     while True:
-        if cancelado():
+        if cancelado() or (debe_detenerse and debe_detenerse()):
             matar(proc)
             raise OperacionCancelada('Proceso cancelado')
         left = end - time.monotonic()

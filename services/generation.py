@@ -6,11 +6,14 @@ import json
 
 class ResultadoGeneracion(str):
     def __new__(cls, content="", *, finish_reason=None, usage=None,
-                tool_calls=None, reasoning_content="", estado=None, error=""):
+                tool_calls=None, reasoning_content="", estado=None, error="",
+                annotations=None, server_tool_calls=None):
         obj = super().__new__(cls, content or "")
         obj.finish_reason = finish_reason
         obj.usage = dict(usage or {})
         obj.tool_calls = list(tool_calls or [])
+        obj.annotations = annotations if isinstance(annotations, list) else []
+        obj.server_tool_calls = server_tool_calls if isinstance(server_tool_calls, list) else []
         obj.reasoning_content = reasoning_content or ""
         interruptions = {'length': 'truncado', 'aborted': 'desconectado',
             'insufficient_system_resource': 'desconectado', 'content_filter': 'rechazado'}

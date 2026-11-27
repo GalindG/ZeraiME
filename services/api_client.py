@@ -79,7 +79,9 @@ class ClienteAPIOnline:
 
     def _cuerpo(self, mensajes, en_stream=False, parametros_peticion=None):
         body = {"model": self.modelo, "messages": convertir_mensajes(mensajes),
-                "temperature": self.temperature, "stream": bool(en_stream)}
+                "stream": bool(en_stream)}
+        if self.temperature is not None:
+            body["temperature"] = self.temperature
         if self.max_tokens:
             body[self.token_param] = int(self.max_tokens)
         if self.stop:
@@ -160,10 +162,16 @@ class ClienteAPIOnline:
                 raise self._error_http(response)
             data = response.json()
             choice = data["choices"][0]
+            if not isinstance(choice, dict):
+                raise TypeError("La opción debe ser un objeto JSON")
             message = choice.get("message") or {}
+            if not isinstance(message, dict):
+                raise TypeError("El mensaje debe ser un objeto JSON")
             return ResultadoGeneracion(message.get("content") or "",
                 finish_reason=choice.get("finish_reason"), usage=data.get("usage"),
                 tool_calls=message.get("tool_calls"),
+                annotations=message.get("annotations"),
+                server_tool_calls=message.get("server_tool_calls"),
                 reasoning_content=message.get("reasoning_content", ""))
         except requests.RequestException as exc:
             raise ErrorAPI(f"No se pudo conectar con la API: {type(exc).__name__}") from exc

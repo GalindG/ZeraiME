@@ -111,7 +111,11 @@ def guardar_plan(plan) -> bool:
 
 def cargar_plan_dict():
     """Devuelve el dict del plan persistido (o None)."""
-    datos = _leer_json(ARCHIVO_PLAN)
+    run = actual()
+    if run and run.session_id != _leer_sesion_activa_id_archivo():
+        datos = (_leer_sesiones_dict().get(run.session_id) or {}).get("plan")
+    else:
+        datos = _leer_json(ARCHIVO_PLAN)
     if isinstance(datos, dict) and datos.get("items"):
         return datos
     return None
@@ -124,17 +128,29 @@ def borrar_plan() -> bool:
 
 # -------------------------------------------------------------------- notas
 
-def cargar_notas() -> dict:
-    """{"clave": {"valor": str, "ts": float}} — dict vacío si no existe."""
+def _cargar_notas_brutas() -> dict:
     datos = _leer_json(ARCHIVO_NOTAS)
     return datos if isinstance(datos, dict) else {}
+
+
+def cargar_notas() -> dict:
+    """Devuelve las notas del proyecto y el resumen de la investigación de esta sesión."""
+    notas = _cargar_notas_brutas()
+    sesion = _leer_sesion_activa_id()
+    if sesion:
+        from services.web_summarizer import nota_de_sesion
+        notas.pop("research_notes", None)
+        investigacion = nota_de_sesion(ruta_cache(crear=False), sesion)
+        if investigacion:
+            notas["research_notes"] = investigacion
+    return notas
 
 
 def guardar_nota(clave: str, valor: str) -> bool:
     clave = str(clave or "").strip()[:MAX_CLAVE_NOTA]
     if not clave:
         return False
-    notas = cargar_notas()
+    notas = _cargar_notas_brutas()
     notas[clave] = {"valor": str(valor or "")[:MAX_VALOR_NOTA],
                     "ts": time.time()}
     # poda: conserva las MAX_NOTAS más recientes
@@ -163,7 +179,7 @@ def leer_nota(clave: str = ""):
 
 
 def eliminar_nota(clave: str) -> bool:
-    notas = cargar_notas()
+    notas = _cargar_notas_brutas()
     bajas = [k for k in notas if k.lower() == str(clave or "").strip().lower()]
     if not bajas:
         return False
@@ -814,11 +830,7 @@ def retomar_sesion(sid) -> dict:
         "ts": time.time(),
     }
     _escribir_json(ARCHIVO_SESION, actual)
-    if s.get("plan"):
-        try:
-            _escribir_json(ARCHIVO_PLAN, s["plan"])
-        except Exception:
-            pass
+    _escribir_json(ARCHIVO_PLAN, s.get("plan") or {})
     marcar_continuacion()
     s["mensajes"] = cargar_mensajes_sesion(str(sid))
     return s
