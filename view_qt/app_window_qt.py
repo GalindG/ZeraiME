@@ -353,7 +353,7 @@ class ZeraiApp(QObject):
         self.burbuja_roleplay = M.BotonGel("Roleplay", t["tab"], alto=21)
         self.burbuja_roleplay.setCheckable(True)
         self.burbuja_roleplay.setToolTip(
-            "Roleplay: conversaci?n pura sin herramientas ni actividad")
+            "Roleplay: conversación pura sin herramientas ni actividad")
         acciones_burbuja.addWidget(self.burbuja_nueva, 1)
         acciones_burbuja.addWidget(self.burbuja_actividad, 1)
         acciones_burbuja.addWidget(self.burbuja_roleplay, 1)

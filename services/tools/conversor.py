@@ -34,7 +34,7 @@ def _run(cmd, timeout=900):
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if proceso.returncode != 0:
         detalle = (proceso.stderr or proceso.stdout or "").strip()
-        raise ValueError(f"FallÃ³ {' '.join(cmd[:2])}: {detalle[-800:]}")
+        raise ValueError(f"Falló {' '.join(cmd[:2])}: {detalle[-800:]}")
     return proceso
 
 
@@ -312,7 +312,7 @@ def convertir_archivo(origen, destino, formato=None, calidad=90, ancho=None, alt
         raise ValueError("Indica el formato de destino.")
     if e_destino == e_origen and src == dst:
         raise ValueError("El origen y el destino son el mismo archivo.")
-    detalle = f"{e_origen or '?'} â†’ {e_destino}"
+    detalle = f"{e_origen or '?'} → {e_destino}"
     salidas = [dst]
     if e_destino == "pdf" and e_origen in IMAGENES:
         from PIL import Image
@@ -355,7 +355,7 @@ def convertir_archivo(origen, destino, formato=None, calidad=90, ancho=None, alt
     elif accion_pdf and e_destino == "pdf" and e_origen == "pdf":
         _pdf_operar(src, dst, accion_pdf, paginas)
     else:
-        raise ValueError(f"ConversiÃ³n no soportada: {detalle}")
+        raise ValueError(f"Conversión no soportada: {detalle}")
     return {"ok": True, "detalle": detalle, "salidas": [str(s) for s in salidas]}
 
 

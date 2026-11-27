@@ -1073,7 +1073,7 @@ class PanelChat(_PanelBase):
         self.btn_roleplay = M.BotonGel("Roleplay", t["tab"], alto=20, size=10)
         self.btn_roleplay.setCheckable(True)
         self.btn_roleplay.setToolTip(
-            "Roleplay: conversaci?n pura sin herramientas ni actividad")
+            "Roleplay: conversación pura sin herramientas ni actividad")
         self.btn_roleplay.setChecked(bool(cargar_configuracion().get("roleplay_activo", False)))
         self.btn_roleplay.toggled.connect(self._roleplay_texto)
         for w, tip in ((self.btn_voz, "Voz de Zerai: activar/silenciar"),
