@@ -27,6 +27,7 @@ from utils.instancia import ARG_REINICIO
 from view_qt import motor_aero as M
 from view_qt import acrilico_qt
 from view_qt import paleta_qt
+from view_qt.cuadros_qt import instalar_filtro_cuadros
 from view_qt.ventana_qt import VentanaAero
 from view_qt.avatar_qt import AvatarQt
 from view_qt.adjuntos_qt import VentanaAdjuntos
@@ -87,6 +88,7 @@ class Puente(QObject):
 class ZeraiApp(QObject):
     def __init__(self):
         super().__init__()
+        instalar_filtro_cuadros(QApplication.instance())
         self.config = cargar_configuracion()
         paleta_qt.registrar_personalizado()
         self.nombre_tema = self.config.get("tema_interfaz", "Frutiger Aero")
@@ -2739,7 +2741,7 @@ class ZeraiApp(QObject):
             dialogo = QInputDialog(self._padre_permiso())
             dialogo.setWindowFlag(Qt.WindowStaysOnTopHint, True)
             dialogo.setWindowModality(Qt.ApplicationModal)
-            dialogo.setWindowTitle("Zerai necesita una aclaraci?n")
+            dialogo.setWindowTitle("Zerai necesita una aclaración")
             dialogo.setLabelText(str(pregunta or ""))
             if opciones:
                 dialogo.setComboBoxItems([str(x) for x in opciones])

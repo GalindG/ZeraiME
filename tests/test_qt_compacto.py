@@ -44,7 +44,7 @@ class QtCompactoTests(TestCase):
         from tempfile import TemporaryDirectory
         from threading import Event
 
-        from PySide6.QtCore import QTimer
+        from PySide6.QtCore import Qt, QTimer
         from PySide6.QtTest import QTest
         from PySide6.QtWidgets import QMessageBox
 
@@ -70,14 +70,17 @@ class QtCompactoTests(TestCase):
                 try:
                     boton.click()
                     dialogo = panel.findChild(QMessageBox)
-                    dialogo.button(QMessageBox.No).click()
+                    self.assertEqual(dialogo.icon(), QMessageBox.Question)
+                    self.assertEqual(dialogo.defaultButton(), dialogo.button(QMessageBox.No))
+                    self.assertIn("¿Eliminar los archivos temporales de documentos?", dialogo.text())
+                    QTest.keyClick(dialogo, Qt.Key_Return)
                     self.assertTrue(boton.isEnabled())
                     self.assertTrue(cache.exists())
                     self.app.processEvents()
 
                     boton.click()
                     dialogo = self.app.activeModalWidget()
-                    dialogo.button(QMessageBox.Yes).click()
+                    QTest.mouseClick(dialogo.button(QMessageBox.Yes), Qt.LeftButton)
                     self.assertTrue(leyendo.wait(2))
                     self.assertFalse(boton.isEnabled())
                     pulso = []
@@ -95,6 +98,88 @@ class QtCompactoTests(TestCase):
                 self.assertEqual(panel.lbl_cache_documental.text(), "Caché documental eliminada.")
                 self.assertFalse(cache.exists())
                 self.assertEqual(original.read_text(encoding="utf-8"), "original")
+
+    def test_aviso_conserva_contraste_icono_y_texto(self):
+        from PySide6.QtCore import Qt, QTimer
+        from PySide6.QtGui import QPalette
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QLabel, QMessageBox
+        from view_qt.acciones_qt import DialogoConvertir
+
+        padre = DialogoConvertir()
+        padre.show()
+        self.addCleanup(padre.deleteLater)
+        self.addCleanup(padre.close)
+        texto = "Conversión no soportada: imágenes → audio."
+        vistos = []
+
+        def revisar():
+            aviso = self.app.activeModalWidget()
+            etiqueta = aviso.findChild(QLabel, "qt_msgbox_label")
+            color = etiqueta.palette().color(QPalette.WindowText)
+            fondo = aviso.grab().toImage().pixelColor(4, 4)
+            vistos.append((aviso.text(), aviso.icon(), color.name(), fondo.lightness()))
+            QTest.mouseClick(aviso.button(QMessageBox.Ok), Qt.LeftButton)
+
+        QTimer.singleShot(0, revisar)
+        self.assertEqual(QMessageBox.warning(padre, "Advertencia", texto), QMessageBox.Ok)
+        leido, icono, color, claridad = vistos[0]
+        self.assertEqual((leido, icono, color), (texto, QMessageBox.Warning, "#202020"))
+        self.assertGreater(claridad, 220)
+
+    def test_aclaracion_acepta_texto_unicode_y_escape_cancela(self):
+        from threading import Event
+        from PySide6.QtCore import Qt, QTimer
+        from PySide6.QtTest import QTest
+
+        pregunta = "¿Qué edición quieres aplicar? Página 2 → sección A"
+        respuesta = "Edición nº 2 — año 2026"
+        vistos = []
+
+        def interactuar(tecla):
+            cuadro = self.app.activeModalWidget()
+            vistos.append((cuadro.windowTitle(), cuadro.labelText()))
+            cuadro.setTextValue(respuesta)
+            QTest.keyClick(cuadro, tecla)
+
+        for tecla, esperado in ((Qt.Key_Return, respuesta), (Qt.Key_Escape, "")):
+            aviso, salida = Event(), {}
+            QTimer.singleShot(0, lambda: interactuar(tecla))
+            self.z._ask_pregunta(pregunta, (aviso, salida, None))
+            self.assertTrue(aviso.is_set())
+            self.assertEqual(salida["respuesta"], esperado)
+        self.assertEqual(vistos, [("Zerai necesita una aclaración", pregunta)] * 2)
+
+    def test_cuadros_quedan_sobre_el_avatar_y_general_en_windows(self):
+        import ctypes
+        from ctypes.wintypes import HWND, UINT
+        from PySide6.QtWidgets import QInputDialog, QMessageBox
+
+        if self.app.platformName() != "windows":
+            self.skipTest("Requiere ventanas nativas de Windows")
+        anterior = ctypes.windll.user32.GetWindow
+        anterior.argtypes = [HWND, UINT]
+        anterior.restype = HWND
+        general, panel = self.z.cajones["general"]
+        general.show()
+        self.z.avatar.show()
+        self.z.avatar.raise_()
+        cuadros = [QMessageBox(QMessageBox.Warning, "Advertencia", "Ruta inválida",
+                               QMessageBox.Ok, panel), QInputDialog()]
+        for cuadro in cuadros:
+            with self.subTest(cuadro=type(cuadro).__name__):
+                try:
+                    cuadro.open()
+                    self.app.processEvents()
+                    for ventana in (general, self.z.avatar):
+                        hwnd = int(ventana.winId())
+                        encima = set()
+                        while hwnd := anterior(hwnd, 3):  # GW_HWNDPREV
+                            encima.add(hwnd)
+                        self.assertIn(int(cuadro.winId()), encima)
+                    self.assertIs(self.app.activeModalWidget(), cuadro)
+                finally:
+                    cuadro.close()
 
     def test_hover_shows_only_text_and_right_click_toggles_actions(self):
         from PySide6.QtCore import QPoint, Qt
