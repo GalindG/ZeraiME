@@ -34,7 +34,7 @@ CATEGORIAS = {
         "excel", "convertir_archivo", "convertir_lote", "pdf_operar",
         "documento_crear", "documento_editar", "documento_leer",
         "pdf_latex_crear", "pdf_latex_editar", "latex_estado",
-        "office_estado", "office_editar", "office_pdf", "investigar",
+        "office_estado", "office_editar", "office_pdf", "investigar", "capturar_pagina", "abrir",
     },
     "sistema": {
         "procesos", "info_sistema", "finalizar_proceso", "volumen",

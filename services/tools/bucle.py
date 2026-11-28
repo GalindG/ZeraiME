@@ -24,7 +24,7 @@ import time
 
 from model.agent_loop_settings import obtener as ajustes_bucle
 from services.tools.archivos import sesion_archivos
-from services.tools.evidencia_plan import EvidenciasPlan
+from services.tools.evidencia_plan import EvidenciasPlan, requiere_revision_pdf, revision_pdf_vigente
 from services.tools.loop_guard import Accion, LoopGuard
 from services.tools.progreso import Vigilancia, _restriccion
 from services.tools import (asistente_local, autocorrector, cache_proyecto,
@@ -2831,6 +2831,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     # nuevo (un plan viejo completo no debe aparecer en una obra nueva).
     if p.items:
         for item in p.items:
+            if (item["hecho"] and (es_seguimiento or plan_proporcionado)
+                    and requiere_revision_pdf(item) and not revision_pdf_vigente(item)):
+                p.marcar(item["texto"], False)
             for name in _archivos_en_paso(item.get('texto', '')):
                 if item.get('hecho') and not _archivo_del_plan(name, sesion_previa.get('archivos')):
                     p.marcar(item['texto'], False)
@@ -3224,9 +3227,28 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     objetivo=objetivo, es_api=es_api)
                 problemas += _problema_servidor_sin_reinicio(
                     es_api, servidor_codigo_tocado, servidor_reiniciado)
+            visuales_pendientes = [
+                it for it in p.items if (es_seguimiento or plan_proporcionado or pidio_plan)
+                and requiere_revision_pdf(it) and (not it["hecho"] or not revision_pdf_vigente(it))]
+            for item in visuales_pendientes:
+                if item["hecho"]:
+                    p.marcar(item["texto"], False)
+            if (visuales_pendientes and correcciones_consistencia < _MAX_CORRECCIONES_CALIDAD
+                    and not _cumple(debe_detenerse)):
+                correcciones_consistencia += 1
+                instruccion = ("Completa la revisión pendiente con capturar_pagina sobre la ruta "
+                               "del PDF final. Usa sus imágenes y corrige las hojas con defectos. "
+                               "Marca el paso con actualizar_plan tipo verificacion. Si la herramienta "
+                               "indica que falta visión, informa ese impedimento concreto.")
+                tr.aviso(instruccion, paso)
+                scratch.append({"role": "system", "content": instruccion})
+                continue
             if es_construccion and any(it["tipo"] for it in p.items):
                 problemas.extend(f"Paso {it['id']} pendiente de evidencia: {it['texto']}"
                                  for it in p.items if not it["hecho"])
+            if visuales_pendientes and not (es_construccion and verificables):
+                problemas.extend(f"Falta la evidencia visual de «{it['texto']}»." for it in visuales_pendientes)
+                texto = _cierre_con_problemas(archivos_tocados, problemas, texto)
             # Sanear SIEMPRE el texto final si trae protocolo crudo o está
             # vacío (aunque no haya archivos: nunca mostrar [TOOL al usuario).
             if "[TOOL" in texto.upper() or not texto.strip():
@@ -3403,20 +3425,22 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                 ultima_firma_lectura = None
 
             # Cada archivo requiere evidencia, aunque ya existan otros módulos.
-            if (nombre == "plan_marcar" and es_construccion
+            item_marcado = p.buscar(str(params.get("texto", ""))) if nombre == "plan_marcar" else None
+            if (nombre == "plan_marcar" and (es_construccion or item_marcado and requiere_revision_pdf(item_marcado))
                     and str(params.get('hecho', True)).lower() not in ('false', 'no', '0')):
                 texto_item = str(params.get("texto", ""))
-                item = p.buscar(texto_item)
-                if item and item["tipo"]:
+                item = item_marcado
+                if item and (item["tipo"] or requiere_revision_pdf(item)):
+                    tipo_item = "verificacion" if requiere_revision_pdf(item) else item["tipo"]
                     evidencia, problema = evidencias_plan.buscar(
-                        item["tipo"], item, _archivos_en_paso(item["texto"]))
+                        tipo_item, item, _archivos_en_paso(item["texto"]))
                     if not evidencia:
                         resultados.append(f"[plan_marcar] ERROR: {problema}")
                         tr.tool_inicio(nombre, params, paso, argumentos=ll.get("_argumentos_originales", ll.get("params")),
                                id_llamada=ll.get("id"))
                         tr.tool_fin(nombre, False, problema, 0.0, paso)
                         continue
-                    p.transicion(item["id"], "hecho", item["tipo"], evidencia)
+                    p.transicion(item["id"], "hecho", tipo_item, evidencia)
                 matches = [it['texto'] for it in p.items
                            if texto_item and texto_item.casefold() in it['texto'].casefold()]
                 if len(matches) == 1:
@@ -3477,6 +3501,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     item = p.por_id(identificador)
                     evidencia = None
                     if estado == "hecho" and item is not None:
+                        if requiere_revision_pdf(item) and tipo != "verificacion":
+                            return {"ok": False, "codigo": "sin_evidencia",
+                                    "mensaje": "Este paso requiere capturar el PDF final y tipo verificacion."}
                         evidencia, problema = evidencias_plan.buscar(
                             tipo, item, _archivos_en_paso(item["texto"]))
                         if not evidencia:
@@ -3493,11 +3520,15 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             res_str = str(res)
             if gestor_contexto is not None:
                 res_str = gestor_contexto.limitar_salida(nombre, params, res_str)
+            metadatos = getattr(res, "datos", {})
+            revision_documental = metadatos.get("verificacion") == "visual_archivo"
             ok = res.ok if hasattr(res, "ok") else _tool_resultado_ok(nombre, res_str)
             tr.tool_fin(nombre, ok, res_str, time.monotonic() - t0, paso)
             acciones_guard[-1] = Accion(nombre, intento_guard.argumentos, res_str[:1000],
                                         not ok, escritura_shell)
-            metadatos = getattr(res, "datos", {})
+            if revision_documental:
+                for captura in metadatos["capturas"]:
+                    tr.archivo("captura", captura["png"], paso=paso)
             if ok and vigilancia is not None:
                 vigilancia.registrar(metadatos.get("ruta"), externa=nombre in ("leer", "abrir"))
             if nombre == "ui_escritorio":
@@ -3811,6 +3842,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     p.actualizar(items)
                 else:
                     p.crear(items)
+                for item in p.items:
+                    if item["hecho"] and requiere_revision_pdf(item) and not revision_pdf_vigente(item):
+                        p.marcar(item["texto"], False)
                 pidio_plan = True
                 cache_proyecto.guardar_plan(p)
                 try:
@@ -3856,7 +3890,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                         "o, si todo está hecho, responde al usuario con un "
                         "resumen breve SIN usar herramientas.")
 
-            if ok and not res_str.startswith("ERROR"):
+            if revision_documental or (ok and not res_str.startswith("ERROR")):
                 ruta_cambiada = _extraer_rel_de_resultado(res_str) if nombre in _TOOLS_ESCRITURA else None
                 evidencias_plan.registrar(nombre, params, metadatos, res_str, ruta_cambiada, paso)
             resultados.append(f"[{nombre}] {res_str}")
@@ -4229,6 +4263,17 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             ultima_respuesta = _respuesta_cierre(archivos_tocados,
                                                  ultima_respuesta)
             convergido = True
+
+    for item in p.items:
+        if ((es_seguimiento or plan_proporcionado or pidio_plan)
+                and requiere_revision_pdf(item) and (not item["hecho"] or not revision_pdf_vigente(item))):
+            p.marcar(item["texto"], False)
+            problema = f"Paso {item['id']} pendiente de evidencia visual: {item['texto']}"
+            if problema not in problemas:
+                problemas.append(problema)
+            convergido = False
+            ultima_respuesta = _cierre_con_problemas(archivos_tocados or archivos_reanudados,
+                                                     problemas, ultima_respuesta)
 
     # Aprobación final también si el bucle salió por agotamiento/timeout.
     if (not aborto_bucle and es_construccion and archivos_tocados

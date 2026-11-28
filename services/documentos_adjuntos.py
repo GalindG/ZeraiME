@@ -15,6 +15,7 @@ from services.run_context import OperacionCancelada, actual, comprobar
 from services.tools.archivos_util import destino_unico, hash_archivo, resolver_entrada, resolver_salida
 from services.tools.traza import Traza
 from utils.atomic_store import escribir_json, escribir_texto
+from utils.workspace import resolver_seguro
 
 _IMAGENES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
 
@@ -23,15 +24,36 @@ class _SalidaInsuficiente(ValueError):
     pass
 
 
+def _pide_creacion(peticion):
+    return bool(re.search(
+        r"\b(?:cr[eé]a(?:r|me)?|haz(?:me)?|g[eé]nera(?:r|me)?|elabora(?:r)?|prepara(?:r)?|"
+        r"redacta(?:r)?|realiza(?:r)?|arma(?:r)?)\s+(?:(?:un[ao]?|otro|otra)\s+)?"
+        r"(?:nuev[oa]\s+)?(?:pdf|documento|pr[aá]ctica|informe|reporte|investigaci[oó]n)\b",
+        peticion, re.I))
+
+
+def _pide_reorganizar(peticion):
+    from services.tareas_documentos import _normalizar
+
+    cambio = (r"\b(?:reorganiz\w*|organiz\w*|orden\w*|separ\w*|estructur\w*|"
+              r"maquet\w*|reescrib\w*|redistribu\w*)\b")
+    cuerpo = r"\b(?:contenido|informaci[oó]n|texto|secci[oó]n|secciones|apartados|p[aá]rrafos)\b"
+    return any(re.search(cambio, parte, re.I) and re.search(cuerpo, parte, re.I)
+               and not re.search(r"\b(?:sin|no)\s+(?:cambiar|tocar|editar|modificar)\s+(?:el |la )?" + cuerpo,
+                                 parte, re.I)
+               for parte in re.split(r"[.!?;\n]+(?=\s|$)", _normalizar(peticion)))
+
+
 def acepta(peticion, adjuntos):
     tema_especial = re.search(
-        r"\b(?:funcionamiento|especificaciones|circuito|chip|datasheet|portada moderna)\b",
+        r"\b(?:funcionamiento|especificaciones|circuito|chip|datasheet)\b",
         peticion, re.I)
-    if (edicion_portada(peticion) and not re.search(
-            r"\b(?:crea(?:r|me)?|haz(?:me)?|genera(?:r|me)?|elabora(?:r)?|prepara(?:r)?|"
-            r"redacta(?:r)?|realiza(?:r)?|arma(?:r)?)\s+(?:un[ao]?\s+)?"
-            r"(?:pdf|documento|pr[aá]ctica|informe|reporte)\b", peticion, re.I)):
+    nueva = _pide_creacion(peticion)
+    portada = edicion_portada(peticion)
+    if portada and not nueva:
         return False
+    if nueva and portada:
+        return True
     return bool((tema_especial or any(Path(r).suffix.casefold() == ".pdf" for r in adjuntos))
                 and re.search(r"\b(?:crea(?:r|me)?|haz(?:me)?|genera(?:r|me)?|"
                               r"elabora(?:r)?|prepara(?:r)?|redacta(?:r)?|realiza(?:r)?|arma(?:r)?)\b",
@@ -492,14 +514,18 @@ def _publicar(borrador, carpeta, traza):
         with pymupdf.open() as pdf:
             if plan.get("portada", True):
                 portada = carpeta / "portada.pdf"
-                if borrador.get("disenio"):
+                if borrador.get("portada_anterior"):
+                    with pymupdf.open(borrador["portada_anterior"]) as anterior:
+                        pdf.insert_pdf(anterior, from_page=0, to_page=0)
+                elif borrador.get("disenio"):
                     from reportlab.lib.pagesizes import letter
                     from services.portadas_pdf import pintar
                     datos = dict(borrador["portada"], titulo=titulo, numero=plan.get("numero") or "", fecha=True)
                     pintar(portada, letter, datos, borrador["disenio"])
                 else:
                     _portada(portada, titulo, borrador["portada"], plan.get("numero") or "")
-                insertar(pdf, portada)
+                if not borrador.get("portada_anterior"):
+                    insertar(pdf, portada)
             for i, hoja in enumerate(borrador["hojas"], 1):
                 comprobar()
                 if i == 1:
@@ -686,7 +712,9 @@ def _redactar(borrador, carpeta, guardar, traza, rutas, etapa):
                     "y sitúa los temas específicos de la solicitud bajo ellas. "
                     "El objeto marco introduce la teoría. Las explicaciones de las hojas originales "
                     "se maquetan por separado, en el orden pedido. Redacta las demás secciones en "
-                    "secciones, sin repetir el marco cuando se insertan hojas. Escribe en párrafos breves. "
+                    "secciones, sin repetir el marco cuando se insertan hojas. Separa cada idea con "
+                    "párrafos breves y saltos dobles. Usa subtítulos y listas de viñetas donde aclaren "
+                    "el contenido. Estructura las listas como datos y evita separadores como ||. "
                     f"Los únicos archivos admisibles como figuras son {[Path(r).name for r in figuras]}. "
                     "Las hojas originales ya se insertan con otra función. Asocia cada figura a su "
                     "archivo exacto e interpreta sus resultados observados. "
@@ -695,7 +723,8 @@ def _redactar(borrador, carpeta, guardar, traza, rutas, etapa):
                     "En temas técnicos explica el funcionamiento con una secuencia causal y ejemplos concretos. "
                     "Relaciona estados, señales y límites con las figuras y las condiciones de funcionamiento. "
                     "Usa todos los insumos pertinentes y evita datos personales en el cuerpo.")
-        esquema_seccion = ('{"titulo":"...", "texto":"...", "bullets":[], "imagenes":'
+        esquema_seccion = ('{"titulo":"...", "texto":"...", "bullets":[], '
+                           '"subsecciones":[{"titulo":"...", "texto":"...", "bullets":[]}], "imagenes":'
                            '[{"archivo":"nombre exacto", "leyenda":"...", "explicacion":"..."}]}')
         insumos = extractos_hojas + descripciones + [material[:18000]]
         apartados = borrador.setdefault("apartados", {})
@@ -751,7 +780,7 @@ def _fuente_recuperable(borrador):
     """Conserva datos de composición sin duplicar adjuntos ni datos de portada."""
     fuente = {clave: deepcopy(borrador[clave]) for clave in
               ("id", "peticion", "originales", "plan", "destino", "marco",
-               "secciones", "publicado", "referencias_adjuntas", "disenio",
+               "secciones", "publicado", "referencias_adjuntas", "disenio", "portada_anterior",
                "investigacion_citas") if clave in borrador}
     for seccion in fuente.get("secciones", []):
         for imagen in seccion.get("imagenes") or []:
@@ -766,7 +795,7 @@ def _recuperar_fuente(anterior, carpeta, traza):
     fuentes = (manager.obtener(actual().session_id) or {}).get("documentos_editables") or {}
     fuente = deepcopy(fuentes.get(anterior.get("id")))
     if not fuente:
-        return None
+        return _recuperar_markdown(anterior, carpeta)
     for ruta in fuente["originales"]:
         if not Path(ruta).is_file():
             return None
@@ -779,6 +808,34 @@ def _recuperar_fuente(anterior, carpeta, traza):
         for imagen in seccion.get("imagenes") or []:
             imagen["ruta"] = _adjunto(imagen["ruta"], rutas)
     return fuente
+
+
+def _recuperar_markdown(anterior, carpeta):
+    if not anterior.get("pdf"):
+        return None
+    pdf = Path(anterior["pdf"])
+    md = Path(anterior.get("markdown") or pdf.with_suffix(".md"))
+    if not pdf.is_file() or not md.is_file():
+        return None
+    texto = resolver_entrada(md).read_text(encoding="utf-8-sig")
+    titulo = re.search(r"(?m)^#\s+(.+)$", texto)
+    partes = re.split(r"(?m)^##\s+(.+)$", texto)
+    secciones = []
+    for encabezado, cuerpo in zip(partes[1::2], partes[2::2], strict=True):
+        if encabezado.strip().casefold() == "registro de producción":
+            continue
+        subpartes = re.split(r"(?m)^###\s+(.+)$", cuerpo)
+        seccion = {"titulo": encabezado.strip(), "texto": subpartes[0].strip()}
+        if len(subpartes) > 1:
+            seccion["subsecciones"] = [{"titulo": nombre.strip(), "texto": detalle.strip()}
+                                       for nombre, detalle in zip(subpartes[1::2], subpartes[2::2], strict=True)]
+        secciones.append(seccion)
+    if not secciones:
+        return None
+    plan = {"titulo": titulo[1].strip() if titulo else pdf.stem, "portada": True}
+    return {"id": carpeta.name, "peticion": "", "originales": [], "plan": plan, "hojas": [],
+            "secciones": secciones, "destino": str(pdf), "publicado": hash_archivo(pdf),
+            "portada": _plantilla(plan, [], carpeta), "portada_anterior": str(pdf)}
 
 
 def _ultimo_documento(estado):
@@ -800,7 +857,8 @@ def _ultimo_documento(estado):
             registrados = [linea.split(" (", 1)[0] for linea in str(mensaje.get("texto", "")).splitlines()[1:]]
         for ruta in registrados:
             if Path(ruta).suffix.casefold() == ".pdf" and Path(ruta).is_file():
-                return {"pdf": ruta}
+                return {"pdf": ruta, "markdown": next(
+                    (n for n in registrados if Path(n).suffix.casefold() == ".md"), None)}
     return {}
 
 
@@ -1015,8 +1073,10 @@ def _editar_portada(peticion, adjuntos, anterior, traza, pendiente=None, *, titu
         traza.tool_fin("compilar_documento", True, destino.name)
         traza.verificacion(True, f"{destino.name} y {md.name}")
         traza.archivo("editar", str(destino))
-        traza.plan([{"texto": "Preparar el diseño de portada", "hecho": True},
-                    {"texto": "Reemplazar la portada y verificar el PDF", "hecho": True}])
+        pasos = [{"texto": "Preparar el diseño de portada", "hecho": True},
+                 {"texto": "Reemplazar la portada y verificar el PDF", "hecho": True},
+                 {"texto": "Verificar visualmente la portada", "hecho": False}]
+        traza.plan(pasos)
         pdf_sesion.notificar("Edición de portada", [destino, md], identificador=identificador)
         # Si existía una fuente más completa, conserva su identificador para futuras ediciones de contenido.
         mismo = anterior.get("id") and anterior.get("pdf") and Path(anterior["pdf"]).resolve() == destino.resolve()
@@ -1042,9 +1102,13 @@ def _editar_portada(peticion, adjuntos, anterior, traza, pendiente=None, *, titu
         else:
             _registrar_documento(identificador, carpeta, destino, md, carpeta_portada=carpeta)
         session_checkpoint.actualizar(portada_pendiente=None)
-        traza.fin("Portada y PDF verificados")
+        from services.tools.captura_documental import revisar_entrega
+        ok, revision = revisar_entrega(destino, traza, portada=True)
+        pasos[-1]["hecho"] = ok
+        traza.plan(pasos)
+        traza.fin(revision)
         detalle = "\nLos integrantes quedaron en una lista. El resto del PDF se conservó." if datos.get("verificar_lista") else ""
-        return f"Listo. PDF: {destino}\nMarkdown editable: {md}{detalle}"
+        return f"Listo. PDF: {destino}\nMarkdown editable: {md}{detalle}\n{revision}"
 
 
 def procesar(peticion, adjuntos, traza_cb):
@@ -1055,7 +1119,46 @@ def procesar(peticion, adjuntos, traza_cb):
     reanuda = bool(not adjuntos and re.search(
         r"\b(?:reanuda|retoma|contin[uú]a|sigue|adelante|autor(?:izo|izar))\w*\b", peticion, re.I))
     portada_pendiente = estado.get("portada_pendiente") if reanuda else None
-    if portada_pendiente or (_peticion_diseno_portada(peticion, ultimo) and not acepta(peticion, adjuntos)):
+    nueva = _pide_creacion(peticion)
+    reorganizar = _pide_reorganizar(peticion)
+    diseno = _peticion_diseno_portada(peticion, ultimo)
+    revision = estado.get("revision_pdf_pendiente") if reanuda and not (
+        portada_pendiente or estado.get("documento_pendiente") or estado.get("pdf_pendiente")) else None
+    if not revision and not nueva and not reorganizar and not re.search(
+            r"\b(?:edita|cambia|modifica|corrige|rediseña)\b", peticion, re.I):
+        from services.tools.evidencia_plan import requiere_revision_pdf, revision_solo_portada
+        if requiere_revision_pdf({"texto": peticion}):
+            candidatos = [str(r) for r in adjuntos if Path(r).suffix.casefold() == ".pdf"]
+            destino = _ruta_pdf_pedida(peticion) or (candidatos[0] if len(candidatos) == 1 else
+                                                     ultimo.get("pdf") if not candidatos else None)
+            if destino:
+                revision = {"ruta": destino, "portada": revision_solo_portada(peticion), "pregunta": peticion[:800]}
+    if revision and not nueva and not reorganizar:
+        from services.tools.captura_documental import revisar_entrega
+        traza = Traza(traza_cb)
+        paso = {"texto": "Verificar visualmente el PDF", "hecho": False}
+        traza.plan([paso])
+        try:
+            ruta, _ = resolver_seguro(revision["ruta"], permitir_raices=True)
+            ruta = ruta or str(resolver_entrada(revision["ruta"]))
+            apertura = ""
+            if re.search(r"\b(?:abre|[aá]brelo|muestra|mu[eé]stramelo)\b", peticion, re.I):
+                from services.tools.control_equipo import _h_abrir
+                try:
+                    apertura = str(_h_abrir({"ruta_o_url": ruta})) + "\n"
+                except OSError as exc:
+                    apertura = f"No pude abrir el visor: {exc}\n"
+            ok, detalle = revisar_entrega(ruta, traza, portada=revision.get("portada", False),
+                                          pregunta=revision.get("pregunta", ""))
+        except OperacionCancelada:
+            return "La revisión visual quedó guardada. Puedes reanudarla desde este chat."
+        except (OSError, ValueError) as exc:
+            return f"No pude revisar el PDF: {exc}"
+        if ok:
+            session_checkpoint.actualizar(estado="terminado", pendientes=[])
+            traza.plan([{**paso, "hecho": True}])
+        return f"PDF: {ruta}\n{apertura}{detalle}"
+    if portada_pendiente or (diseno and not nueva and not (reorganizar and ultimo)):
         traza = Traza(traza_cb)
         try:
             return _editar_portada(peticion, adjuntos, ultimo, traza, portada_pendiente)
@@ -1066,10 +1169,10 @@ def procesar(peticion, adjuntos, traza_cb):
             return str(exc)
     pendiente = estado.get("documento_pendiente")
     retomar = bool(pendiente and reanuda)
-    editar = bool(not adjuntos and ultimo
-                  and re.search(r"\b(?:edita|modifica|corrige|cambia|agrega|a[nñ]ade)\w*\b", peticion, re.I)
-                  and re.search(r"\b(?:pdf|documento|portada|informe|pr[aá]ctica|conclusi[oó]n)\b",
-                                peticion, re.I))
+    editar = bool(not nueva and not adjuntos and ultimo and (
+        reorganizar or
+        re.search(r"\b(?:edita|modifica|corrige|cambia|agrega|a[nñ]ade)\w*\b", peticion, re.I)
+        and re.search(r"\b(?:pdf|documento|portada|informe|pr[aá]ctica|conclusi[oó]n)\b", peticion, re.I)))
     if not (retomar or editar or acepta(peticion, adjuntos)):
         return None
     anterior = pendiente if retomar else ultimo if editar else {}
@@ -1108,7 +1211,8 @@ def procesar(peticion, adjuntos, traza_cb):
             titulos = (["Localizar la fuente editable", "Aplicar cambios solicitados"]
                        if editar or borrador.get("aviso") else
                        ["Preparar portada y hojas originales", "Leer las figuras y buscar referencias"])
-            titulos += ["Guardar el borrador editable", "Compilar el PDF", "Verificar y entregar el PDF y Markdown"]
+            titulos += ["Guardar el borrador editable", "Compilar el PDF", "Verificar y entregar el PDF y Markdown",
+                        "Verificar visualmente el PDF"]
             completado = set(borrador.get("etapas", [])) if retomar else set()
 
             def mostrar_etapas():
@@ -1132,24 +1236,37 @@ def procesar(peticion, adjuntos, traza_cb):
                 etapa(0, "La fuente editable está disponible en esta sesión.")
                 rutas = _copiar(borrador["originales"], carpeta)
                 borrador["portada"] = _plantilla(borrador["plan"], rutas, carpeta)
-                edicion = _Redaccion(carpeta, traza).pedir(
+                redactor = _Redaccion(carpeta, traza)
+                edicion = redactor.pedir(
                     peticion + "\nEdita el texto indicado y conserva las demás secciones. "
                     "Devuelve solo los cambios, indicando el título exacto de la sección y su nuevo texto. "
+                    "Si pide ordenar, distribuye el texto en párrafos con saltos dobles, "
+                    "subsecciones y listas explícitas. Conserva el contenido y las referencias. "
                     "Puedes actualizar el título principal si se pide expresamente.",
-                    '{"titulo":"título nuevo o vacío", "cambios":[{"titulo":"sección", "texto":"..."}]}',
-                    [json.dumps([{"titulo": s.get("titulo"), "texto": s.get("texto")}
+                    '{"titulo":"título nuevo o vacío", "cambios":[{"titulo":"sección", "texto":"...", '
+                    '"subsecciones":[{"titulo":"...", "texto":"...", "bullets":[]}], "bullets":[]}]}',
+                    [json.dumps([{k: s[k] for k in ("titulo", "texto", "bullets", "subsecciones") if k in s}
                                  for s in borrador["secciones"]], ensure_ascii=False)])
-                cambios = {c["titulo"]: c["texto"] for c in edicion.get("cambios") or []}
+                cambios = {c["titulo"]: c for c in edicion.get("cambios") or []}
                 titulo = edicion.get("titulo")
                 if not titulo and not cambios:
                     raise ValueError("Indica el título o la sección del documento que quieres editar.")
                 for seccion in borrador["secciones"]:
                     if seccion.get("titulo") in cambios:
-                        seccion["texto"] = cambios.pop(seccion["titulo"])
+                        cambio = cambios.pop(seccion["titulo"])
+                        for clave in ("texto", "bullets", "subsecciones"):
+                            if clave in cambio:
+                                seccion[clave] = cambio[clave]
                 if cambios:
                     raise ValueError("Indica la sección exacta que quieres editar.")
                 if titulo:
                     borrador["plan"]["titulo"] = titulo
+                if diseno:
+                    from services.portadas_pdf import disenio
+                    datos = dict(borrador["portada"], titulo=borrador["plan"]["titulo"],
+                                 numero=borrador["plan"].get("numero"))
+                    borrador["disenio"] = disenio(redactor, peticion, datos, anterior=borrador.get("disenio"))
+                    borrador.pop("portada_anterior", None)
                 borrador.update(firma_compilado=None, cuerpo_verificado=False, aviso=uuid.uuid4().hex)
                 etapa(1, "Apliqué el cambio al borrador editable.")
             else:
@@ -1167,10 +1284,17 @@ def procesar(peticion, adjuntos, traza_cb):
                                 [destino, markdown], identificador=borrador.get("aviso") or identificador)
             etapa(4, "Las dos salidas se verificaron y quedaron registradas en el chat.")
             _registrar_documento(identificador, carpeta, destino, markdown, _fuente_recuperable(borrador))
-            traza.fin("Documento verificado")
-            return f"Listo. PDF: {destino}\nMarkdown editable: {markdown}"
+            from services.tools.captura_documental import revisar_entrega
+            ok, detalle = revisar_entrega(destino, traza)
+            if ok:
+                completado.add(5)
+                mostrar_etapas()
+            traza.fin(detalle)
+            return f"Listo. PDF: {destino}\nMarkdown editable: {markdown}\n{detalle}"
     except OperacionCancelada:
         traza.aviso("Documento interrumpido. El trabajo queda guardado para reanudar.")
+        if session_checkpoint.cargar().get("revision_pdf_pendiente"):
+            return "El PDF ya está guardado. Puedes decirme «reanuda la revisión visual» para continuar."
         return "Guardé el borrador. Puedes decirme «reanuda el documento» para continuar."
     except (OSError, ValueError, RuntimeError, ErrorAPI) as exc:
         traza.verificacion(False, str(exc))

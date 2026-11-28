@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 from services import pdf_sesion
-from services.run_context import actual
+from services.run_context import actual, comprobar
 from services.tools.archivos_util import destino_unico, resolver_entrada, resolver_salida
 
 _BIN_CANDIDATOS = (
@@ -51,7 +51,7 @@ def _tex(texto):
 
 
 def _parrafos(texto):
-    return [p.strip() for p in str(texto or "").split("\n\n") if p.strip()]
+    return [p.strip() for p in re.split(r"\n\s*\n|[ \t]+\|\|[ \t]+", str(texto or "")) if p.strip()]
 
 
 def _vineta_bibliografica(item):
@@ -400,8 +400,26 @@ def _registrar_fuente(destino, fuente):
 
 @pdf_sesion.registrar("Edición")
 def editar_pdf_latex(ruta, titulo=None, autor=None, margenes=None,
-                     interlineado=None, reemplazos=None):
+                     interlineado=None, reemplazos=None, *, destino=None):
     origen = resolver_entrada(ruta)
+    if destino:
+        if origen.suffix.casefold() != ".tex" or not origen.is_file():
+            raise ValueError("Para compilar a un destino explícito, indica una fuente .tex existente.")
+        salida = resolver_salida(destino)
+        if salida.suffix.casefold() != ".pdf":
+            raise ValueError("El destino debe tener extensión .pdf.")
+        with pdf_sesion.trabajo() as carpeta:
+            copia = carpeta / origen.name
+            shutil.copyfile(origen, copia)
+            with pdf_sesion.interno():
+                resultado = editar_pdf_latex(copia, titulo, autor, margenes, interlineado, reemplazos)
+            if resultado.get("ok"):
+                comprobar()
+                pdf_sesion.publicar_pdf(resultado["pdf"], salida, reemplazar=True)
+                if actual():
+                    _registrar_fuente(salida, resultado["tex"])
+                resultado.update(pdf=str(salida), salidas=[str(salida)])
+            return resultado
     tex = origen.with_suffix(".tex") if origen.suffix.lower() == ".pdf" else origen
     if actual() and origen.suffix.lower() == ".pdf" and not tex.is_file():
         from services.sessions import manager
@@ -473,14 +491,21 @@ def _h_pdf_latex_crear(p):
 
 def _h_pdf_latex_editar(p):
     from services.tools.avanzado import exigir
+    from services.tools.archivos import TextoArchivo
     exigir()
     try:
+        reemplazos = p.get("reemplazos") or {}
+        if isinstance(reemplazos, str):
+            import json
+            reemplazos = json.loads(reemplazos)
+        if not isinstance(reemplazos, dict):
+            raise ValueError("reemplazos debe ser un objeto JSON.")
         r = editar_pdf_latex(
             p.get("ruta") or p.get("archivo") or p.get("nombre"),
             p.get("titulo"), p.get("autor"), p.get("margenes"),
-            p.get("interlineado"), p.get("reemplazos") or {})
+            p.get("interlineado"), reemplazos, destino=p.get("destino"))
         if r.get("ok"):
-            return f"OK PDF actualizado: {r.get('pdf')}"
+            return TextoArchivo(f"OK PDF actualizado: {r.get('pdf')}", {"ok": True, "ruta": r["pdf"]})
         return "ERROR LaTeX:\n" + (r.get("error") or "")[-3000:]
     except Exception as exc:
         return f"ERROR al editar PDF LaTeX: {exc}"

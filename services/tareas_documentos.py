@@ -441,6 +441,7 @@ def _descripcion_adjuntos(texto, imagenes):
 
 def _limpiar_texto(texto):
     texto = str(texto or "")
+    texto = re.sub(r"[ \t]+\|\|[ \t]+", "\n\n", texto)
     reemplazos = {
         "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
         "\u2013": "-", "\u2014": "--", "\u2026": "...", "\u00a0": " ",

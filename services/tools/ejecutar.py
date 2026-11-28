@@ -224,23 +224,31 @@ def _entorno_base(extra: dict | None = None) -> dict:
     return env
 
 
-def _decodificar(datos: bytes) -> str:
+def _decodificar(datos: bytes, alternativa=None) -> str:
+    if alternativa and datos:
+        lineas = []
+        for linea in datos.splitlines(keepends=True):
+            try:
+                lineas.append(linea.decode("utf-8"))
+            except UnicodeDecodeError:
+                lineas.append(linea.decode(alternativa, errors="replace"))
+        return "".join(lineas)
     return (datos or b"").decode("utf-8", errors="replace")
 
 
-def _salida_limitada(flujo, limite):
+def _salida_limitada(flujo, limite, alternativa=None):
     tamano = flujo.seek(0, os.SEEK_END)
     flujo.seek(0)
     if tamano <= limite:
-        return _decodificar(flujo.read()), 0
+        return _decodificar(flujo.read(), alternativa), 0
     inicio = (limite + 1) // 2
     final = limite - inicio
     cabeza = flujo.read(inicio)
     flujo.seek(tamano - final)
     cola = flujo.read(final)
     omitidos = tamano - limite
-    return (f"{_decodificar(cabeza)}\n... [omitidos {omitidos} bytes] ...\n"
-            f"{_decodificar(cola)}"), omitidos
+    return (f"{_decodificar(cabeza, alternativa)}\n... [omitidos {omitidos} bytes] ...\n"
+            f"{_decodificar(cola, alternativa)}"), omitidos
 
 
 def _recortar(texto: str, maximo: int = MAX_SALIDA) -> str:
@@ -403,7 +411,7 @@ def ejecutar_sync(comando: str, cwd: str | None = None,
         return {**res, "error": "Para verificar Playwright usa el intérprete python y la ruta del script."}
     if interprete != "python":
         return _ejecutar_proceso(_argv(comando, interprete), {**res, "verificacion": verificacion},
-                                timeout, entorno)
+                                timeout, entorno, alternativa="oem" if interprete == "cmd" else None)
     python = _python_proyecto(ruta)
     proyecto = None
     if "\n" not in comando and comando.strip("\"'").lower().endswith((".py", ".pyw")):
@@ -426,7 +434,7 @@ def ejecutar_sync(comando: str, cwd: str | None = None,
         return _ejecutar_proceso([python, "-X", "utf8", str(archivo)], res, timeout, entorno)
 
 
-def _ejecutar_proceso(argv, resultado, timeout, entorno):
+def _ejecutar_proceso(argv, resultado, timeout, entorno, *, alternativa=None):
     inicio = time.monotonic()
     with tempfile.TemporaryFile() as salida, tempfile.TemporaryFile() as errores:
         try:
@@ -448,8 +456,8 @@ def _ejecutar_proceso(argv, resultado, timeout, entorno):
             except (OSError, subprocess.SubprocessError) as fallo:
                 resultado["error"] = f"No se pudo confirmar la terminación del proceso: {fallo}"
         limite = ajustes_bucle()["salida_bytes"]
-        stdout, fuera_stdout = _salida_limitada(salida, limite)
-        stderr, fuera_stderr = _salida_limitada(errores, limite)
+        stdout, fuera_stdout = _salida_limitada(salida, limite, alternativa)
+        stderr, fuera_stderr = _salida_limitada(errores, limite, alternativa)
     duracion = time.monotonic() - inicio
     codigo = proc.returncode
     return {**resultado, "ok": codigo == 0 and not timed_out and not cancelled,

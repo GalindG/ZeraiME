@@ -1,6 +1,7 @@
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -189,6 +190,136 @@ class TestPDFDocumental(unittest.TestCase):
     def test_modernizar_portada_no_confunde_mantenerla_en_una_edicion_de_texto(self):
         self.assertTrue(edicion_portada("crees poder hacer mas bonita la portada y editar el archivo porfa"))
         self.assertFalse(edicion_portada("Cambia el título del PDF. Conserva la portada de referencia."))
+
+    def test_creacion_con_portada_y_peticion_mixta_de_contenido(self):
+        from services.documentos_adjuntos import _pide_creacion, _pide_reorganizar, acepta
+        from services.tools.evidencia_plan import revision_solo_portada
+
+        pedido = ("Créame una investigación con portada moderna sobre un reproductor, "
+                  "explica su arquitectura y pon el PDF en el escritorio.")
+        self.assertTrue(_pide_creacion(pedido))
+        self.assertTrue(acepta(pedido, []))
+        self.assertTrue(_pide_reorganizar("Ordena la información y haz la portada moderna."))
+        self.assertTrue(_pide_reorganizar("El contenido está aplastado, sepáralo en sus secciones."))
+        self.assertFalse(_pide_reorganizar("Rediseña la portada. Conserva el contenido."))
+        self.assertTrue(revision_solo_portada("Revisa visualmente la portada del PDF."))
+        self.assertFalse(revision_solo_portada("Comprueba la portada, el índice y las secciones completas."))
+
+    def test_captura_real_reintenta_la_vision_y_verifica_la_version_correcta(self):
+        from PIL import Image
+        from services.tools.catalogo import registrar_catalogo
+        from services.tools.evidencia_plan import EvidenciasPlan
+        from services.tools.registro import obtener
+
+        final = pdf_texto(self.base / "informe final.pdf", "Portada", "Contenido")
+        borrador = pdf_texto(self.base / "borrador.pdf", "Borrador")
+        registrar_catalogo()
+        captura = obtener("capturar_pagina")
+        plan = EvidenciasPlan()
+        item = {"texto": "Verificar el PDF visualmente", "tipo": "verificacion"}
+        visible = '{"visible":true,"descripcion":"Página legible","problemas":[]}'
+        archivos = []
+
+        def vision(png, _pregunta, **_):
+            archivos.append(Path(png))
+            self.assertTrue(Path(png).is_relative_to(pdf_sesion.raiz() / self.run.session_id))
+            with Image.open(png) as imagen:
+                self.assertGreater(imagen.height, 800)
+            return "" if len(archivos) == 1 else visible
+
+        with patch("services.tools.verificador_visual.vision_disponible", return_value=True), \
+                patch("services.image_vision.analizar_con_pregunta", side_effect=vision):
+            for ruta, pagina in ((borrador, "1"), (final, "1"), (final, "2")):
+                params = {"archivo": str(ruta), "paginas": pagina}
+                resultado = captura.ejecutar(params)
+                self.assertTrue(resultado.ok, str(resultado))
+                plan.registrar("capturar_pagina", params, resultado.datos, str(resultado), None, 1)
+                evidencia, _ = plan.buscar("verificacion", item, [str(final)])
+                self.assertEqual(bool(evidencia), pagina == "2")
+        self.assertEqual(archivos[0], archivos[1])
+        pdf_texto(self.base / "reemplazo.pdf", "Nueva versión").replace(final)
+        self.assertIsNone(plan.buscar("verificacion", item, [str(final)])[0])
+
+    @unittest.skipUnless(shutil.which("pdftoppm"), "Poppler no está instalado")
+    def test_captura_real_prueba_otro_motor_si_falla_el_primero(self):
+        from services.tools.captura_documental import capturar_archivo
+
+        ruta = pdf_texto(self.base / "informe.pdf", "Portada")
+        avisos = []
+        with patch.object(pymupdf.Page, "get_pixmap", side_effect=RuntimeError("Error de renderizado")):
+            salida = capturar_archivo(str(ruta), analizar=False, reintentar=avisos.append)
+        self.assertEqual(salida["capturas"][0]["motor"], "Poppler")
+        self.assertTrue(Path(salida["capturas"][0]["png"]).is_file())
+        self.assertEqual(len(avisos), 1)
+
+    def test_reanuda_solo_las_hojas_con_revision_pendiente(self):
+        from services import session_checkpoint
+        from services.tools.captura_documental import revisar_entrega
+
+        ruta = pdf_texto(self.base / "informe.pdf", "Portada", "Contenido")
+        visible = '{"visible":true,"descripcion":"Página legible","problemas":[]}'
+        con_defecto = '{"visible":true,"descripcion":"Texto","problemas":["texto cortado"]}'
+        with patch("services.tools.verificador_visual.vision_disponible", return_value=True), \
+                patch("services.image_vision.analizar_con_pregunta", side_effect=[visible, con_defecto]):
+            ok, informe = revisar_entrega(ruta, Traza(None))
+        self.assertFalse(ok)
+        self.assertIn("hoja 2", informe)
+        pendiente = session_checkpoint.cargar()["revision_pdf_pendiente"]
+        self.assertEqual(list(pendiente["aprobadas"]), ["1"])
+        with patch("services.tools.verificador_visual.vision_disponible", return_value=True), \
+                patch("services.image_vision.analizar_con_pregunta", return_value=visible) as vision:
+            respuesta = procesar("Reanuda la revisión visual", [], None)
+            vision.assert_called_once()
+            self.assertIn("hoja-2.png", vision.call_args.args[0])
+        self.assertIn("2 hoja(s)", respuesta)
+        self.assertIsNone(session_checkpoint.cargar()["revision_pdf_pendiente"])
+
+    @unittest.skipUnless(shutil.which("pdflatex"), "LaTeX no está instalado")
+    def test_recompilar_tex_fallido_conserva_la_entrega_y_luego_la_actualiza(self):
+        from services.tools.latex_pdf import editar_pdf_latex
+
+        salida = pdf_texto(self.base / "entrega.pdf", "Contenido anterior")
+        anterior = salida.read_bytes()
+        fuente = self.base / "fuente.tex"
+        base = r"\documentclass{article}\begin{document}Contenido actualizado"
+        # Solo la segunda pasada lee la marca dejada en .aux por la primera.
+        marca = r"""\makeatletter\immediate\write\@auxout{\string\MacroNoDefinida}\makeatother"""
+        fuente.write_text(base + marca + r"\end{document}", encoding="utf-8")
+        fallo = editar_pdf_latex(fuente, destino=salida)
+        self.assertFalse(fallo["ok"], fallo)
+        self.assertIn("MacroNoDefinida", fallo["error"])
+        self.assertEqual(salida.read_bytes(), anterior)
+        self.assertFalse(fuente.with_suffix(".pdf").exists())
+        fuente.write_text(base + r"\end{document}", encoding="utf-8")
+        exito = editar_pdf_latex(fuente, destino=salida)
+        self.assertTrue(exito["ok"], exito)
+        self.assertIn("Contenido actualizado", contenido(salida)[0])
+
+    def test_el_bucle_pide_evidencia_antes_de_dar_por_revisado_un_pdf(self):
+        from services.tools.bucle import ejecutar_tarea
+        from services.tools.plan import Plan
+
+        pdf_texto(self.base / "entrega.pdf", "Una página real")
+        plan = Plan()
+        plan.crear([{"texto": "Verificar visualmente entrega.pdf", "tipo": "verificacion"}])
+        objetivo = "Inspecciona visualmente el PDF entrega.pdf."
+        salidas = iter([
+            "Ya lo revisé.",
+            "[TOOL: capturar_pagina | archivo: entrega.pdf]",
+            "[TOOL: actualizar_plan | id: 1 | estado: hecho | tipo: verificacion]",
+            "La página está completa y se lee.",
+        ])
+        veredicto = '{"visible":true,"descripcion":"Una página legible","problemas":[]}'
+        with patch("services.tools.verificador_visual.vision_disponible", return_value=True), \
+                patch("services.image_vision.analizar_con_pregunta", return_value=veredicto):
+            resultado = ejecutar_tarea([{"role": "user", "content": objetivo}],
+                                       lambda _: next(salidas, "Listo."), max_pasos=6,
+                                       plan=plan, objetivo=objetivo, es_codigo=False)
+        self.assertFalse(resultado["agotado"], resultado["respuesta"])
+        self.assertTrue(plan.items[0]["hecho"])
+        self.assertTrue(plan.items[0]["evidencia"]["capturas"])
+        self.assertTrue(any(e["tipo"] == "aviso" and "PDF final" in e.get("texto", "")
+                            for e in resultado["eventos"]))
 
     def test_seguimiento_de_portada_selecciona_edicion_con_o_sin_adjunto(self):
         from services.documentos_adjuntos import _peticion_diseno_portada, acepta

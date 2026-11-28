@@ -993,16 +993,15 @@ def _h_finalizar_proceso(p):
 
 
 def _h_capturar_pagina(p):
-    """Captura REAL de un HTML del workspace (navegador headless) + visiÃ³n.
-
-    El modelo puede verse a sÃ­ mismo: reproducir un flujo con acciones
-    genÃ©ricas del DOM (click/fill/wait) y recibir quÃ© se ve en la captura.
-    """
+    """Captura un HTML, un PDF o una imagen y analiza lo que se ve."""
     from services.tools import verificador_visual as vv
+    from services.tools.captura_documental import EXTENSIONES, resultado_captura
     from services.tools.protocolo import parsear_acciones
     archivo = str(p.get("archivo") or p.get("nombre") or "").strip()
     if not archivo:
-        return "ERROR: falta 'archivo' (el HTML a capturar, ej: index.html)."
+        return "ERROR: falta 'archivo' (HTML, PDF o imagen)."
+    if os.path.splitext(archivo)[1].casefold() in EXTENSIONES:
+        return resultado_captura(archivo, p.get("paginas"), str(p.get("pregunta") or "").strip())
     acciones, error_acciones = parsear_acciones(p.get("acciones"))
     if error_acciones:
         return ("ERROR: " + error_acciones + ". Ejemplo: "
@@ -1012,8 +1011,8 @@ def _h_capturar_pagina(p):
         acciones = [acciones]
     pregunta = str(p.get("pregunta") or "").strip()
     if not pregunta:
-        pregunta = ("Describe quÃ© se ve en esta captura de pantalla de la "
-                    "pÃ¡gina: contenido, estado de la UI y cualquier error o "
+        pregunta = ("Describe qué se ve en esta captura de pantalla de la "
+                    "página: contenido, estado de la UI y cualquier error o "
                     "aviso visible.")
     # Playwright primero: el motor viejo depende de Chrome/Edge y falla con
     # Edge. Si Playwright no estÃ¡, se usa el driver antiguo como fallback.
@@ -1037,7 +1036,7 @@ def _h_capturar_pagina(p):
                                   pregunta=pregunta)
     if not capturas:
         return ("ERROR: no pude tomar la captura (revisa que el archivo "
-                "exista y tenga HTML vÃ¡lido).")
+                "exista y tenga HTML válido).")
     lineas = []
     for cap in capturas:
         analisis = cap.get("analisis") or {}
@@ -1055,13 +1054,13 @@ def _h_capturar_pagina(p):
                 lineas.append("  mejoras de aspecto: "
                               + "; ".join(analisis["criticas"][:3]))
             if analisis.get("zonas_vacias"):
-                lineas.append("  zonas vacÃ­as: "
+                lineas.append("  zonas vacías: "
                               + "; ".join(analisis["zonas_vacias"][:3]))
             if analisis.get("errores_visibles"):
                 lineas.append("  errores visibles: "
                               + "; ".join(analisis["errores_visibles"][:3]))
         else:
-            lineas.append(f"- {etiqueta}: captura guardada (sin visiÃ³n "
+            lineas.append(f"- {etiqueta}: captura guardada (sin visión "
                           f"disponible para analizarla)")
     return ("Capturas reales tomadas (guardadas en cache/capturas/):\n"
             + "\n".join(lineas))
@@ -1076,7 +1075,7 @@ def _h_capturar_pantalla(p):
         detalle = getattr(vv, "_ULTIMO_ERROR_CAPTURA", "") or "motivo desconocido"
         return f"ERROR: no pude capturar la pantalla: {detalle}"
     if not pregunta:
-        pregunta = ("Describe quÃ© se ve en esta captura de pantalla del "
+        pregunta = ("Describe qué se ve en esta captura de pantalla del "
                     "equipo: ventanas y programas abiertos, contenido, y "
                     "cualquier error o aviso visible.")
     try:
@@ -1084,7 +1083,7 @@ def _h_capturar_pantalla(p):
         analisis = analizar_con_pregunta(ruta, pregunta)
     except Exception as e:
         analisis = f""
-        print(f"[VISUAL] anÃ¡lisis de pantalla fallÃ³: {e}")
+        print(f"[VISUAL] análisis de pantalla falló: {e}")
     ubicacion = ruta
     try:
         from utils.workspace import ruta_base
@@ -1092,8 +1091,8 @@ def _h_capturar_pantalla(p):
     except Exception:
         pass
     return (f"Captura de pantalla guardada en {ubicacion}\n"
-            f"AnÃ¡lisis: "
-            + (analisis[:700] if analisis else "sin visiÃ³n disponible"))
+            "Análisis: "
+            + (analisis[:700] if analisis else "sin visión disponible"))
 
 
 from services.tools.registro import catalogo_atomico
@@ -1247,22 +1246,23 @@ def registrar_catalogo():
                    riesgo="confirmar"))
 
     registrar(Tool("capturar_pagina",
-                   "Toma una CAPTURA REAL de una pÃ¡gina del workspace en un "
-                   "navegador (headless) y la analiza con visiÃ³n: detecta "
-                   "canvas vacÃ­os, pÃ¡ginas en blanco y errores visibles. "
-                   "archivo: HTML; acciones: lista JSON para reproducir un "
+                   "Captura y analiza el archivo real: HTML, PDF o imagen. En PDF usa la ruta "
+                   "final exacta; paginas acepta una hoja física o un rango como 1-4 "
+                   "(hasta 8 por llamada). La captura funciona sin abrir un visor. "
+                   "Usa abrir aparte si el usuario pide mostrarle el archivo. "
+                   "En HTML, acciones es una lista JSON para reproducir un "
                    "flujo, ej: [{\"click\": \"#pestana\"}, {\"fill\": "
                    "{\"selector\": \"#campo\", \"valor\": \"2\"}}, "
-                   "{\"click\": \"#boton\"}, {\"wait\": 300}]; pregunta: quÃ© "
+                   "{\"click\": \"#boton\"}, {\"wait\": 300}]; pregunta: qué "
                    "quieres comprobar.",
                    _h_capturar_pagina,
-                   {"archivo": E, "acciones": O, "pregunta": O},
+                   {"archivo": E, "acciones": O, "pregunta": O, "paginas": O},
                    ("screenshot_web", "captura_web", "ver_pagina",
                     "capturar_web"), riesgo="auto"))
     registrar(Tool("capturar_pantalla",
                    "Toma una captura de la PANTALLA completa del equipo y la "
-                   "analiza con visiÃ³n (ver quÃ© programas hay abiertos, "
-                   "errores visibles, etc.).",
+                   "analiza con visión (ventanas y errores visibles). "
+                   "Para revisar un PDF o imagen usa capturar_pagina sobre el archivo.",
                    _h_capturar_pantalla, {"pregunta": O},
                    ("screenshot", "captura_pantalla", "ver_pantalla"),
                    riesgo="auto"))
@@ -1583,11 +1583,12 @@ def registrar_catalogo():
                     "investigar": B, "consulta": O, "imagen_portada": O},
                    ("latex", "pdf_latex", "crear_pdf_latex"), riesgo="auto"))
     registrar(Tool("pdf_latex_editar",
-                   "Edita y recompila un PDF LaTeX: titulo, autor, margenes, "
-                   "interlineado o reemplazos JSON. Ejemplo: margenes 2.5cm y autor.",
+                   "Edita y recompila un PDF LaTeX: titulo, autor, margenes, interlineado o "
+                   "reemplazos JSON. Con ruta de fuente .tex autónoma y destino .pdf compila "
+                   "dos pasadas y publica solo si ambas terminan bien.",
                    ltx._h_pdf_latex_editar,
                    {"ruta": E, "titulo": O, "autor": O, "margenes": O,
-                    "interlineado": O, "reemplazos": O},
+                    "interlineado": O, "reemplazos": O, "destino": O},
                    ("editar_pdf_latex", "recompilar_latex"), riesgo="auto"))
     registrar(Tool("latex_estado", "Comprueba si pdflatex/MiKTeX estÃ¡ disponible.",
                    ltx._h_latex_estado, {},
