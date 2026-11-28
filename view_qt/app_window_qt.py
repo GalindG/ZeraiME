@@ -187,6 +187,7 @@ class ZeraiApp(QObject):
         self.o_mic = M.Orbe("mic", t["orb"], 24)
         self.o_play = M.Orbe("play", t["orb"], 21)
         self.o_gear = M.Orbe("gear", t["orb"], 21)
+        self.o_voz = M.Orbe("speaker", t["orb"], 21)
         self.o_min = QPushButton("—")
         self.o_min.setFixedSize(21, 21)
         self.o_min.setCursor(Qt.PointingHandCursor)
@@ -200,6 +201,7 @@ class ZeraiApp(QObject):
         hb.addWidget(self.o_mic)
         hb.addWidget(self.o_play)
         hb.addWidget(self.o_gear)
+        hb.addWidget(self.o_voz)
         hb.addStretch(1)
         hb.addWidget(self.o_min)
         hb.addWidget(self.o_close)
@@ -274,6 +276,10 @@ class ZeraiApp(QObject):
         self.cajones["chat"][1].detener.connect(self._detener)
         self.cajones["chat"][1].separar.connect(self._toggle_separar_chat)
         chatp = self.cajones["chat"][1]
+        self.o_voz.setToolTip(chatp.btn_voz.toolTip())
+        self.o_voz.setAccessibleName(chatp.btn_voz.accessibleName())
+        self.o_voz.clicked.connect(chatp.alternar_voz)
+        chatp.voz_actualizada.connect(self._actualizar_voz_maestro)
         chatp.chk_api.currentTextChanged.connect(
             lambda v: self._set_api(self._rol_ui(chatp.combo_modo), v == "API"))
         chatp.combo_modo.currentTextChanged.connect(lambda _: self._sync_api_labels())
@@ -2051,6 +2057,11 @@ class ZeraiApp(QObject):
         self._actualizar_gating_rapido()
         self._set_roleplay(self._roleplay_activo())
         self._set_escucha(bool(self.config.get("escucha_continua_activa", False)))
+        self.cajones["chat"][1].actualizar_voz(self.config.get("voz_activada", True))
+
+    def _actualizar_voz_maestro(self, activa, color):
+        self.config["voz_activada"] = activa
+        self.o_voz.set_color(color)
 
     def _toggle_escucha(self):
         self._set_escucha(not getattr(self, "_escucha_activa", False))
@@ -2339,6 +2350,7 @@ class ZeraiApp(QObject):
         for _, cont in self.cajones.values():
             if hasattr(cont, "set_tema"):
                 cont.set_tema(nombre)
+        self.cajones["chat"][1].actualizar_voz(self.config.get("voz_activada", True))
         self._sync_api_labels()
 
     # ------------------------------------------------ control de turnos / proveedor

@@ -651,6 +651,38 @@ class QtCompactoTests(TestCase):
         self.assertFalse(actual.isNull())
         self.assertEqual(actual.toImage(), esperado.toImage())
 
+    def test_boton_voz_del_maestro_comparte_el_estado_con_el_chat(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from model import config_manager
+        from view_qt import motor_aero as M
+
+        z = self.z
+        chat = z.cajones["chat"][1]
+        fila = z.maestro.raiz.itemAt(0).layout()
+        self.assertIs(fila.itemAt(fila.indexOf(z.o_gear) + 1).widget(), z.o_voz)
+        self.assertEqual(z.o_voz.toolTip(), chat.btn_voz.toolTip())
+
+        with TemporaryDirectory() as carpeta, \
+                patch.object(config_manager, "PERFILES_DIR", str(Path(carpeta) / "perfiles")), \
+                patch.object(config_manager, "ACTIVO_PATH", str(Path(carpeta) / "perfil.txt")), \
+                patch("services.voice.voice_output.detener_habla") as detener:
+            z.config = config_manager.cargar_configuracion()
+            QTest.mouseClick(z.o_voz, Qt.LeftButton)
+            detener.assert_called_once_with()
+            z.aplicar_tema("Aero Dark")
+            self.assertFalse(config_manager.cargar_configuracion()["voz_activada"])
+            self.assertEqual((z.o_voz._color, chat.btn_voz._color), ("#7a7a7a", "#7a7a7a"))
+
+            z.toggle("chat")
+            QTest.mouseClick(chat.btn_voz, Qt.LeftButton)
+            self.assertTrue(config_manager.cargar_configuracion()["voz_activada"])
+            color = M.tok("Aero Dark")["orb"]
+            self.assertEqual((z.o_voz._color, chat.btn_voz._color), (color, color))
+            detener.assert_called_once_with()
+
     def test_icono_de_ventana_sigue_el_avatar_seleccionado(self):
         from pathlib import Path
 

@@ -1065,6 +1065,7 @@ class PanelProgramas(_PanelBase):
 
 class PanelChat(_PanelBase):
     enviar = Signal(str, bool, object, str)   # texto, es_codigo, [adjuntos], modo
+    voz_actualizada = Signal(bool, str)
     detener = Signal()
     separar = Signal()
     config_api = Signal()
@@ -1104,7 +1105,7 @@ class PanelChat(_PanelBase):
         hb.addWidget(self.chk_api)
         hb.addWidget(self.combo_submodo)
         self.btn_voz = M.Orbe("speaker", t["orb"], 20)
-        self.btn_voz.clicked.connect(self._toggle_voz)
+        self.btn_voz.clicked.connect(self.alternar_voz)
         self.btn_detener = M.Orbe("stop", "#c0392b", 20)
         self.btn_detener.clicked.connect(self.detener.emit)
         self.btn_agente = M.Orbe("panel", t["orb"], 20)
@@ -1214,17 +1215,23 @@ class PanelChat(_PanelBase):
         if ruta:
             self.set_proyecto(ruta)
 
-    def _toggle_voz(self):
+    def alternar_voz(self):
         cfg = cargar_configuracion()
-        cfg["voz_activada"] = not cfg.get("voz_activada", True)
+        activa = not cfg.get("voz_activada", True)
+        cfg["voz_activada"] = activa
         guardar_configuracion(cfg)
-        if not cfg["voz_activada"]:
+        if not activa:
             try:
                 from services.voice.voice_output import detener_habla
                 detener_habla()
             except Exception:
                 pass
-        self.btn_voz.set_color(M.tok(self._nombre)["orb"] if cfg["voz_activada"] else "#7a7a7a")
+        self.actualizar_voz(activa)
+
+    def actualizar_voz(self, activa):
+        color = M.tok(self._nombre)["orb"] if activa else "#7a7a7a"
+        self.btn_voz.set_color(color)
+        self.voz_actualizada.emit(activa, color)
 
     def _asegurar_panel_agente(self):
         return self.panel_agente
