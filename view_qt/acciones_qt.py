@@ -65,6 +65,9 @@ def _filas_excel(texto):
 
 class _DialogoBase(QDialog):
     resultado = Signal(str)
+    registra_pdf = False
+    contexto_pdf = None
+    aviso_pdf = None
 
     def __init__(self, titulo, parent=None):
         super().__init__(parent)
@@ -121,9 +124,14 @@ class _DialogoBase(QDialog):
         self.salida.verticalScrollBar().setValue(self.salida.verticalScrollBar().maximum())
 
     def _hilo(self, fn):
+        contexto, aviso = self.contexto_pdf, self.aviso_pdf
+
         def trabajo():
+            from services.pdf_sesion import observar
+            from services.run_context import usar
             try:
-                self.resultado.emit(str(fn()))
+                with usar(contexto), observar(aviso):
+                    self.resultado.emit(str(fn()))
             except Exception as exc:
                 self.resultado.emit(f"ERROR: {type(exc).__name__}: {exc}")
         threading.Thread(target=trabajo, daemon=True).start()
@@ -212,6 +220,8 @@ class DialogoInternet(_DialogoBase):
 
 
 class DialogoConvertir(_DialogoBase):
+    registra_pdf = True
+
     def __init__(self, parent=None):
         super().__init__("Convertir archivos", parent)
         self._titulo("Convertir archivos")
@@ -277,15 +287,16 @@ class DialogoConvertir(_DialogoBase):
         formato = self.formato.currentText()
         calidad = self.calidad.value()
         ancho = int(self.ancho.text()) if self.ancho.text().strip().isdigit() else None
+        origenes = list(self.origenes)
+        destino = self.salida_dir.text().strip() or str(_base())
         self.btn.setEnabled(False)
-        self.resultado.emit("Convirtiendo…")
+        self.salida.setPlainText("Convirtiendo…")
 
         def trabajo():
             from services.confirmaciones import confirmaciones
             with confirmaciones(lambda n, d: True):
                 resultados = conversor.convertir_lote(
-                    self.origenes, self.salida_dir.text().strip() or str(_base()),
-                    formato, calidad, ancho)
+                    origenes, destino, formato, calidad, ancho)
             lineas = []
             for r in resultados:
                 if r.get("ok"):
@@ -301,6 +312,8 @@ class DialogoConvertir(_DialogoBase):
 
 
 class DialogoDocumento(_DialogoBase):
+    registra_pdf = True
+
     TIPOS = {
         "Word": ("docx", "documento.docx"),
         "Excel": ("xlsx", "libro.xlsx"),
@@ -521,6 +534,8 @@ class DialogoArchivos(_DialogoBase):
 
 
 class DialogoOffice(_DialogoBase):
+    registra_pdf = True
+
     def __init__(self, parent=None, enviar=None):
         super().__init__("Office en vivo", parent)
         self.enviar = enviar
@@ -585,8 +600,9 @@ class DialogoOffice(_DialogoBase):
 
 
 class DialogoPDF(_DialogoBase):
+    registra_pdf = True
     ACCIONES = ["Unir PDFs", "Dividir PDF", "Rotar PDF", "Comprimir PDF",
-                "Imágenes a PDF"]
+                "Imágenes a PDF", "Editar PDF", "Aplicar OCR", "Reconstruir escaneo"]
 
     def __init__(self, parent=None):
         super().__init__("Operar PDF", parent)
@@ -615,6 +631,34 @@ class DialogoPDF(_DialogoBase):
         fila3.addWidget(self.angulo)
         fila3.addStretch(1)
         self._layout.addLayout(fila3)
+        self.opciones_portada = QWidget()
+        fila_portada = QHBoxLayout(self.opciones_portada)
+        fila_portada.setContentsMargins(0, 0, 0, 0)
+        self.portada = QLineEdit()
+        self.portada.setPlaceholderText("Portada opcional (PDF de una página)")
+        fila_portada.addWidget(self.portada, 1)
+        fila_portada.addWidget(self._boton("Elegir portada…", fn=self._elegir_portada))
+        self._layout.addWidget(self.opciones_portada)
+        self.opciones_edicion = QWidget()
+        edicion = QVBoxLayout(self.opciones_edicion)
+        edicion.setContentsMargins(0, 0, 0, 0)
+        self.accion_edicion = QComboBox()
+        self.accion_edicion.addItems(["Reemplazar texto", "Agregar texto", "Agregar imagen", "Rellenar formulario"])
+        edicion.addWidget(self.accion_edicion)
+        self.pagina = QSpinBox()
+        self.pagina.setRange(1, 99999)
+        edicion.addWidget(QLabel("Hoja física"))
+        edicion.addWidget(self.pagina)
+        self.dato_edicion = QLineEdit()
+        self.valor_edicion = QLineEdit()
+        edicion.addWidget(self.dato_edicion)
+        edicion.addWidget(self.valor_edicion)
+        self._layout.addWidget(self.opciones_edicion)
+        self.idioma = self._entrada("spa+eng", "Idiomas OCR")
+        self.idioma.setToolTip("Códigos de los idiomas de Tesseract, separados con +")
+        self.accion.currentTextChanged.connect(self._opciones)
+        self.accion_edicion.currentTextChanged.connect(self._opciones)
+        self._opciones()
         self._resultado_box()
         acciones = QHBoxLayout()
         self.btn = self._boton("Ejecutar", fn=self._ejecutar)
@@ -637,26 +681,70 @@ class DialogoPDF(_DialogoBase):
         if ruta:
             self.destino.setText(ruta)
 
+    def _elegir_portada(self):
+        ruta, _ = QFileDialog.getOpenFileName(self, "Portada", str(_base()), "PDF (*.pdf)")
+        if ruta:
+            self.portada.setText(ruta)
+
+    def _opciones(self, *_):
+        accion = self.accion.currentText()
+        self.opciones_portada.setVisible(accion in ("Unir PDFs", "Dividir PDF"))
+        self.opciones_edicion.setVisible(accion == "Editar PDF")
+        self.idioma.setVisible(accion in ("Aplicar OCR", "Reconstruir escaneo"))
+        tipo = self.accion_edicion.currentIndex()
+        primero = ("Texto exacto que se va a sustituir", "Región x0,y0,x1,y1 en puntos PDF",
+                   "Región x0,y0,x1,y1 en puntos PDF", "Nombre del campo del formulario")
+        segundo = ("Texto nuevo", "Texto que se va a añadir", "Ruta de la imagen", "Valor del campo")
+        self.dato_edicion.setPlaceholderText(primero[tipo])
+        self.valor_edicion.setPlaceholderText(segundo[tipo])
+
     def _ejecutar(self):
         if not self.origenes:
             QMessageBox.information(self, "PDF", "Elige archivos.")
             return
         accion = self.accion.currentText()
+        destino = self.destino.text().strip() or str(_base() / "resultado.pdf")
+        origenes = list(self.origenes)
+        angulo = self.angulo.value()
+        portada = self.portada.text().strip() or None
+        idioma = self.idioma.text().strip() or "spa+eng"
+        pagina = self.pagina.value()
+        tipo = self.accion_edicion.currentIndex()
+        dato, valor = self.dato_edicion.text(), self.valor_edicion.text()
+        if accion == "Editar PDF" and (not dato.strip() or (tipo in (1, 2) and not valor.strip())):
+            QMessageBox.information(self, "Editar PDF", "Completa los campos del cambio.")
+            return
         self.btn.setEnabled(False)
-        self.resultado.emit("Procesando PDF…")
+        self.salida.setPlainText("Procesando PDF…")
 
         def trabajo():
-            destino = self.destino.text().strip() or str(_base() / "resultado.pdf")
             if accion == "Unir PDFs":
-                return str(conversor.unir_pdfs(self.origenes, destino))
+                return conversor.unir_pdfs(origenes, destino, portada=portada)
             if accion == "Imágenes a PDF":
-                return str(conversor.imagenes_a_pdf(self.origenes, destino))
+                return conversor.imagenes_a_pdf(origenes, destino)
             if accion == "Dividir PDF":
-                return "OK " + ", ".join(str(x) for x in conversor.pdf_operar("dividir", self.origenes[0], destino))
+                salidas = conversor.pdf_operar("dividir", origenes[0], destino, portada=portada)
+                return "\n".join(str(x) for x in salidas)
             if accion == "Rotar PDF":
-                return str(conversor.pdf_operar("rotar", self.origenes[0], destino,
-                                                angulo=self.angulo.value()))
-            return str(conversor.pdf_operar("comprimir", self.origenes[0], destino))
+                return conversor.pdf_operar("rotar", origenes[0], destino, angulo=angulo)
+            if accion == "Comprimir PDF":
+                return conversor.pdf_operar("comprimir", origenes[0], destino)
+            from services.pdf_edicion import editar_pdf
+            if accion != "Editar PDF":
+                modo = "ocr" if accion == "Aplicar OCR" else "reconstruir"
+                return editar_pdf(origenes[0], destino, ocr=modo, idioma=idioma)
+            cambio = {"pagina": pagina}
+            if tipo == 0:
+                cambio.update(accion="reemplazar", anterior=dato, nuevo=valor)
+            elif tipo == 3:
+                cambio.update(accion="campos", campos={dato: valor})
+            else:
+                region = [float(coordenada.strip()) for coordenada in dato.split(",")]
+                if tipo == 1:
+                    cambio.update(accion="texto", region=region, texto=valor)
+                else:
+                    cambio.update(accion="imagen", region=region, archivo=valor)
+            return editar_pdf(origenes[0], destino, cambios=[cambio])
         self._hilo(trabajo)
 
     def _mostrar_resultado(self, texto):
@@ -665,6 +753,8 @@ class DialogoPDF(_DialogoBase):
 
 
 class DialogoEditarLatex(_DialogoBase):
+    registra_pdf = True
+
     def __init__(self, parent=None):
         super().__init__("Editar PDF LaTeX", parent)
         self._titulo("Editar PDF LaTeX")

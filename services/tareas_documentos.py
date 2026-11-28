@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import tempfile
+import uuid
 import threading
 import time
 import unicodedata
@@ -1474,6 +1475,7 @@ def ejecutar_investigacion_pdf(tarea, traza_cb=None, debe_detenerse=None,
 
 
 def _entregar_pdf_investigacion(borrador, traza, cancelado):
+    from services import pdf_sesion
     from services import session_checkpoint as checkpoint
     from services.run_context import OperacionCancelada, actual
     from services.tools import cache_proyecto
@@ -1497,14 +1499,19 @@ def _entregar_pdf_investigacion(borrador, traza, cancelado):
         if not publicado:
             destino = resolver_salida(destino_unico(destino))
             borrador["destino"] = str(destino)
-            trabajo = actual().workspace if actual() else destino.parent
-            with tempfile.TemporaryDirectory(prefix="zeraime-pdf-", dir=trabajo) as temporal:
+            if actual():
+                borrador.setdefault("id_documental", uuid.uuid4().hex)
+                recurso = pdf_sesion.trabajo(borrador["id_documental"])
+            else:
+                recurso = tempfile.TemporaryDirectory(prefix="zeraime-pdf-", dir=destino.parent)
+            with recurso as temporal, pdf_sesion.interno():
+                if actual():
+                    borrador["carpeta_temporal"] = str(temporal)
+                    checkpoint.actualizar(pdf_pendiente=borrador)
                 traza.aviso(f"Generando el PDF en {destino}…")
                 pdf, fuentes, problemas = _renderizar_pdf_investigacion(
                     borrador, Path(temporal) / destino.name, traza, cancelado)
-                with pdf.open("rb") as archivo:
-                    if archivo.read(5) != b"%PDF-":
-                        raise OSError("El generador no devolvió un PDF válido.")
+                pdf_sesion.verificar_pdf(pdf)
                 with tempfile.TemporaryDirectory(prefix=".zeraime-pdf-", dir=destino.parent) as salida:
                     candidato = Path(salida) / destino.name
                     shutil.copyfile(pdf, candidato)
@@ -1519,6 +1526,12 @@ def _entregar_pdf_investigacion(borrador, traza, cancelado):
                         else:
                             os.link(candidato, destino)
         tamano = destino.stat().st_size
+        if actual():
+            md = pdf_sesion.guardar_markdown(destino, borrador["titulo"], borrador["autor"],
+                                            borrador["secciones"],
+                                            ["Carpeta de trabajo: " + borrador.get("carpeta_temporal", "")])
+            pdf_sesion.notificar("Creación", [destino, md],
+                                identificador=borrador.get("id_documental"))
     except OperacionCancelada:
         checkpoint.actualizar(estado="pendiente")
         return "Generación interrumpida. El borrador quedó guardado para reanudar el PDF."

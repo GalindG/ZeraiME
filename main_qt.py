@@ -29,6 +29,14 @@ def _identidad_windows():
 
 
 def main():
+    from utils.instancia import instancia_unica
+
+    with instancia_unica() as primera:
+        if primera:
+            sys.exit(_ejecutar_qt())
+
+
+def _ejecutar_qt():
     _dpi()
     _identidad_windows()
     try:
@@ -54,7 +62,7 @@ def main():
         app.setWindowIcon(QIcon(ICONO_APP))
     app.setQuitOnLastWindowClosed(False)
     zerai = ZeraiApp()
-    sys.exit(app.exec())
+    return app.exec()
 
 
 if __name__ == "__main__":

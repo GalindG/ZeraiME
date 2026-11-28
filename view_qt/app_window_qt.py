@@ -14,14 +14,16 @@ from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QObject, Signal, QTimer, QEvent
-from PySide6.QtGui import QGuiApplication, QCursor, QKeySequence, QShortcut
+from PySide6.QtGui import QGuiApplication, QCursor, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
                                QMessageBox, QApplication, QComboBox, QSlider,
                                QProgressBar, QMenu, QFileDialog, QInputDialog,
                                QTextEdit, QTextBrowser, QSizePolicy, QCheckBox,
                                QPushButton)
 
+from model.avatar_assets import icono_avatar
 from model.config_manager import cargar_configuracion, guardar_configuracion
+from utils.instancia import ARG_REINICIO
 from view_qt import motor_aero as M
 from view_qt import acrilico_qt
 from view_qt import paleta_qt
@@ -69,6 +71,7 @@ class OverlayAero(QWidget):
 class Puente(QObject):
     token = Signal(str)
     respuesta = Signal(str)
+    resultado_pdf = Signal(str, str)
     traza = Signal(object)
     razonamiento = Signal(str)
     dictado = Signal(str)
@@ -93,6 +96,7 @@ class ZeraiApp(QObject):
         self.puente = Puente()
         self.puente.token.connect(self._on_token)
         self.puente.respuesta.connect(self._on_respuesta)
+        self.puente.resultado_pdf.connect(self._on_resultado_pdf)
         self.puente.traza.connect(self._on_traza)
         self.puente.razonamiento.connect(self._on_razonamiento)
         self.puente.dictado.connect(self._confirmar_dictado)
@@ -128,6 +132,8 @@ class ZeraiApp(QObject):
         self.tab_general = M.TabLateral("General", "left", t, self.overlay)
         self.tab_programas = M.TabLateral("Programas", "right", t, self.overlay)
         self.tab_chat = M.TabInferior("Chat", t, self.overlay)
+        self.tab_chat.setAcceptDrops(True)
+        self.tab_chat.installEventFilter(self)
         self.tab_mcp = M.TabLateral("MCP", "left", t, self.overlay)
         self.tab_general.move(0, (scr.height() - self.tab_general.height()) // 2)
         self.tab_programas.move(scr.width() - self.tab_programas.width(),
@@ -169,6 +175,8 @@ class ZeraiApp(QObject):
         self._quick_move_timer.timeout.connect(self._zerai_junto_quick)
         self.maestro = VentanaAero(self.nombre_tema, tool=False)
         self.maestro.setWindowTitle("ZeraiME")
+        self.avatar.avatar_cargado.connect(self._actualizar_icono_avatar)
+        self._actualizar_icono_avatar()
         m = self.maestro.raiz
         m.setContentsMargins(6, 6, 6, 6)
         m.setSpacing(3)
@@ -881,8 +889,9 @@ class ZeraiApp(QObject):
         self._agregar_adjuntos_quick(rutas)
 
     def _agregar_adjuntos_quick(self, rutas):
-        for r in rutas:
-            if r not in self._quick_adjuntos and len(self._quick_adjuntos) < 8:
+        from view_qt.archivos_arrastre import archivos_locales
+        for r in archivos_locales(rutas):
+            if r not in self._quick_adjuntos:
                 self._quick_adjuntos.append(r)
         self._quick_chips()
 
@@ -892,7 +901,7 @@ class ZeraiApp(QObject):
             self.quick_chips.setText("")
             return
         self.quick_chips.show()
-        self.quick_chips.setText("ðŸ“Ž " + " · ".join(Path(r).name for r in self._quick_adjuntos))
+        self.quick_chips.setText("📎 " + " · ".join(Path(r).name for r in self._quick_adjuntos))
 
     def _elegir_quick_proyecto(self):
         d = QFileDialog.getExistingDirectory(self.quick, "Carpeta de proyecto")
@@ -944,6 +953,18 @@ class ZeraiApp(QObject):
         self.toggle("chat")
 
     def eventFilter(self, obj, e):
+        if obj in (getattr(self, "tab_chat", None), getattr(self, "quick", None)) and e.type() in (
+                QEvent.DragEnter, QEvent.DragMove, QEvent.Drop):
+            rutas = self._rutas_mime(e.mimeData())
+            if rutas:
+                e.setDropAction(Qt.CopyAction)
+                e.accept()
+                if e.type() == QEvent.Drop:
+                    if obj is self.tab_chat:
+                        self._soltar_archivos_avatar(rutas)
+                    else:
+                        self._agregar_adjuntos_quick(rutas)
+                return True
         if not hasattr(self, "quick_entrada"):
             return super().eventFilter(obj, e)
         if obj is self.quick_entrada and e.type() == QEvent.KeyPress:
@@ -975,15 +996,6 @@ class ZeraiApp(QObject):
             area = self.quick.screen().availableGeometry()
             self.quick.move(max(area.left(), min(self.quick.x(), area.right() + 1 - self.quick.width())),
                             max(area.top(), min(self.quick.y(), area.bottom() + 1 - self.quick.height())))
-        if obj is self.quick and e.type() == QEvent.DragEnter:
-            if e.mimeData().hasUrls():
-                e.acceptProposedAction()
-                return True
-        if obj is self.quick and e.type() == QEvent.Drop:
-            rutas = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
-            self._agregar_adjuntos_quick(rutas)
-            e.acceptProposedAction()
-            return True
         for ventana in getattr(self, "_ventanas_seguidas", []):
             if obj is ventana:
                 if e.type() == QEvent.Show:
@@ -1701,17 +1713,14 @@ class ZeraiApp(QObject):
                 self._cerrar_burbuja()
 
     def _rutas_mime(self, mime):
-        if not mime.hasUrls():
-            return []
-        return [u.toLocalFile() for u in mime.urls()
-                if u.isLocalFile()
-                and Path(u.toLocalFile()).suffix.lower() in (
-                    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")]
+        from view_qt.archivos_arrastre import rutas_mime
+        return rutas_mime(mime)
 
     def _arrastre_overlay(self, e):
         rutas = self._rutas_mime(e.mimeData())
         if e.type() in (QEvent.DragEnter, QEvent.DragMove):
-            if rutas and self.avatar.isVisible():
+            if (rutas and self.avatar.isVisible()
+                    and self.avatar.frameGeometry().contains(QCursor.pos())):
                 e.acceptProposedAction()
             else:
                 e.ignore()
@@ -1724,26 +1733,14 @@ class ZeraiApp(QObject):
             e.ignore()
         return True
 
-    def _filtrar_imagenes(self, rutas):
-        imagenes = []
-        for ruta in rutas or []:
-            try:
-                p = Path(str(ruta))
-                if p.is_file() and p.suffix.lower() in (
-                        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"):
-                    imagenes.append(str(p))
-            except OSError:
-                pass
-        return imagenes
-
     def _soltar_archivos_avatar(self, rutas):
         self._agregar_adjuntos_avatar(rutas)
+        if not self.cajones["chat"][0].isVisible():
+            self.toggle("chat")
         self.avatar.gesto("exito")
 
     def _agregar_adjuntos_avatar(self, rutas):
-        imagenes = self._filtrar_imagenes(rutas)
-        if imagenes:
-            self.cajones["chat"][1].agregar_adjuntos(imagenes)
+        self.cajones["chat"][1].agregar_adjuntos(rutas)
 
     def _quitar_adjunto_avatar(self, ruta):
         self.cajones["chat"][1].quitar_adjunto_ruta(ruta)
@@ -1760,13 +1757,12 @@ class ZeraiApp(QObject):
     def _actualizar_adjuntos_ventana(self, rutas):
         if not hasattr(self, "adjuntos_ventana"):
             return
-        imagenes = self._filtrar_imagenes(rutas)
         antes = set(self.adjuntos_ventana.rutas)
-        self.adjuntos_ventana.set_rutas(imagenes)
-        if not imagenes:
+        self.adjuntos_ventana.set_rutas(rutas)
+        if not rutas:
             return
         self._colocar_adjuntos()
-        if set(imagenes) - antes:
+        if set(rutas) - antes:
             self.adjuntos_ventana.animar_entrada()
         else:
             self.adjuntos_ventana.show()
@@ -1842,6 +1838,16 @@ class ZeraiApp(QObject):
         self.avatar.caminar_hasta(x, y, pantalla=ventana.screen())
 
     def _ejecutar_dialogo(self, dialogo):
+        if getattr(dialogo, "registra_pdf", False):
+            from services.run_context import RunContext
+            from services.tools.cache_proyecto import nueva_sesion, sesion_activa_id
+            from utils.workspace import ruta_base
+            chat = self.cajones["chat"][1]
+            sid = chat.combo_sesiones.currentData() or sesion_activa_id() or nueva_sesion()
+            workspace = self.config.get("ruta_archivos") or ""
+            dialogo.contexto_pdf = RunContext.crear(
+                sid, workspace if Path(workspace).is_dir() else ruta_base(), self.config)
+            dialogo.aviso_pdf = self.puente.resultado_pdf.emit
         self._registrar_ventana_secundaria(dialogo)
         padre = QApplication.activeWindow()
         if padre is None or padre is dialogo:
@@ -2008,6 +2014,18 @@ class ZeraiApp(QObject):
             self._restaurar_actividad()
         else:
             self._actividad_avatar_manual = False
+
+    def _actualizar_icono_avatar(self):
+        ruta = icono_avatar(self.avatar.carpeta_avatar)
+        if ruta == getattr(self, "_ruta_icono_avatar", None):
+            return
+        icono = QIcon(str(ruta))
+        if icono.isNull():
+            icono = QIcon(str(icono_avatar(None)))
+        QApplication.setWindowIcon(icono)
+        # La ventana principal publica el icono de esta instancia a la barra de tareas.
+        self.maestro.setWindowIcon(icono)
+        self._ruta_icono_avatar = ruta
 
     def _perfil_cambiado(self):
         try:
@@ -2370,7 +2388,12 @@ class ZeraiApp(QObject):
             pass
 
     def _enviar_chat(self, texto, es_codigo, adjuntos=None, modo=None):
+        from services.tools.cache_proyecto import nueva_sesion, sesion_activa_id
+
         self._sincronizar_programas()
+        chat = self.cajones["chat"][1]
+        sid = chat.combo_sesiones.currentData() or sesion_activa_id() or nueva_sesion()
+        cfg = dict(self.config)
         modo = modo or ("constructor" if es_codigo else "chat")
         api = bool(self.config.get("modo_api_codigo" if modo != "chat" else "modo_api_chat"))
         if modo == "constructor" and not api and not self._constructor_local_activo():
@@ -2397,7 +2420,7 @@ class ZeraiApp(QObject):
             pass
         self._sincronizar_actividad_avatar()
         threading.Thread(target=self._worker_chat,
-                         args=(texto, es_codigo, adjuntos or [], modo, rid),
+                         args=(texto, es_codigo, adjuntos or [], modo, rid, sid, cfg),
                          daemon=True).start()
 
     def _avisar_constructor_local(self):
@@ -2430,12 +2453,17 @@ class ZeraiApp(QObject):
                 partes.append(f"=== {r} ===\n[error de lectura: {exc}]")
         return "\n\n".join(partes)
 
-    def _worker_chat(self, texto, es_codigo, adjuntos, modo, rid):
+    def _worker_chat(self, texto, es_codigo, adjuntos, modo, rid, sid, cfg):
         from services import ai_agent
+        from services.documentos_adjuntos import acepta, edicion_portada
         from services.confirmaciones import confirmaciones
+        from services.pdf_sesion import observar
         from services.run_context import RunContext, usar
-        adjunto = self._preparar_adjuntos(adjuntos, "codigo" if es_codigo else "chat") if adjuntos else ""
-        cfg = dict(self.config)
+        adjunto = ""
+        documentos = acepta(texto, adjuntos) or (edicion_portada(texto) and
+                      any(Path(r).suffix.casefold() == ".pdf" for r in adjuntos))
+        if adjuntos and (cfg.get("roleplay_activo") or not documentos):
+            adjunto = self._preparar_adjuntos(adjuntos, "codigo" if es_codigo else "chat")
         cfg["_interaccion"] = modo
         cfg["_objetivo_actual"] = texto
         cfg["_adjuntos_descripcion"] = adjunto
@@ -2444,12 +2472,7 @@ class ZeraiApp(QObject):
             if str(r).lower().endswith((".png", ".jpg", ".jpeg", ".gif",
                                         ".webp", ".bmp"))
         ]
-        try:
-            from services.tools.cache_proyecto import sesion_activa_id, nueva_sesion
-            sid = sesion_activa_id() or nueva_sesion()
-        except Exception:
-            sid = "qt"
-        ruta_workspace = self.config.get("ruta_archivos") or ""
+        ruta_workspace = cfg.get("ruta_archivos") or ""
         if not Path(ruta_workspace).is_dir():
             ruta_workspace = str(Path.home() / "Downloads")
         run = RunContext.crear(
@@ -2458,12 +2481,7 @@ class ZeraiApp(QObject):
                 pregunta, opciones))
         self._run_actual = run
         canal = "tecnico" if es_codigo else "chat"
-        try:
-            from services.tools import cache_proyecto
-            cache_proyecto.agregar_mensaje_sesion(
-                sid, "usuario", texto or "[Adjuntos enviados]", "usuario", canal)
-        except Exception:
-            pass
+        from services.tools import cache_proyecto
 
         def vivo(fn):
             def wrapper(*a):
@@ -2472,7 +2490,10 @@ class ZeraiApp(QObject):
             return wrapper
 
         try:
-            with usar(run), confirmaciones(lambda n, d: self._permiso(n, d)):
+            with (usar(run), confirmaciones(lambda n, d: self._permiso(n, d)),
+                  observar(self.puente.resultado_pdf.emit)):
+                cache_proyecto.agregar_mensaje_sesion(
+                    sid, "usuario", texto or "[Adjuntos enviados]", "usuario", canal)
                 resp = ai_agent.invocar_ia(
                     texto, texto_adjunto=adjunto, modo_codigo=es_codigo,
                     on_token=vivo(lambda t: self.puente.token.emit(t)),
@@ -2480,20 +2501,24 @@ class ZeraiApp(QObject):
                     traza_cb=vivo(lambda ev: self.puente.traza.emit(ev)),
                     permiso_cb=lambda n, d: self._permiso(n, d),
                     adjuntos=adjuntos)
-            try:
                 cache_proyecto.agregar_mensaje_sesion(sid, "ia", resp or "", "ia", canal)
-            except Exception:
-                pass
             if rid == self._run_id:
                 self.puente.respuesta.emit(resp or "")
         except Exception as exc:
             try:
-                cache_proyecto.agregar_mensaje_sesion(
-                    sid, "ia", f"Error: {exc}", "ia", canal)
+                with usar(run):
+                    cache_proyecto.agregar_mensaje_sesion(
+                        sid, "ia", f"Error: {exc}", "ia", canal)
             except Exception:
                 pass
             if rid == self._run_id:
                 self.puente.respuesta.emit(f"Error: {exc}")
+
+    def _on_resultado_pdf(self, sid, texto):
+        from services.tools.cache_proyecto import sesion_activa_id
+        chat = self.cajones["chat"][1]
+        if sid == (chat.combo_sesiones.currentData() or sesion_activa_id()):
+            chat.append_ia(texto)
 
     def _detener(self):
         run = getattr(self, "_run_actual", None)
@@ -2518,6 +2543,8 @@ class ZeraiApp(QObject):
             gesto = {
                 "buscar": "buscar", "buscar_archivo": "buscar", "buscar_archivos": "buscar",
                 "buscar_web": "buscar", "leer_web": "buscar", "investigar": "buscar",
+                "investigar_documento": "buscar", "vision_documental": "mirar",
+                "compilar_documento": "codigo",
                 "organizar_archivos": "ordenar", "volumen": "volumen",
                 "crear": "codigo", "editar": "codigo", "agregar": "codigo",
             }.get(herramienta)
@@ -2575,7 +2602,7 @@ class ZeraiApp(QObject):
             raiz = str(Path(__file__).resolve().parents[1])
             script = str(Path(raiz) / "launcher.pyw")
             resultado = ctypes.windll.shell32.ShellExecuteW(
-                None, "runas", sys.executable, f'"{script}"', raiz, 1)
+                None, "runas", sys.executable, f'"{script}" {ARG_REINICIO}', raiz, 1)
             if int(resultado) > 32:
                 QApplication.quit()
                 return
@@ -2601,7 +2628,7 @@ class ZeraiApp(QObject):
             entorno["ZERAI_REINICIAR_SIN_ADMIN"] = "1"
             subprocess.Popen(
                 ["runas", "/trustlevel:0x20000",
-                 f'"{sys.executable}" "{script}"'],
+                 f'"{sys.executable}" "{script}" {ARG_REINICIO}'],
                 close_fds=True, env=entorno,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             QApplication.quit()

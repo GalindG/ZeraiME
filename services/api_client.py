@@ -13,6 +13,10 @@ from services.generation import ResultadoGeneracion
 RespuestaAPI = ResultadoGeneracion
 
 
+def es_deepseek_flash(base_url, modelo):
+    return (urlsplit(base_url).hostname == "api.deepseek.com" and modelo == "deepseek-flash")
+
+
 class ErrorAPI(Exception):
     def __init__(self, message, status_code=None):
         super().__init__(message)
@@ -91,6 +95,11 @@ class ClienteAPIOnline:
         body.update({k: v for k, v in self.parametros.items() if k not in {
             "model", "messages", "stream", "tools"}})
         body.update(parametros_peticion or {})
+        if es_deepseek_flash(self.base_url, self.modelo):
+            if body.get("reasoning_effort") != "none":
+                body.setdefault("thinking", {"type": "enabled"})
+                if isinstance(body["thinking"], dict) and body["thinking"].get("type") == "enabled":
+                    body.setdefault("reasoning_effort", "high")
         thinking = body.get("thinking")
         tipo_thinking = thinking.get("type") if isinstance(thinking, dict) else None
         sin_pensamiento = tipo_thinking == "disabled" or (

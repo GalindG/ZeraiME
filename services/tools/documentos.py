@@ -1,7 +1,9 @@
 """Creación y edición de Word, Excel, PowerPoint y PDF."""
 import json
 from pathlib import Path
+import re
 
+from services.pdf_sesion import guardar_markdown, registrar
 from services.tools.archivos_util import resolver_entrada, resolver_salida
 
 
@@ -137,8 +139,9 @@ def crear_xlsx(ruta, hojas=None, titulo="Hoja1"):
     return destino
 
 
+@registrar("Creación", markdown=True)
 def crear_pdf(ruta, titulo="Documento", secciones=None, autor="", portada=True,
-              imagen_portada=None):
+              imagen_portada=None, *, numerar=True):
     import html
     from datetime import date
     from reportlab.lib.pagesizes import letter
@@ -171,6 +174,8 @@ def crear_pdf(ruta, titulo="Documento", secciones=None, autor="", portada=True,
                                fontSize=9, leading=11, spaceAfter=0))
 
     def pie(canvas, doc):
+        if not numerar:
+            return
         canvas.saveState()
         canvas.setFont("Helvetica", 8)
         canvas.drawRightString(letter[0] - 2 * cm, 1.2 * cm, f"Página {doc.page}")
@@ -232,7 +237,14 @@ def crear_pdf(ruta, titulo="Documento", secciones=None, autor="", portada=True,
                 flujo.append(Paragraph(html.escape(_texto(explicacion)),
                                        estilos["Cuerpo"]))
         for item in sec.get("bullets") or []:
-            flujo.append(Paragraph("• " + html.escape(_texto(item)),
+            texto = _texto(item)
+            enlace = re.search(r"(?:^|\s)(https?://[^\s<>]+)$", texto)
+            if enlace:
+                titulo = texto[:enlace.start()].strip() or enlace[1]
+                texto = f'<link href="{html.escape(enlace[1], quote=True)}">{html.escape(titulo)}</link>'
+            else:
+                texto = html.escape(texto)
+            flujo.append(Paragraph("• " + texto,
                                    estilos["Cuerpo"]))
         if sec.get("tabla"):
             _agregar_tabla(sec["tabla"])
@@ -266,6 +278,10 @@ def crear_pdf(ruta, titulo="Documento", secciones=None, autor="", portada=True,
                 Path(ruta).unlink(missing_ok=True)
             except OSError:
                 pass
+    from services.pdf_sesion import carpeta_del_trabajo
+    from services.run_context import actual
+    if actual() and not carpeta_del_trabajo() and destino.suffix.lower() == ".pdf":
+        guardar_markdown(destino, titulo, autor, contenido, ["PDF maquetado con ReportLab."])
     return destino
 
 
@@ -405,6 +421,13 @@ def _h_documento_editar(p):
     if not ruta:
         return "ERROR: falta 'ruta'."
     try:
+        if Path(ruta).suffix.lower() == ".pdf":
+            from services.pdf_edicion import editar_pdf
+            cambios = p.get("cambios") or []
+            destino = editar_pdf(ruta, p.get("destino"), cambios=cambios,
+                                  paginas=p.get("paginas"), ocr=p.get("ocr"),
+                                  idioma=p.get("idioma") or "spa+eng")
+            return f"OK documento editado: {destino}"
         destino = editar_documento(ruta, p.get("reemplazos") or p.get("cambios") or {},
                                    p.get("agregar_texto")) 
         return f"OK documento editado: {destino}"

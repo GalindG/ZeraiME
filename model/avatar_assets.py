@@ -9,6 +9,7 @@ import tempfile
 from PIL import Image, ImageOps
 
 from utils.atomic_store import escribir_json
+from utils.paths_utils import ICONO_APP
 
 
 MAX_CUADROS = 48
@@ -43,6 +44,17 @@ _MANIFIESTOS_ANTERIORES = {
     "5b3f7769c1e20130f7adfe06bf7a4d0ecbde318ddcc4d38c0210f4532dc73566": _ATLAS_ORIGINALES,
     "21c83ebadb0792f2c7ab8ea9af15c2351acb8e6d2118b8e1508dcd31441b074e": _ATLAS_2X,
 }
+
+
+def icono_avatar(carpeta):
+    predeterminado = Path(ICONO_APP)
+    if carpeta is None:
+        return predeterminado
+    carpeta = Path(carpeta)
+    candidatos = [carpeta / "icono.ico", INCLUIDO.parent / carpeta.name / "icono.ico"]
+    if carpeta.name == "ZeraiMiniVariada":
+        candidatos.append(predeterminado.with_name("zeraime-variada.ico"))
+    return next((icono for icono in candidatos if icono.is_file()), predeterminado)
 
 
 def manifest(carpeta):

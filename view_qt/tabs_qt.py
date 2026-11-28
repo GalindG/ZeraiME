@@ -1,11 +1,12 @@
 """Paneles General / Programas / Chat sobre el motor Frutiger Aero."""
 
+import threading
 import time
 from pathlib import Path
 
 import numpy as np
 
-from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtCore import QEvent, Qt, Signal, QTimer
 from PySide6.QtGui import QCursor, QPainter, QColor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
                                QComboBox, QSlider, QTextEdit, QTextBrowser,
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, Q
 
 from model.config_manager import cargar_configuracion, guardar_configuracion
 from view_qt import motor_aero as M
+from view_qt.archivos_arrastre import archivos_locales, rutas_mime
 from view_qt.panel_agente_qt import PanelAgenteQt
 
 
@@ -158,6 +160,7 @@ class PanelGeneral(_PanelBase):
     probar_activacion = Signal()
     microfono_cambiado = Signal()
     nivel_mic = Signal(float)
+    _cache_documental_finalizada = Signal(str)
 
     def __init__(self, nombre, parent=None):
         super().__init__(nombre, parent)
@@ -422,9 +425,51 @@ class PanelGeneral(_PanelBase):
         v.addWidget(adv)
 
         v.addWidget(b_guardar)
+        self.btn_borrar_cache = M.BotonGel("Borrar cache", t["tab"])
+        self.btn_borrar_cache.setToolTip("Elimina los archivos temporales de documentos. Conserva las entregas y los chats.")
+        self.btn_borrar_cache.clicked.connect(self._borrar_cache_documental)
+        v.addWidget(self.btn_borrar_cache)
+        self.lbl_cache_documental = QLabel()
+        self.lbl_cache_documental.setWordWrap(True)
+        self.lbl_cache_documental.hide()
+        v.addWidget(self.lbl_cache_documental)
+        self._cache_documental_finalizada.connect(self._mostrar_resultado_cache)
         v.addStretch(1)
         scroll.setWidget(inner)
         lay.addWidget(scroll)
+
+    def _borrar_cache_documental(self):
+        self.btn_borrar_cache.setEnabled(False)
+        dialogo = QMessageBox(
+            QMessageBox.Question, "Borrar cache",
+            "¿Eliminar los archivos temporales de documentos? Las entregas, originales e historiales se conservan.",
+            QMessageBox.Yes | QMessageBox.No, self)
+        dialogo.setDefaultButton(QMessageBox.No)
+        dialogo.setAttribute(Qt.WA_DeleteOnClose)
+        dialogo.finished.connect(self._confirmar_borrado_cache)
+        dialogo.open()
+
+    def _confirmar_borrado_cache(self, resultado):
+        if resultado != QMessageBox.Yes.value:
+            self.btn_borrar_cache.setEnabled(True)
+            return
+
+        self.lbl_cache_documental.setText("Borrando la caché documental…")
+        self.lbl_cache_documental.show()
+
+        def limpiar():
+            try:
+                from services.pdf_sesion import borrar_cache
+                mensaje = "Caché documental eliminada." if borrar_cache() else "La caché documental ya está vacía."
+            except (ValueError, OSError) as exc:
+                mensaje = f"No se pudo borrar la caché. {exc}"
+            self._cache_documental_finalizada.emit(mensaje)
+
+        threading.Thread(target=limpiar, daemon=True).start()
+
+    def _mostrar_resultado_cache(self, mensaje):
+        self.lbl_cache_documental.setText(mensaje)
+        self.btn_borrar_cache.setEnabled(True)
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -1064,7 +1109,7 @@ class PanelChat(_PanelBase):
         self.btn_detener.clicked.connect(self.detener.emit)
         self.btn_agente = M.Orbe("panel", t["orb"], 20)
         self.btn_agente.clicked.connect(self._toggle_agente)
-        self.btn_adjuntar = M.Orbe("clip", t["orb"], 20)
+        self.btn_adjuntar = M.BotonGel("Adjuntar", t["tab"], alto=24, size=10)
         self.btn_adjuntar.clicked.connect(self._adjuntar)
         self.btn_separar = M.Orbe("expand", t["orb"], 20)
         self.btn_separar.clicked.connect(self.separar.emit)
@@ -1102,7 +1147,7 @@ class PanelChat(_PanelBase):
         iconos = QHBoxLayout()
         iconos.setSpacing(4)
         for w in (self.btn_voz, self.btn_detener, self.btn_agente,
-                  self.btn_adjuntar, self.btn_separar, self.btn_config):
+                  self.btn_separar, self.btn_config):
             iconos.addWidget(w)
         iconos.addWidget(self.btn_roleplay)
         iconos.addStretch()
@@ -1152,13 +1197,18 @@ class PanelChat(_PanelBase):
         self.btn_menu_ent.clicked.connect(self._menu_ent)
         hb2.addWidget(self.btn_menu_ent)
         self.entrada = QLineEdit()
-        self.entrada.setPlaceholderText("Escríbele a Zerai...")
+        self.entrada.setPlaceholderText("Escribe un mensaje o arrastra archivos")
         self.entrada.returnPressed.connect(self._enviar)
+        hb2.addWidget(self.btn_adjuntar)
         b_send = M.BotonGel("Enviar", t["tab"])
         b_send.clicked.connect(self._enviar)
         hb2.addWidget(self.entrada, 1)
         hb2.addWidget(b_send)
         lay.addLayout(hb2)
+        self.setAcceptDrops(True)
+        for superficie in (self.historial.viewport(), self.entrada):
+            superficie.setAcceptDrops(True)
+            superficie.installEventFilter(self)
         self._actualizar_submodo()
         ruta = cargar_configuracion().get("ruta_archivos") or ""
         if ruta:
@@ -1248,19 +1298,45 @@ class PanelChat(_PanelBase):
 
     def _adjuntar(self):
         rutas, _ = QFileDialog.getOpenFileNames(
-            self, "Adjuntar archivos", "",
-            "Todos (*.pdf *.docx *.xlsx *.md *.txt *.csv *.json *.png *.jpg *.jpeg *.gif *.webp *.bmp *.py *.js *.html);;")
+            self, "Adjuntar archivos", "", "Todos los archivos (*)")
         self.agregar_adjuntos(rutas)
 
     def adjuntos_actuales(self):
         return list(self._adjuntos)
 
     def agregar_adjuntos(self, rutas):
-        for r in rutas or []:
-            if r not in self._adjuntos and len(self._adjuntos) < 8:
+        for r in archivos_locales(rutas or []):
+            if r not in self._adjuntos:
                 self._adjuntos.append(r)
         self._render_chips()
         self.adjuntos_cambiados.emit(list(self._adjuntos))
+
+    def _arrastre_archivos(self, e):
+        rutas = rutas_mime(e.mimeData())
+        if not rutas:
+            return False
+        e.setDropAction(Qt.CopyAction)
+        e.accept()
+        if e.type() == QEvent.Drop:
+            self.agregar_adjuntos(rutas)
+        return True
+
+    def dragEnterEvent(self, e):
+        if not self._arrastre_archivos(e):
+            super().dragEnterEvent(e)
+
+    def dragMoveEvent(self, e):
+        if not self._arrastre_archivos(e):
+            super().dragMoveEvent(e)
+
+    def dropEvent(self, e):
+        if not self._arrastre_archivos(e):
+            super().dropEvent(e)
+
+    def eventFilter(self, obj, e):
+        if e.type() in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop) and self._arrastre_archivos(e):
+            return True
+        return super().eventFilter(obj, e)
 
     def quitar_adjunto_ruta(self, ruta):
         self._adjuntos = [r for r in self._adjuntos if r != ruta]
@@ -1335,7 +1411,7 @@ class PanelChat(_PanelBase):
         for m in mensajes:
             if m.get("rol") == "usuario":
                 self.append_user(m.get("texto", ""))
-            elif m.get("rol") == "ia":
+            elif m.get("rol") == "ia" or m.get("tipo") == "resultado_pdf":
                 self.append_ia(m.get("texto", ""))
         pensamiento = ""
         plan_items = None
@@ -1353,6 +1429,9 @@ class PanelChat(_PanelBase):
         if not sid or not hasattr(self, "historial"):
             return
         from services.tools import cache_proyecto
+        indice = self.combo_sesiones.findData(sid)
+        if indice >= 0:
+            self.combo_sesiones.setCurrentIndex(indice)
         try:
             d = cache_proyecto.retomar_sesion(sid)
         except Exception:
@@ -1361,7 +1440,7 @@ class PanelChat(_PanelBase):
         for m in (d.get("mensajes") or [])[-200:]:
             if m.get("rol") == "usuario":
                 self.append_user(m.get("texto", ""))
-            elif m.get("rol") == "ia":
+            elif m.get("rol") == "ia" or m.get("tipo") == "resultado_pdf":
                 self.append_ia(m.get("texto", ""))
         plan = d.get("plan") or {}
         plan_items = plan.get("items") if isinstance(plan, dict) else plan
@@ -1401,7 +1480,7 @@ class PanelChat(_PanelBase):
         for mensaje in d.get("mensajes") or []:
             if mensaje.get("rol") == "usuario":
                 self.append_user(mensaje.get("texto", ""))
-            elif mensaje.get("rol") == "ia":
+            elif mensaje.get("rol") == "ia" or mensaje.get("tipo") == "resultado_pdf":
                 self.append_ia(mensaje.get("texto", ""))
         plan = d.get("plan") or {}
         plan_items = plan.get("items") if isinstance(plan, dict) else plan

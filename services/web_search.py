@@ -2111,6 +2111,8 @@ def obtener_investigacion_profunda(
         for query in dict.fromkeys((*consultas, termino[:180])):
             _procesar(query, "búsqueda web", cupo=2)
     else:
+        if enlaces:
+            _procesar(termino, "fuentes originales", cupo=2, directos=enlaces)
         for query, etiqueta in _construir_variantes_investigacion(termino):
             if len(fuentes) >= max_fuentes:
                 break

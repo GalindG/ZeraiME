@@ -97,6 +97,20 @@ class ClienteAPITests(TestCase):
             api_key="x", base_url="https://x/v1/chat/completions", modelo="m")
         self.assertEqual(b._url(), "https://x/v1/chat/completions")
 
+    def test_razonamiento_flash_oficial_y_control_de_salida(self):
+        cliente = self.mod.ClienteAPIOnline(
+            "x", "https://api.deepseek.com/v1", "deepseek-flash", tools=[{"type": "function"}])
+        conversacion = [{"role": "assistant", "content": "", "reasoning_content": "bloque del proveedor"},
+                        {"role": "user", "content": "sigue"}]
+        cuerpo = cliente._cuerpo(conversacion)
+        self.assertEqual(cuerpo["thinking"], {"type": "enabled"})
+        self.assertEqual(cuerpo["reasoning_effort"], "high")
+        self.assertEqual(cuerpo["messages"][0]["reasoning_content"], "bloque del proveedor")
+        recuperacion = cliente._cuerpo(conversacion, parametros_peticion={"thinking": {"type": "disabled"}})
+        self.assertNotIn("reasoning_content", recuperacion["messages"][0])
+        tercero = self.mod.ClienteAPIOnline("x", "https://api.example.org/v1", "deepseek-flash")
+        self.assertNotIn("thinking", tercero._cuerpo(conversacion))
+
     def test_stream_reparte_fragmentos_y_devuelve_total(self):
         lineas = [
             'data: {"choices": [{"delta": {"content": "Hola"}}]}',

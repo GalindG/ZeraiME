@@ -38,6 +38,64 @@ class QtCompactoTests(TestCase):
         self.z.deleteLater()
         self.app.processEvents()
 
+    def test_borrar_cache_mantiene_la_interfaz_activa(self):
+        from pathlib import Path
+        from shutil import rmtree
+        from tempfile import TemporaryDirectory
+        from threading import Event
+
+        from PySide6.QtCore import QTimer
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QMessageBox
+
+        panel = self.z.cajones["general"][1]
+        boton = panel.btn_borrar_cache
+        leyendo, terminar = Event(), Event()
+
+        def borrar_despacio(ruta):
+            leyendo.set()
+            if not terminar.wait(5):
+                raise OSError("La interfaz no siguió procesando eventos.")
+            rmtree(ruta)
+
+        with TemporaryDirectory() as temporal:
+            base = Path(temporal)
+            cache = base / "cache_documental"
+            cache.mkdir()
+            (cache / "temporal.txt").write_text("temporal", encoding="utf-8")
+            original = base / "original.txt"
+            original.write_text("original", encoding="utf-8")
+            with patch.dict(os.environ, {"ZERAIME_SESSIONS_DIR": str(base / "sessions")}), \
+                    patch("services.pdf_sesion.shutil.rmtree", side_effect=borrar_despacio):
+                try:
+                    boton.click()
+                    dialogo = panel.findChild(QMessageBox)
+                    dialogo.button(QMessageBox.No).click()
+                    self.assertTrue(boton.isEnabled())
+                    self.assertTrue(cache.exists())
+                    self.app.processEvents()
+
+                    boton.click()
+                    dialogo = self.app.activeModalWidget()
+                    dialogo.button(QMessageBox.Yes).click()
+                    self.assertTrue(leyendo.wait(2))
+                    self.assertFalse(boton.isEnabled())
+                    pulso = []
+                    QTimer.singleShot(0, lambda: pulso.append(True))
+                    self.app.processEvents()
+                    self.assertEqual(pulso, [True])
+                finally:
+                    terminar.set()
+                    for _ in range(100):
+                        if boton.isEnabled():
+                            break
+                        QTest.qWait(10)
+
+                self.assertTrue(boton.isEnabled())
+                self.assertEqual(panel.lbl_cache_documental.text(), "Caché documental eliminada.")
+                self.assertFalse(cache.exists())
+                self.assertEqual(original.read_text(encoding="utf-8"), "original")
+
     def test_hover_shows_only_text_and_right_click_toggles_actions(self):
         from PySide6.QtCore import QPoint, Qt
         from PySide6.QtGui import QCursor
@@ -500,7 +558,71 @@ class QtCompactoTests(TestCase):
             panel.deleteLater()
 
     def test_ventana_maestra_usa_el_icono_de_zeraime(self):
-        self.assertFalse(self.z.maestro.windowIcon().isNull())
+        from PySide6.QtGui import QIcon
+        from model.avatar_assets import icono_avatar
+
+        esperado = QIcon(str(icono_avatar(self.z.avatar.carpeta_avatar))).pixmap(32, 32)
+        actual = self.z.maestro.windowIcon().pixmap(32, 32)
+        self.assertFalse(actual.isNull())
+        self.assertEqual(actual.toImage(), esperado.toImage())
+
+    def test_icono_de_ventana_sigue_el_avatar_seleccionado(self):
+        from pathlib import Path
+
+        from PIL import Image
+        from PySide6.QtGui import QIcon
+
+        from model.avatar_assets import INCLUIDO
+        from utils.paths_utils import ICONO_APP
+        from view_qt.avatar_qt import AvatarQt
+
+        cfg = {}
+        maestro = self.z.maestro
+        avatar = self.z.avatar
+        hwnd_avatar = int(avatar.winId())
+        combo = self.z.cajones["general"][1].combo_avatar
+        original = Path(ICONO_APP)
+        esperados = {
+            "Zerai_Mini": original,
+            "ZeraiMiniVariada": original.with_name("zeraime-variada.ico"),
+            **{nombre: INCLUIDO.parent / nombre / "icono.ico" for nombre in (
+                "ZeraiMiniBlanco", "ZeraiMiniLavanda", "ZeraiMiniNaranja")},
+        }
+        vistos = []
+        icono_nativo = None
+        if self.app.platformName() == "windows":
+            import ctypes
+            from ctypes import wintypes
+
+            leer_icono = ctypes.WinDLL("user32").SendMessageW
+            leer_icono.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+            leer_icono.restype = ctypes.c_ssize_t
+            hwnd = int(maestro.winId())
+        with patch("view_qt.tabs_qt.cargar_configuracion", side_effect=cfg.copy), \
+                patch("view_qt.tabs_qt.guardar_configuracion", side_effect=cfg.update), \
+                patch("view_qt.avatar_qt.cargar_configuracion", side_effect=cfg.copy):
+            combo.setCurrentIndex(-1)
+            for nombre, ruta in esperados.items():
+                with self.subTest(avatar=nombre):
+                    with Image.open(ruta) as archivo:
+                        self.assertTrue({(16, 16), (32, 32), (256, 256)} <= archivo.ico.sizes())
+                    combo.setCurrentText(nombre)
+                    self.app.processEvents()
+                    self.assertEqual([w for w in self.app.topLevelWidgets()
+                                      if isinstance(w, AvatarQt) and w.isVisible()], [avatar])
+                    self.assertEqual(int(avatar.winId()), hwnd_avatar)
+                    actual = maestro.windowIcon().pixmap(32, 32).toImage()
+                    self.assertFalse(actual.isNull())
+                    self.assertEqual(actual, QIcon(str(ruta)).pixmap(32, 32).toImage())
+                    self.assertEqual(actual, self.z.cajones["chat"][0].windowIcon().pixmap(32, 32).toImage())
+                    self.assertTrue(all(otro != actual for otro in vistos))
+                    vistos.append(actual)
+                    if self.app.platformName() == "windows":
+                        # WM_GETICON con ICON_SMALL comprueba el icono de la ventana nativa.
+                        nuevo = leer_icono(hwnd, 0x007F, 0, 0)
+                        self.assertTrue(nuevo)
+                        self.assertNotEqual(nuevo, icono_nativo)
+                        icono_nativo = nuevo
 
     def test_drop_nativo_sobre_el_sprite_del_avatar(self):
         import tempfile

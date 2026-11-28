@@ -113,6 +113,14 @@ class SplashCarga(ctk.CTkToplevel):
 
 
 def iniciar_app():
+    from utils.instancia import instancia_unica
+
+    with instancia_unica() as primera:
+        if primera:
+            _ejecutar_tk()
+
+
+def _ejecutar_tk():
     print("Iniciando ZeraiME...")
 
     app = InterfazZerai()

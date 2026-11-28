@@ -14,6 +14,8 @@ RAIZ = os.path.dirname(os.path.abspath(__file__))
 if RAIZ not in sys.path:
     sys.path.insert(0, RAIZ)
 
+from utils.instancia import ARG_REINICIO
+
 LOG_ERROR = os.path.join(
     os.getenv("APPDATA", os.path.expanduser("~")), "ZeraiME", "launcher_error.log"
 )
@@ -38,7 +40,7 @@ def _relanzar_sin_administrador():
             [
                 "runas",
                 "/trustlevel:0x20000",
-                f'"{sys.executable}" "{os.path.abspath(__file__)}"',
+                f'"{sys.executable}" "{os.path.abspath(__file__)}" {ARG_REINICIO}',
             ],
             close_fds=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -63,7 +65,7 @@ def relanzar_como_administrador():
     try:
         resultado = ctypes.windll.shell32.ShellExecuteW(
             None, "runas", sys.executable,
-            f'"{os.path.abspath(__file__)}"', RAIZ, 1)
+            f'"{os.path.abspath(__file__)}" {ARG_REINICIO}', RAIZ, 1)
         return int(resultado) > 32
     except Exception:
         return False
@@ -78,7 +80,7 @@ def relanzar_sin_administrador():
             [
                 "runas",
                 "/trustlevel:0x20000",
-                f'"{sys.executable}" "{os.path.abspath(__file__)}"',
+                f'"{sys.executable}" "{os.path.abspath(__file__)}" {ARG_REINICIO}',
             ],
             close_fds=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

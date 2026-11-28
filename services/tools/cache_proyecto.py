@@ -494,6 +494,7 @@ def guardar_mensajes_sesion(sid, mensajes: list) -> bool:
             "tipo": str(m.get("tipo") or m.get("rol") or "sistema"),
             "canal": str(m.get("canal") or "chat"),
             "ts": m.get("ts") or time.time(),
+            **({"meta": m["meta"]} if isinstance(m.get("meta"), dict) else {}),
         })
     with _lock:
         try:
@@ -512,22 +513,32 @@ def cargar_mensajes_sesion(sid) -> list:
     try:
         with open(_ruta_mensajes(str(sid)), "r", encoding="utf-8") as f:
             datos = json.load(f)
-        return datos if isinstance(datos, list) else []
+        if isinstance(datos, list) and datos:
+            return datos
     except Exception:
+        pass
+    try:
+        from services.sessions import manager
+        return manager.mensajes(sid) if manager.esta_activo() else []
+    except (OSError, ValueError):
         return []
 
 
 def agregar_mensaje_sesion(sid, rol: str, texto: str, tipo: str = "",
-                           canal: str = "chat", ts=None) -> bool:
+                           canal: str = "chat", ts=None, *, meta=None) -> bool:
     if not sid or not str(texto or "").strip():
         return False
     mensajes = cargar_mensajes_sesion(sid)
+    if meta and meta.get("operacion") and any(
+            (m.get("meta") or {}).get("operacion") == meta["operacion"] for m in mensajes):
+        return False
     mensajes.append({
         "rol": str(rol or "sistema"),
         "texto": str(texto),
         "tipo": str(tipo or rol or "sistema"),
         "canal": str(canal or "chat"),
         "ts": ts or time.time(),
+        **({"meta": meta} if meta else {}),
     })
     return guardar_mensajes_sesion(sid, mensajes)
 

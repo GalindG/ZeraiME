@@ -8,6 +8,8 @@ import zipfile
 from pathlib import Path
 
 from services.tools.archivos_util import destino_unico, resolver_entrada, resolver_salida
+from services.pdf_sesion import registrar
+from services.run_context import comprobar
 
 IMAGENES = {"png", "jpg", "jpeg", "webp", "bmp", "tiff", "tif", "ico", "gif"}
 AUDIO = {"mp3", "wav", "ogg", "flac", "m4a", "aac"}
@@ -116,32 +118,52 @@ def _pdf_a_pptx(origen, destino):
     return destino
 
 
-def _pdf_operar(origen, destino, accion, paginas=None, angulo=90):
+def _portada_pdf(portada):
+    if not portada:
+        return None
     import pymupdf
-    doc = pymupdf.open(origen)
-    if accion == "unir":
-        for extra in paginas or []:
-            doc.insert_pdf(pymupdf.open(extra))
-    elif accion == "dividir":
-        total = len(doc)
-        for i in range(total):
-            salida = destino.with_name(f"{destino.stem}_{i + 1:02d}{destino.suffix}")
-            nuevo = pymupdf.open()
-            nuevo.insert_pdf(doc, from_page=i, to_page=i)
-            nuevo.save(salida)
-            nuevo.close()
-        doc.close()
-        return [str(destino.with_name(f"{destino.stem}_{i + 1:02d}{destino.suffix}"))
-                for i in range(total)]
-    elif accion == "rotar":
-        for pagina in doc:
-            pagina.set_rotation(angulo)
-    elif accion == "comprimir":
-        doc.save(destino, garbage=4, deflate=True, clean=True)
-        doc.close()
-        return destino
-    doc.save(destino)
-    doc.close()
+    ruta = resolver_entrada(portada)
+    with pymupdf.open(ruta) as caratula:
+        if not caratula.is_pdf or caratula.page_count != 1:
+            raise ValueError("La portada debe ser un PDF de una sola página.")
+    return ruta
+
+
+def _pdf_operar(origen, destino, accion, paginas=None, angulo=90, *, portada=None):
+    import pymupdf
+
+    ruta_portada = _portada_pdf(portada) if accion == "dividir" else None
+    with pymupdf.open(origen) as doc:
+        if accion == "unir":
+            for extra in paginas or []:
+                with pymupdf.open(extra) as anexo:
+                    doc.insert_pdf(anexo)
+        elif accion == "dividir":
+            salidas = []
+            try:
+                for i in range(len(doc)):
+                    comprobar()
+                    salida = destino.with_name(f"{destino.stem}_{i + 1:02d}{destino.suffix}")
+                    if salida.resolve() == Path(origen).resolve():
+                        raise ValueError("El nombre de la división coincide con el PDF original.")
+                    with pymupdf.open() as nuevo:
+                        if ruta_portada:
+                            with pymupdf.open(ruta_portada) as caratula:
+                                nuevo.insert_pdf(caratula)
+                        nuevo.insert_pdf(doc, from_page=i, to_page=i)
+                        nuevo.save(salida)
+                    salidas.append(str(salida))
+            except (OSError, ValueError, RuntimeError) as exc:
+                exc.salidas_pdf = salidas
+                raise
+            return salidas
+        elif accion == "rotar":
+            for pagina in doc:
+                pagina.set_rotation(angulo)
+        if accion == "comprimir":
+            doc.save(destino, garbage=4, deflate=True, clean=True)
+        else:
+            doc.save(destino)
     return destino
 
 
@@ -159,6 +181,7 @@ def _imagenes_a_pdf(origenes, destino):
     return destino
 
 
+@registrar("Imágenes a PDF")
 def imagenes_a_pdf(origenes, destino):
     from services.tools.avanzado import exigir
     exigir()
@@ -167,24 +190,31 @@ def imagenes_a_pdf(origenes, destino):
     return salida
 
 
-def unir_pdfs(origenes, destino):
+@registrar("Unión")
+def unir_pdfs(origenes, destino, *, portada=None):
     from services.tools.avanzado import exigir
     exigir()
     import pymupdf
     salida = resolver_salida(destino)
     doc = pymupdf.open()
-    for origen in origenes:
-        doc.insert_pdf(pymupdf.open(resolver_entrada(origen)))
-    doc.save(salida)
-    doc.close()
+    with doc:
+        for origen in origenes:
+            with pymupdf.open(resolver_entrada(origen)) as fuente:
+                doc.insert_pdf(fuente)
+        ruta_portada = _portada_pdf(portada)
+        if ruta_portada:
+            with pymupdf.open(ruta_portada) as caratula:
+                doc.insert_pdf(caratula, start_at=0)
+        doc.save(salida)
     return salida
 
 
-def pdf_operar(accion, origen, destino, paginas=None, angulo=90):
+@registrar("Operación sobre PDF")
+def pdf_operar(accion, origen, destino, paginas=None, angulo=90, *, portada=None):
     from services.tools.avanzado import exigir
     exigir()
     return _pdf_operar(resolver_entrada(origen), resolver_salida(destino),
-                       accion, paginas, angulo)
+                       accion, paginas, angulo, portada=portada)
 
 
 def _h_pdf_operar(p):
@@ -197,7 +227,7 @@ def _h_pdf_operar(p):
             origenes = p.get("origenes") or p.get("archivos") or []
             if isinstance(origenes, str):
                 origenes = [x.strip() for x in origenes.split(";") if x.strip()]
-            return f"OK PDF unido: {unir_pdfs(origenes, destino)}"
+            return f"OK PDF unido: {unir_pdfs(origenes, destino, portada=p.get('portada'))}"
         if accion == "imagenes_a_pdf":
             origenes = p.get("origenes") or p.get("archivos") or []
             if isinstance(origenes, str):
@@ -206,7 +236,7 @@ def _h_pdf_operar(p):
         if accion == "dividir":
             return "OK PDF dividido: " + ", ".join(
                 str(x) for x in pdf_operar("dividir", p.get("origen") or p.get("archivo"),
-                                           destino))
+                                           destino, portada=p.get("portada")))
         return f"OK PDF: {pdf_operar(accion, p.get('origen') or p.get('archivo'),
                                      destino, p.get('paginas'), int(p.get('angulo') or 90))}"
     except Exception as exc:
@@ -302,6 +332,8 @@ def _audio_video(origen, destino, formato, calidad=23, ancho=None, alto=None):
     return destino
 
 
+@registrar("Conversión", lambda p: _ext(p["origen"]) == "pdf"
+           or str(p["formato"] or _ext(p["destino"])).lower().lstrip(".") == "pdf")
 def convertir_archivo(origen, destino, formato=None, calidad=90, ancho=None, alto=None,
                       accion_pdf=None, paginas=None):
     src = resolver_entrada(origen)
@@ -353,23 +385,26 @@ def convertir_archivo(origen, destino, formato=None, calidad=90, ancho=None, alt
         from services.tools.archivos_util import comprimir_zip
         comprimir_zip([str(src)], str(dst))
     elif accion_pdf and e_destino == "pdf" and e_origen == "pdf":
-        _pdf_operar(src, dst, accion_pdf, paginas)
+        resultado = _pdf_operar(src, dst, accion_pdf, paginas)
+        salidas = resultado if isinstance(resultado, list) else [resultado]
     else:
         raise ValueError(f"Conversión no soportada: {detalle}")
     return {"ok": True, "detalle": detalle, "salidas": [str(s) for s in salidas]}
 
 
+@registrar("Conversión por lote", lambda p: p["formato"].lower().lstrip(".") == "pdf"
+           or (isinstance(p["origenes"], (list, tuple)) and any(_ext(x) == "pdf" for x in p["origenes"])))
 def convertir_lote(origenes, carpeta_destino, formato, calidad=90, ancho=None):
     salida_dir = resolver_salida(carpeta_destino)
     salida_dir.mkdir(parents=True, exist_ok=True)
     resultados = []
     for origen in origenes:
-        src = resolver_entrada(origen)
-        destino = destino_unico(salida_dir / f"{src.stem}.{formato.lstrip('.')}")
         try:
+            src = resolver_entrada(origen)
+            destino = destino_unico(salida_dir / f"{src.stem}.{formato.lstrip('.')}")
             resultados.append(convertir_archivo(src, destino, formato, calidad, ancho))
         except Exception as exc:
-            resultados.append({"ok": False, "origen": str(src), "error": str(exc)})
+            resultados.append({"ok": False, "origen": str(origen), "error": str(exc)})
     return resultados
 
 

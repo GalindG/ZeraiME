@@ -1544,10 +1544,10 @@ def registrar_catalogo():
                    ("convertir_lote", "batch_convert"), riesgo="auto"))
     registrar(Tool("pdf_operar",
                    "Opera PDFs: unir (origenes), dividir, rotar (angulo), comprimir, "
-                   "imagenes_a_pdf (origenes). origen/destino: rutas.",
+                   "imagenes_a_pdf (origenes). origen/destino: rutas. Portada opcional: PDF de una hoja.",
                    cv._h_pdf_operar,
                    {"accion": E, "origen": O, "destino": E, "origenes": O,
-                    "paginas": O, "angulo": N},
+                    "paginas": O, "angulo": N, "portada": O},
                    ("unir_pdf", "dividir_pdf", "comprimir_pdf"), riesgo="auto"))
     registrar(Tool("documento_crear",
                    "Crea Word, Excel, PowerPoint, PDF o PDF LaTeX. tipo: word/excel/"
@@ -1559,10 +1559,14 @@ def registrar_catalogo():
                    ("documento_word", "documento_excel", "documento_powerpoint",
                     "documento_pdf", "documento_latex"), riesgo="auto"))
     registrar(Tool("documento_editar",
-                   "Edita Word/Excel/PowerPoint: reemplazos {viejo: nuevo} y/o "
-                   "agregar_texto. ruta: archivo real.",
+                   "Edita Word, Excel o PowerPoint con reemplazos y agregar_texto. "
+                   "Para PDF, usa destino y cambios con pagina física (desde 1) y accion: "
+                   "texto (region [x0,y0,x1,y1], texto, tamano), imagen (region, archivo), "
+                   "reemplazar (anterior, nuevo) o campos (objeto con nombre y valor). "
+                   "Solo si se solicita, ocr admite ocr o reconstruir, páginas e idioma.",
                    dc._h_documento_editar,
-                   {"ruta": E, "reemplazos": O, "agregar_texto": O},
+                   {"ruta": E, "reemplazos": O, "agregar_texto": O, "destino": O,
+                    "cambios": O, "paginas": O, "ocr": O, "idioma": O},
                    ("documento_word_editar", "documento_pptx_editar", "documento_excel_editar"), riesgo="auto"))
     registrar(Tool("documento_leer",
                    "Extrae texto de Word, PowerPoint, Excel o PDF.",

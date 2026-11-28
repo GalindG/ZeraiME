@@ -962,7 +962,7 @@ def _formatear_profundo(resultado, consulta, instruccion=""):
     return "\n".join(lineas)
 
 
-def investigar(consulta, profundidad="completa", aviso_cb=None, instruccion=""):
+def investigar(consulta, profundidad="completa", aviso_cb=None, instruccion="", *, contrastar=False, enlaces=()):
     from services.entidades import canonicalizar_tema
 
     consulta = (consulta or "").strip()
@@ -1004,7 +1004,7 @@ def investigar(consulta, profundidad="completa", aviso_cb=None, instruccion=""):
         alternativa = consultas_plan[0][0]
         aviso("Google IA no devolvio texto; reintentando con otra formulacion.")
         resumen_google = buscar_resumen_google(alternativa, aviso)
-    if resumen_google and len(resumen_google) >= 800:
+    if resumen_google and len(resumen_google) >= 800 and not contrastar:
         resultado = {"ok": True, "fuentes": []}
         _agregar_resumen_google(resultado, consulta, resumen_google)
         texto = _formatear_profundo(resultado, consulta, instruccion)
@@ -1026,7 +1026,8 @@ def investigar(consulta, profundidad="completa", aviso_cb=None, instruccion=""):
             consulta, max_fuentes=8 if profundidad == "completa" else 6,
             callback_progreso=aviso,
             consultas_extra=extras,
-            permitir_ingles=permitir_ingles)
+            permitir_ingles=permitir_ingles,
+            **({"enlaces": enlaces} if enlaces else {}))
         _agregar_resumen_google(resultado, consulta, resumen_google)
         if resultado.get("ok"):
             _completar_con_google_ai(resultado, consulta, instruccion, aviso)

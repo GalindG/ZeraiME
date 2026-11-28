@@ -2818,6 +2818,10 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
         mensajes.append(SystemMessage(content=config["_mcp_context"]))
     canal = 'tecnico' if codigo else 'chat'
     if usar_historial:
+        from services.pdf_sesion import contexto_resultados
+        resultados_pdf = contexto_resultados(actual().session_id)
+        if resultados_pdf:
+            mensajes.append(SystemMessage(content="Resultados de archivos de esta sesión:\n" + resultados_pdf))
         previos = [m for m in cargar_mensajes_sesion(actual().session_id)
                    if m.get('canal', 'chat') == canal and m.get('rol') in ('usuario', 'ia')
                    and m.get('tipo') != 'interrumpido']
@@ -2837,6 +2841,13 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
                 mensajes.append(AIMessage(content=str(contenido_previo)[:6000]))
     modelo = MODELO_CODIGO if codigo else MODELO_CHAT
     salida = (perfil.get('max_tokens', 8192) if perfil else ajustes['codigo_salida']) if codigo else 400
+    if perfil and not codigo:
+        from services.api_client import es_deepseek_flash
+        parametros_perfil = perfil.get("parametros") or {}
+        thinking = parametros_perfil.get("thinking") or {}
+        if (es_deepseek_flash(perfil["base_url"], perfil["modelo_chat"])
+                and thinking.get("type") != "disabled" and parametros_perfil.get("reasoning_effort") != "none"):
+            salida = min(4096, int(perfil.get("max_tokens") or 4096))
     if salida_override is not None:
         salida = max(128, int(salida_override))
     ventana = int(perfil.get('context_window', 32768)) if perfil else ajustes['codigo_ctx' if codigo else 'chat_ctx']
@@ -2935,6 +2946,10 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
             traza_cb, debe_detenerse, revisar_visual_cb, on_reasoning_cb,
             imagenes=imagenes_adjuntas, permitir_tools=False,
             usar_historial=True)
+    from services.documentos_adjuntos import procesar as procesar_documento
+    documento = procesar_documento(mensaje_usuario, adjuntos or [], traza_cb)
+    if documento is not None:
+        return documento
     if not str(texto_adjunto or "").strip() or imagenes_adjuntas:
         from services.tareas_documentos import (
             detectar_tarea_desde_plan, detectar_tarea_documento_imagen,

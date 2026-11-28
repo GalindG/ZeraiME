@@ -21,7 +21,8 @@ def resolver_entrada(ruta):
         dentro = p.is_relative_to(Path(ruta_base()).resolve())
     except ValueError:
         dentro = False
-    if not dentro:
+    from services.pdf_sesion import es_archivo_de_trabajo
+    if not dentro and not es_archivo_de_trabajo(p):
         from services.confirmaciones import autorizar
         if not autorizar("leer_externo", {"ruta": str(p)}):
             raise PermissionError("El usuario no autorizó leer fuera del proyecto.")
@@ -39,7 +40,8 @@ def resolver_salida(ruta):
         dentro = p.is_relative_to(Path(ruta_base()).resolve())
     except ValueError:
         dentro = False
-    if not dentro:
+    from services.pdf_sesion import es_archivo_de_trabajo
+    if not dentro and not es_archivo_de_trabajo(p):
         from services.confirmaciones import autorizar
         if not autorizar("escribir_externo", {"ruta": str(p)}):
             raise PermissionError("El usuario no autorizó escribir fuera del proyecto.")

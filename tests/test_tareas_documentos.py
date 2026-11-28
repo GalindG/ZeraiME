@@ -167,7 +167,8 @@ class DeteccionTests(unittest.TestCase):
 
 class EjecucionTests(unittest.TestCase):
     def _latex_falso(self, ruta, **kwargs):
-        Path(ruta).write_bytes(b"%PDF-1.4 prueba")
+        from tests.test_pdf_documental import pdf_texto
+        pdf_texto(ruta, "PDF de prueba")
         for sufijo in (".tex", ".aux", ".log", ".toc"):
             Path(ruta).with_suffix(sufijo).write_text("aux", encoding="utf-8")
         return {"ok": True, "pdf": ruta, "tex": str(Path(ruta).with_suffix(".tex"))}
@@ -227,7 +228,8 @@ class EjecucionTests(unittest.TestCase):
                 ruta = Path(guardado["destino"])
                 self.assertIn(str(ruta), resultado)
                 self.assertEqual(list(escritorio.glob("*.pdf")), [ruta])
-                self.assertEqual(ruta.read_bytes(), b"%PDF-1.4 prueba")
+                from tests.test_pdf_documental import contenido
+                self.assertEqual(contenido(ruta), ["PDF de prueba"])
                 final = session_checkpoint.cargar(tmp, sid)
                 self.assertTrue(all(p["hecho"] for p in final["plan"]["items"]))
                 self.assertIsNone(final["pdf_pendiente"])
@@ -346,7 +348,8 @@ class EjecucionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td_:
             def pdf_simple(ruta, titulo, secciones, autor="", portada=True,
                            imagen_portada=None):
-                Path(ruta).write_bytes(b"%PDF-1.4 simple")
+                from tests.test_pdf_documental import pdf_texto
+                pdf_texto(ruta, "PDF simple")
                 return str(ruta)
 
             with patch.object(td, "carpeta_escritorio", return_value=Path(td_)), \

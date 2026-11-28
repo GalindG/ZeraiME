@@ -39,7 +39,8 @@ def _cita(texto, titulo, url):
 
 class InvestigacionPreviaTests(unittest.TestCase):
     def _pdf_falso(self, ruta, **kwargs):
-        Path(ruta).write_bytes(b"%PDF-1.4 prueba")
+        from tests.test_pdf_documental import pdf_texto
+        pdf_texto(ruta, "PDF de prueba")
         return {"ok": True, "pdf": str(ruta)}
 
     def test_informe_integra_citas_y_conserva_el_material(self):

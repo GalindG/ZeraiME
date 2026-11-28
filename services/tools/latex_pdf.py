@@ -5,6 +5,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from services import pdf_sesion
+from services.run_context import actual
 from services.tools.archivos_util import destino_unico, resolver_entrada, resolver_salida
 
 _BIN_CANDIDATOS = (
@@ -37,10 +39,15 @@ def _tex(texto):
         "\\": r"\textbackslash{}", "&": r"\&", "%": r"\%", "$": r"\$",
         "#": r"\#", "_": r"\_", "{": r"\{", "}": r"\}", "~": r"\textasciitilde{}",
         "^": r"\textasciicircum{}",
+        "Ω": r"\(\Omega\)", "ω": r"\(\omega\)", "µ": r"\(\mu\)", "μ": r"\(\mu\)",
+        "Δ": r"\(\Delta\)", "±": r"\(\pm\)", "×": r"\(\times\)", "÷": r"\(\div\)",
+        "→": r"\(\rightarrow\)", "←": r"\(\leftarrow\)",
+        "↑": r"\(\uparrow\)", "↓": r"\(\downarrow\)",
+        "≤": r"\(\leq\)", "≥": r"\(\geq\)", "≠": r"\(\ne\)", "≈": r"\(\approx\)",
+        "−": r"\(-\)", "′": r"\(\prime\)", "²": r"\({}^2\)", "³": r"\({}^3\)",
     }
-    for viejo, nuevo in reemplazos.items():
-        texto = texto.replace(viejo, nuevo)
-    return texto
+    reemplazos.update({c: r"\({}_" + str(n) + r"\)" for n, c in enumerate("₀₁₂₃₄₅₆₇₈₉")})
+    return texto.translate(str.maketrans(reemplazos))
 
 
 def _parrafos(texto):
@@ -145,7 +152,7 @@ def _preparar_imagen(ruta, destino_dir):
 
 
 def _plantilla(titulo, autor, margenes, interlineado, portada, contenido,
-               fuentes, imagen_portada=None):
+               fuentes, imagen_portada=None, *, encabezado=True):
     lineas = [
         r"\documentclass[12pt]{article}",
         r"\usepackage[utf8]{inputenc}",
@@ -168,7 +175,9 @@ def _plantilla(titulo, autor, margenes, interlineado, portada, contenido,
         r"\newcommand{\MiFecha}{" + r"\today" + "}",
         r"\newcommand{\MiMargen}{" + _tex(margenes) + "}",
         r"\newcommand{\MiInterlineado}{" + _tex(interlineado) + "}",
-        r"\pagestyle{fancy}\fancyhf{}\cfoot{\thepage}",
+        r"\title{\MiTitulo}\author{\MiAutor}\date{\MiFecha}",
+        (r"\pagestyle{fancy}\fancyhf{}\cfoot{\thepage}"
+         if portada or encabezado else r"\pagestyle{empty}"),
         r"\begin{document}",
     ]
     if portada:
@@ -184,7 +193,7 @@ def _plantilla(titulo, autor, margenes, interlineado, portada, contenido,
             r"{\large \MiFecha\par}", r"\end{titlepage}",
             r"\tableofcontents", r"\newpage",
         ]
-    else:
+    elif encabezado:
         lineas += [r"\maketitle", r"\tableofcontents", r"\newpage"]
     for sec in contenido or []:
         if isinstance(sec, dict):
@@ -298,12 +307,28 @@ def _compilar(tex_path, timeout=240, *, debe_detenerse=None):
             "log": str(tex_path.with_suffix(".log"))}
 
 
+@pdf_sesion.registrar("Creación")
 def crear_pdf_latex(ruta, titulo="Documento", autor="", secciones=None,
                     margenes="2.5cm", interlineado="1.15", portada=True,
-                    investigar=False, consulta="", imagen_portada=None, *, debe_detenerse=None):
+                    investigar=False, consulta="", imagen_portada=None, *, debe_detenerse=None,
+                    encabezado=True):
     destino = resolver_salida(ruta)
     if destino.suffix.lower() != ".pdf":
         destino = destino.with_suffix(".pdf")
+    if actual() and not pdf_sesion.carpeta_del_trabajo():
+        with pdf_sesion.trabajo() as carpeta:
+            resultado = crear_pdf_latex(
+                carpeta / destino.name, titulo, autor, secciones, margenes, interlineado,
+                portada, investigar, consulta, imagen_portada, debe_detenerse=debe_detenerse,
+                encabezado=encabezado)
+            if resultado.get("ok"):
+                pdf_sesion.publicar_pdf(resultado["pdf"], destino, reemplazar=True)
+                md = pdf_sesion.guardar_markdown(
+                    destino, titulo, autor, _normalizar_contenido(secciones),
+                    [f"Compilado desde {resultado['tex']}."])
+                _registrar_fuente(destino, resultado["tex"])
+                resultado.update(pdf=str(destino), salidas=[str(destino), str(md)])
+            return resultado
     contenido = _normalizar_contenido(secciones)
     fuentes = []
     investigacion = ""
@@ -346,12 +371,12 @@ def crear_pdf_latex(ruta, titulo="Documento", autor="", secciones=None,
         if imagen and copiada:
             temporales.append(imagen)
     texto_tex = _plantilla(titulo, autor, margenes, interlineado, portada,
-                           contenido, fuentes, imagen)
+                           contenido, fuentes, imagen, encabezado=encabezado)
     tex_path.write_text(texto_tex, encoding="utf-8")
     try:
         resultado = _compilar(tex_path, debe_detenerse=debe_detenerse)
     finally:
-        for temporal in temporales:
+        for temporal in (temporales if not pdf_sesion.carpeta_del_trabajo() else ()):
             try:
                 temporal.unlink(missing_ok=True)
             except OSError:
@@ -365,10 +390,44 @@ def _editar_campo(texto, campo, valor):
     return patron.sub(lambda m: m.group(1) + _tex(valor) + m.group(3), texto)
 
 
+def _registrar_fuente(destino, fuente):
+    from services.sessions import manager
+    sid = actual().session_id
+    fuentes = (manager.obtener(sid) or {}).get("fuentes_latex") or {}
+    fuentes[str(Path(destino).resolve())] = str(fuente)
+    manager.actualizar(sid, fuentes_latex=fuentes)
+
+
+@pdf_sesion.registrar("Edición")
 def editar_pdf_latex(ruta, titulo=None, autor=None, margenes=None,
                      interlineado=None, reemplazos=None):
     origen = resolver_entrada(ruta)
     tex = origen.with_suffix(".tex") if origen.suffix.lower() == ".pdf" else origen
+    if actual() and origen.suffix.lower() == ".pdf" and not tex.is_file():
+        from services.sessions import manager
+        fuentes = (manager.obtener(actual().session_id) or {}).get("fuentes_latex") or {}
+        guardado = fuentes.get(str(origen))
+        if guardado:
+            fuente = Path(guardado)
+            if not fuente.is_file():
+                raise FileNotFoundError(f"Falta la fuente {fuente.name}. Adjunta el LaTeX y sus imágenes.")
+            with pdf_sesion.trabajo(fuente.parent.name) as carpeta:
+                if fuente.parent != carpeta:
+                    raise ValueError("La fuente LaTeX no pertenece a este trabajo.")
+                resultado = editar_pdf_latex(fuente, titulo, autor, margenes, interlineado, reemplazos)
+                if resultado.get("ok"):
+                    pdf_sesion.publicar_pdf(resultado["pdf"], origen, reemplazar=True)
+                    md = origen.with_suffix(".md")
+                    if md.is_file():
+                        from utils.atomic_store import escribir_texto
+                        contenido = md.read_text(encoding="utf-8")
+                        for anterior, nuevo in (reemplazos or {}).items():
+                            contenido = contenido.replace(anterior, nuevo)
+                        if titulo:
+                            contenido = re.sub(r"^# .*", lambda _: f"# {titulo}", contenido, count=1)
+                        escribir_texto(md, contenido)
+                    resultado.update(pdf=str(origen), salidas=[str(origen)] + ([str(md)] if md.is_file() else []))
+                return resultado
     if not tex.exists():
         raise FileNotFoundError(f"No encontré el .tex de {origen}")
     texto = tex.read_text(encoding="utf-8")

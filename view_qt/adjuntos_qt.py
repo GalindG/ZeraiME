@@ -1,4 +1,4 @@
-"""Ventana flotante junto al avatar con las imágenes pendientes de enviar."""
+"""Ventana flotante junto al avatar con los archivos pendientes de enviar."""
 
 from pathlib import Path
 
@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QPushButton,
                                QScrollArea, QVBoxLayout, QWidget)
 
 from view_qt import motor_aero as M
+from view_qt.archivos_arrastre import rutas_mime
 from view_qt.ventana_qt import VentanaAero
 
 _EXTENSIONES_IMAGEN = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
@@ -20,7 +21,7 @@ class VentanaAdjuntos(VentanaAero):
 
     def __init__(self, nombre_tema="Frutiger Aero", parent=None):
         super().__init__(nombre_tema, parent)
-        self.setWindowTitle("Imágenes adjuntas")
+        self.setWindowTitle("Archivos adjuntos")
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setAcceptDrops(True)
         self.rutas = []
@@ -30,7 +31,7 @@ class VentanaAdjuntos(VentanaAero):
         raiz = self.raiz
         raiz.setContentsMargins(7, 6, 7, 6)
         cab = QHBoxLayout()
-        cab.addWidget(M.titulo_glow("Imágenes adjuntas", 11), 1)
+        cab.addWidget(M.titulo_glow("Archivos adjuntos", 11), 1)
         cerrar = QPushButton("✕")
         cerrar.setFixedSize(20, 20)
         cerrar.setCursor(Qt.PointingHandCursor)
@@ -41,7 +42,7 @@ class VentanaAdjuntos(VentanaAero):
         cerrar.clicked.connect(self.hide)
         cab.addWidget(cerrar)
         raiz.addLayout(cab)
-        self.pista = QLabel("Arrastra más imágenes aquí")
+        self.pista = QLabel("Arrastra más archivos aquí")
         self.pista.setStyleSheet("font-size:10px;")
         raiz.addWidget(self.pista)
         scroll = QScrollArea()
@@ -67,27 +68,20 @@ class VentanaAdjuntos(VentanaAero):
         self.animacion.setDuration(240)
         self.animacion.setEasingCurve(QEasingCurve.OutCubic)
 
-    def _rutas_imagenes(self, mime):
-        if not mime.hasUrls():
-            return []
-        return [u.toLocalFile() for u in mime.urls()
-                if u.isLocalFile()
-                and Path(u.toLocalFile()).suffix.lower() in _EXTENSIONES_IMAGEN]
-
     def dragEnterEvent(self, e):
-        if self._rutas_imagenes(e.mimeData()):
+        if rutas_mime(e.mimeData()):
             e.acceptProposedAction()
         else:
             e.ignore()
 
     def dragMoveEvent(self, e):
-        if self._rutas_imagenes(e.mimeData()):
+        if rutas_mime(e.mimeData()):
             e.acceptProposedAction()
         else:
             e.ignore()
 
     def dropEvent(self, e):
-        rutas = self._rutas_imagenes(e.mimeData())
+        rutas = rutas_mime(e.mimeData())
         if not rutas:
             e.ignore()
             return
@@ -96,8 +90,7 @@ class VentanaAdjuntos(VentanaAero):
 
     def _elegir(self):
         rutas, _ = QFileDialog.getOpenFileNames(
-            self, "Agregar imágenes", "",
-            "Imágenes (*.png *.jpg *.jpeg *.gif *.webp *.bmp)")
+            self, "Adjuntar archivos", "", "Todos los archivos (*)")
         if rutas:
             self.agregar.emit(rutas)
 
@@ -119,10 +112,11 @@ class VentanaAdjuntos(VentanaAero):
             thumb = QLabel()
             thumb.setFixedSize(44, 44)
             thumb.setStyleSheet("background:rgba(255,255,255,20);border-radius:4px;")
-            pix = QPixmap(str(ruta))
-            if not pix.isNull():
-                thumb.setPixmap(pix.scaled(44, 44, Qt.KeepAspectRatio,
-                                           Qt.SmoothTransformation))
+            if Path(ruta).suffix.lower() in _EXTENSIONES_IMAGEN:
+                pix = QPixmap(str(ruta))
+                if not pix.isNull():
+                    thumb.setPixmap(pix.scaled(44, 44, Qt.KeepAspectRatio,
+                                               Qt.SmoothTransformation))
             h.addWidget(thumb)
             nombre = QLabel(Path(ruta).name)
             nombre.setWordWrap(True)
@@ -131,7 +125,7 @@ class VentanaAdjuntos(VentanaAero):
             h.addWidget(nombre, 1)
             b = QPushButton("✕")
             b.setFixedSize(20, 20)
-            b.setToolTip("Quitar imagen")
+            b.setToolTip("Quitar archivo")
             b.setCursor(Qt.PointingHandCursor)
             b.setStyleSheet(
                 "QPushButton{color:#ffffff;background:rgba(185,74,72,180);"

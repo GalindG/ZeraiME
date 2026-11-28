@@ -4,6 +4,7 @@ import os
 import shutil
 from pathlib import Path
 
+from services.pdf_sesion import registrar
 from services.tools.archivos_util import resolver_entrada, resolver_salida
 
 
@@ -56,6 +57,7 @@ def _ppt_app(client, crear=True):
         return client.DispatchEx("PowerPoint.Application")
 
 
+@registrar("Exportación")
 def exportar_pdf(origen, destino):
     src = resolver_entrada(origen)
     dst = resolver_salida(destino)

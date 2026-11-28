@@ -114,7 +114,7 @@ class GenerationRuntimeTests(TestCase):
             _invocar_con_stream(client, [request], lambda _: None, parametros_continuacion=ajustes)
         self.assertEqual(result, "Resultado")
         primera, reintento, siguiente = [call.kwargs["json"] for call in post.call_args_list]
-        self.assertNotIn("thinking", primera)
+        self.assertEqual(primera["thinking"], {"type": "enabled"})
         self.assertEqual(reintento["thinking"], {"type": "disabled"})
         self.assertEqual(siguiente["thinking"], reintento["thinking"])
         self.assertEqual(reintento["max_tokens"], primera["max_tokens"])

@@ -83,9 +83,6 @@ class Globo(QWidget):
         self.cerrar.raise_()
 
 
-_EXTENSIONES_IMAGEN = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
-
-
 class AvatarQt(QWidget):
     clic = Signal()
     doble_clic = Signal()
@@ -93,6 +90,7 @@ class AvatarQt(QWidget):
     geometria = Signal()
     hover = Signal(bool)
     archivos_soltados = Signal(list)
+    avatar_cargado = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -279,6 +277,10 @@ class AvatarQt(QWidget):
                 continue
         return None, None
 
+    @property
+    def carpeta_avatar(self):
+        return self._carpeta
+
     def cargar(self):
         carpeta, datos = self._carpeta_datos()
         self._carpeta, self._datos = carpeta, datos
@@ -292,6 +294,7 @@ class AvatarQt(QWidget):
         self._intermedios_mirada = 0
         if not datos:
             self.label.setText("Zerai")
+            self.avatar_cargado.emit()
             return
         config = cargar_configuracion()
         self._reducido = bool(config.get("movimiento_reducido"))
@@ -313,6 +316,7 @@ class AvatarQt(QWidget):
         self.move(*self._ubicar(self.x(), self.y()))
         self.setMask(QRegion(0, 0, self._tam, self._tam))
         self._tick()
+        self.avatar_cargado.emit()
 
     def _cuadros(self, accion, lado):
         tipo = self._datos["tipo"]
@@ -527,22 +531,17 @@ class AvatarQt(QWidget):
             self.clic.emit()
         super().mouseReleaseEvent(e)
 
-    def _rutas_imagenes(self, mime):
-        if not mime.hasUrls():
-            return []
-        return [u.toLocalFile() for u in mime.urls()
-                if u.isLocalFile()
-                and Path(u.toLocalFile()).suffix.lower() in _EXTENSIONES_IMAGEN]
-
     def _aceptar_arrastre(self, e):
-        if self._rutas_imagenes(e.mimeData()):
+        from view_qt.archivos_arrastre import rutas_mime
+        if rutas_mime(e.mimeData()):
             e.acceptProposedAction()
             return True
         e.ignore()
         return False
 
     def _soltar(self, e):
-        rutas = self._rutas_imagenes(e.mimeData())
+        from view_qt.archivos_arrastre import rutas_mime
+        rutas = rutas_mime(e.mimeData())
         if not rutas:
             e.ignore()
             return False
@@ -553,7 +552,7 @@ class AvatarQt(QWidget):
 
     def dragEnterEvent(self, e):
         if self._aceptar_arrastre(e):
-            self.decir("Suelta las imágenes aquí")
+            self.decir("Suelta los archivos aquí")
 
     def dragMoveEvent(self, e):
         self._aceptar_arrastre(e)
@@ -565,7 +564,7 @@ class AvatarQt(QWidget):
         if obj is self.label:
             if e.type() == QEvent.DragEnter:
                 if self._aceptar_arrastre(e):
-                    self.decir("Suelta las imágenes aquí")
+                    self.decir("Suelta los archivos aquí")
                 return True
             if e.type() == QEvent.DragMove:
                 self._aceptar_arrastre(e)
