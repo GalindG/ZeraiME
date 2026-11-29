@@ -18,6 +18,7 @@ from utils.atomic_store import escribir_json, escribir_texto
 from utils.workspace import resolver_seguro
 
 _IMAGENES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
+_DESDE_CERO = r"\b(?:desde cero|de cero|desde el principio)\b"
 
 
 class _SalidaInsuficiente(ValueError):
@@ -27,8 +28,10 @@ class _SalidaInsuficiente(ValueError):
 def _pide_creacion(peticion):
     return bool(re.search(
         r"\b(?:cr[eé]a(?:r|me)?|haz(?:me)?|g[eé]nera(?:r|me)?|elabora(?:r)?|prepara(?:r)?|"
-        r"redacta(?:r)?|realiza(?:r)?|arma(?:r)?)\s+(?:(?:un[ao]?|otro|otra)\s+)?"
-        r"(?:nuev[oa]\s+)?(?:pdf|documento|pr[aá]ctica|informe|reporte|investigaci[oó]n)\b",
+        r"redacta(?:r)?|realiza(?:r)?|arma(?:r)?)\s+"
+        rf"(?:{_DESDE_CERO}\s+)?"
+        r"(?:(?:un[ao]?|el|la|otro|otra)\s+)?"
+        r"(?:nuev[oa]\s+)?(?:pdf|documento|pr[aá]ctica|informe|reporte|investigaci[oó]n|gu[ií]a)\b",
         peticion, re.I))
 
 
@@ -52,7 +55,8 @@ def acepta(peticion, adjuntos):
     portada = edicion_portada(peticion)
     if portada and not nueva:
         return False
-    if nueva and portada:
+    if nueva and (portada or (re.search(_DESDE_CERO, peticion, re.I)
+                              and re.search(r"\bpdf\b", peticion, re.I))):
         return True
     return bool((tema_especial or any(Path(r).suffix.casefold() == ".pdf" for r in adjuntos))
                 and re.search(r"\b(?:crea(?:r|me)?|haz(?:me)?|genera(?:r|me)?|"
@@ -96,6 +100,27 @@ def _ruta_pdf_pedida(peticion):
     m = re.search(r'[«"]([^»"\r\n]+\.pdf)[»"]|(?<!\S)((?:[A-Z]:[\\/]|/)[^\r\n«»"]+?\.pdf)\b',
                   peticion, re.I)
     return next((g for g in m.groups() if g and "://" not in g), None) if m else None
+
+
+def _nombre_pdf_de_salida(peticion):
+    coincidencia = re.search(
+        r'\b(?:guarda(?:r|lo)?|exporta(?:r|lo)?|entrega(?:r|lo)?)\b[^«"\r\n.!?;]*'
+        r'[«"]([^/\\<>:"|?*\r\n]+\.pdf)[»"]',
+        peticion, re.I)
+    return coincidencia[1].strip() if coincidencia else ""
+
+
+def _mostrar_pdf_si_se_pidio(peticion, ruta):
+    if not re.search(r"\b(?:abre|[aá]brelo|muestra|mu[eé]stramelo)\b[^.!?;\n]*"
+                     r"\b(?:pdf|archivo|documento|visor)\b|\b(?:[aá]brelo|mu[eé]stramelo)\b",
+                     peticion, re.I):
+        return ""
+    from services.tools.control_equipo import _h_abrir
+
+    try:
+        return str(_h_abrir({"ruta_o_url": str(ruta)})) + "\n"
+    except OSError as exc:
+        return f"No pude abrir el visor: {exc}\n"
 
 
 def _adjunto(nombre, rutas):
@@ -656,7 +681,7 @@ def _redactar(borrador, carpeta, guardar, traza, rutas, etapa):
         from services.tareas_documentos import carpeta_escritorio, _slug
         base = carpeta_escritorio() if plan.get("escritorio") else Path(actual().workspace)
         nombre = " ".join(filter(None, (plan.get("numero"), plan["titulo"])))
-        candidato = destino_unico(base / (_slug(nombre) + ".pdf"))
+        candidato = destino_unico(base / (_nombre_pdf_de_salida(peticion) or (_slug(nombre) + ".pdf")))
         borrador["destino"] = str(resolver_salida(candidato))
         guardar()
     if "portada" not in borrador:
@@ -1118,8 +1143,9 @@ def procesar(peticion, adjuntos, traza_cb):
     ultimo = _ultimo_documento(estado)
     reanuda = bool(not adjuntos and re.search(
         r"\b(?:reanuda|retoma|contin[uú]a|sigue|adelante|autor(?:izo|izar))\w*\b", peticion, re.I))
-    portada_pendiente = estado.get("portada_pendiente") if reanuda else None
     nueva = _pide_creacion(peticion)
+    reanuda = reanuda and not nueva
+    portada_pendiente = estado.get("portada_pendiente") if reanuda else None
     reorganizar = _pide_reorganizar(peticion)
     diseno = _peticion_diseno_portada(peticion, ultimo)
     revision = estado.get("revision_pdf_pendiente") if reanuda and not (
@@ -1141,13 +1167,7 @@ def procesar(peticion, adjuntos, traza_cb):
         try:
             ruta, _ = resolver_seguro(revision["ruta"], permitir_raices=True)
             ruta = ruta or str(resolver_entrada(revision["ruta"]))
-            apertura = ""
-            if re.search(r"\b(?:abre|[aá]brelo|muestra|mu[eé]stramelo)\b", peticion, re.I):
-                from services.tools.control_equipo import _h_abrir
-                try:
-                    apertura = str(_h_abrir({"ruta_o_url": ruta})) + "\n"
-                except OSError as exc:
-                    apertura = f"No pude abrir el visor: {exc}\n"
+            apertura = _mostrar_pdf_si_se_pidio(peticion, ruta)
             ok, detalle = revisar_entrega(ruta, traza, portada=revision.get("portada", False),
                                           pregunta=revision.get("pregunta", ""))
         except OperacionCancelada:
@@ -1284,13 +1304,14 @@ def procesar(peticion, adjuntos, traza_cb):
                                 [destino, markdown], identificador=borrador.get("aviso") or identificador)
             etapa(4, "Las dos salidas se verificaron y quedaron registradas en el chat.")
             _registrar_documento(identificador, carpeta, destino, markdown, _fuente_recuperable(borrador))
+            apertura = _mostrar_pdf_si_se_pidio(borrador["peticion"], destino)
             from services.tools.captura_documental import revisar_entrega
             ok, detalle = revisar_entrega(destino, traza)
             if ok:
                 completado.add(5)
                 mostrar_etapas()
             traza.fin(detalle)
-            return f"Listo. PDF: {destino}\nMarkdown editable: {markdown}\n{detalle}"
+            return f"Listo. PDF: {destino}\nMarkdown editable: {markdown}\n{apertura}{detalle}"
     except OperacionCancelada:
         traza.aviso("Documento interrumpido. El trabajo queda guardado para reanudar.")
         if session_checkpoint.cargar().get("revision_pdf_pendiente"):

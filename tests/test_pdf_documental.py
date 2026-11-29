@@ -205,6 +205,59 @@ class TestPDFDocumental(unittest.TestCase):
         self.assertTrue(revision_solo_portada("Revisa visualmente la portada del PDF."))
         self.assertFalse(revision_solo_portada("Comprueba la portada, el índice y las secciones completas."))
 
+    def test_crea_desde_cero_antes_de_abrir_y_revisar_pdf(self):
+        from services import session_checkpoint
+        from services import documentos_adjuntos as documentos
+
+        nombre = "Guía técnica de ejemplo.pdf"
+        pdf = self.base / nombre
+        pedido = ("Zerai, crea desde cero un informe técnico y una guía práctica sobre un editor.\n"
+                  "Haz una portada moderna y bonita.\n"
+                  f"Guarda en el Escritorio «{nombre}» y «{pdf.with_suffix('.md').name}».\n"
+                  "Antes de cerrar, abre el PDF y revisa visualmente el archivo final hoja por hoja.")
+        self.assertEqual(documentos._nombre_pdf_de_salida(pedido), nombre)
+        self.assertTrue(documentos.acepta(
+            "Haz desde el principio una guía práctica. Entrégala en PDF.", []))
+        self.assertFalse(documentos.acepta("Abre el PDF adjunto y revisa visualmente su portada.", [pdf]))
+        self.assertFalse(session_checkpoint.cargar())
+        pasos = []
+
+        def publicar(borrador, carpeta, traza):
+            self.assertEqual(Path(borrador["destino"]), pdf)
+            pasos.append("publicar")
+            pdf_texto(pdf, "Portada de la guía", "Contenido de la guía")
+            md = pdf.with_suffix(".md")
+            md.write_text("# Guía\n", encoding="utf-8")
+            return pdf, md
+
+        def abrir(params):
+            self.assertEqual(Path(params["ruta_o_url"]), pdf)
+            self.assertTrue(pdf.is_file())
+            pasos.append("abrir")
+            return "OK abrí el PDF."
+
+        def revisar(ruta, traza):
+            self.assertEqual(ruta, pdf)
+            self.assertTrue(pdf.is_file())
+            pasos.append("revisar")
+            return True, "Revisión visual completada en 2 hojas."
+
+        plan = {"titulo": "Guía de un editor", "escritorio": True, "portada": True}
+        redaccion = {"marco": {}, "secciones": [{"titulo": "Guía", "texto": "Contenido"}]}
+        with (patch.object(documentos, "_instrucciones", return_value=plan),
+              patch.object(documentos, "_plantilla", return_value={"logo": None, "titulos": []}),
+              patch.object(documentos, "_vision"),
+              patch.object(documentos, "_Redaccion") as redactor,
+              patch.object(documentos, "_publicar", side_effect=publicar),
+              patch("services.portadas_pdf.disenio", return_value={}),
+              patch("services.tareas_documentos.carpeta_escritorio", return_value=self.base),
+              patch("services.tools.control_equipo._h_abrir", side_effect=abrir),
+              patch("services.tools.captura_documental.revisar_entrega", side_effect=revisar)):
+            redactor.return_value.pedir.return_value = redaccion
+            resultado = procesar(pedido, [], None)
+        self.assertIn(str(pdf), resultado)
+        self.assertEqual(pasos, ["publicar", "abrir", "revisar"])
+
     def test_captura_real_reintenta_la_vision_y_verifica_la_version_correcta(self):
         from PIL import Image
         from services.tools.catalogo import registrar_catalogo
