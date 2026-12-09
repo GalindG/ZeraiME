@@ -44,6 +44,9 @@ class VentanaAero(QWidget):
 
     def set_tema(self, nombre):
         self._nombre_tema = nombre
+        if self.isVisible():
+            acrilico_qt.preparar_nativa(self, self.claro)
+            acrilico_qt.modo_oscuro(self, not self.claro)
         acrilico_qt.redondear_region(self, motor_aero.RADIO_VENTANA)
         self.update()
 

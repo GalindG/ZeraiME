@@ -32,6 +32,11 @@ TEMAS = {
         master_a="#4a2a7a", master_b="#160b2a", pill_a="#6a3fbf", pill_b="#b04fd0",
         texto="#f4ecff", tab_texto="#ffffff", borde_ext="#e6d2ff", borde_int="#2a1450",
         flare="#f0e0ff", vidrio=(122, 63, 191), claro=False),
+    "Aero Dark Orange": dict(
+        tab="#d9731f", tab_hi="#ffc07a", tab_lo="#7a3a08", orb="#f0902e",
+        master_a="#4a2a12", master_b="#140a05", pill_a="#6a3412", pill_b="#f0902e",
+        texto="#fdeee2", tab_texto="#ffffff", borde_ext="#ffd2a8", borde_int="#3a1a08",
+        flare="#ffe0c4", vidrio=(217, 115, 31), claro=False),
 }
 
 

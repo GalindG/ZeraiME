@@ -22,17 +22,18 @@ TEMAS = {
     "Frutiger Aero": Tema("#DFF1FB", "#F2FAFF", "#0E3A5C", "#33607F", "#1E6FD9", "#FFFFFF", "#9CC8E8", 18, True),
     "Aero Dark": Tema("#0D1210", "#16211C", "#E8F6EC", "#9FBFA8", "#2E9E44", "#FFFFFF", "#2E4438", 14),
     "Aero Violet": Tema("#171224", "#241C35", "#F4ECFF", "#C5B7DC", "#8050BE", "#FFFFFF", "#4F3A69", 16),
+    "Aero Dark Orange": Tema("#140A05", "#4A2A12", "#FDEEE2", "#D8B49A", "#D9731F", "#FFFFFF", "#FFD2A8", 14),
     "Morado": Tema("#171224", "#241C35", "#F4ECFF", "#C5B7DC", "#8050BE", "#FFFFFF", "#4F3A69", 16),
     "Aero azul": Tema("#E7F5FF", "#F6FCFF", "#14344D", "#405E72", "#176C9A", "#FFFFFF", "#96C5DE", 20, True),
     "Oscuro minimalista": Tema("#121416", "#1C2024", "#EDF1F4", "#B4BEC7", "#3E596D", "#FFFFFF", "#3E464D", 8),
 }
 
-TEMAS_AERO = ("Frutiger Aero", "Aero Dark", "Aero Violet")
+TEMAS_AERO = ("Frutiger Aero", "Aero Dark", "Aero Violet", "Aero Dark Orange")
 
 
 def es_aero(tema):
     return getattr(tema, "_nombre", "") in TEMAS_AERO or tema.acento in (
-        "#1E6FD9", "#2E9E44", "#8050BE")
+        "#1E6FD9", "#2E9E44", "#8050BE", "#D9731F")
 
 
 def obtener_tema(config):

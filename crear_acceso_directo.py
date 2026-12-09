@@ -5,13 +5,16 @@ Uso:
     python crear_acceso_directo.py --arranque     # + iniciar con Windows
     python crear_acceso_directo.py --quitar-arranque   # elimina el auto-arranque
 
-Los accesos apuntan a ``.venv\\Scripts\\pythonw.exe launcher.pyw`` (sin consola).
+Los accesos apuntan al ``pythonw.exe`` del entorno virtual del proyecto si existe
+(``.venv``/``venv``/``.env``/``env``); si no, al ``pythonw.exe`` de Python del
+sistema. Si faltan dependencias de ``requirements.txt`` se instalan solas.
 El selector define el icono del acceso y el avatar activo del perfil actual.
 """
 import argparse
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tkinter as tk
@@ -21,8 +24,9 @@ from model.avatar_assets import INCLUIDO, cargar_cuadros, datos_avatar, es_copia
 from utils.paths_utils import ICONO_APP, carpeta_datos
 
 RAIZ = Path(__file__).resolve().parent
-PYTHONW = os.path.join(RAIZ, ".venv", "Scripts", "pythonw.exe")
+REQUISITOS = os.path.join(RAIZ, "requirements.txt")
 LAUNCHER = os.path.join(RAIZ, "launcher.pyw")
+NOMBRES_VENV = (".venv", "venv", ".env", "env")
 NOMBRE_ATAJO = "ZeraiME.lnk"
 ICONOS_PREDETERMINADOS = {
     INCLUIDO.name: "zeraime-morado.ico",
@@ -47,6 +51,80 @@ NOMBRES_AVATAR = {
     "ZeraiMiniLavanda": "Zerai Mini Lavanda",
     "ZeraiMiniNaranja": "Zerai Mini Naranja",
 }
+
+
+def _pythonw_candidatos():
+    for nombre in NOMBRES_VENV:
+        exe = RAIZ / nombre / "Scripts" / "pythonw.exe"
+        if exe.is_file():
+            yield str(exe)
+    hermano = Path(sys.executable).with_name("pythonw.exe")
+    if hermano.is_file():
+        yield str(hermano)
+    en_path = shutil.which("pythonw")
+    if en_path:
+        yield en_path
+
+
+def _pythonw() -> str | None:
+    return next(_pythonw_candidatos(), None)
+
+
+def _python_exe(pythonw: str) -> str:
+    exe = Path(pythonw).with_name("python.exe")
+    if exe.is_file():
+        return str(exe)
+    return sys.executable
+
+
+_CHECK_DEPS = r"""
+import re, sys, importlib.metadata as md
+faltan = []
+for linea in open(sys.argv[1], encoding="utf-8"):
+    linea = linea.strip()
+    if not linea or linea.startswith("#"):
+        continue
+    nombre = re.split(r"[<>=!~\[\s;]", linea, 1)[0].strip()
+    if not nombre:
+        continue
+    try:
+        md.version(nombre)
+    except Exception:
+        faltan.append(nombre)
+print("\n".join(faltan))
+"""
+
+
+def _dependencias_faltantes(python_exe: str) -> list[str]:
+    if not os.path.isfile(REQUISITOS):
+        return []
+    try:
+        salida = subprocess.run(
+            [python_exe, "-c", _CHECK_DEPS, REQUISITOS],
+            capture_output=True, text=True, check=True,
+        ).stdout
+    except Exception as e:
+        print(f"[AVISO] No pude comprobar las dependencias ({e}).")
+        return []
+    return [linea.strip() for linea in salida.splitlines() if linea.strip()]
+
+
+def _asegurar_dependencias(python_exe: str) -> bool:
+    faltan = _dependencias_faltantes(python_exe)
+    if not faltan:
+        return True
+    print(f"[INFO] Faltan {len(faltan)} dependencias: {', '.join(faltan)}")
+    print("[INFO] Instalando requirements.txt automáticamente… (puede tardar)")
+    try:
+        subprocess.run([python_exe, "-m", "pip", "install", "-r", REQUISITOS], check=True)
+    except Exception as e:
+        print(f"[ERROR] No se pudieron instalar las dependencias: {e}")
+        return False
+    restantes = _dependencias_faltantes(python_exe)
+    if restantes:
+        print(f"[ERROR] Siguen faltando: {', '.join(restantes)}")
+        return False
+    return True
 
 
 def _avatares_disponibles() -> dict:
@@ -163,7 +241,7 @@ def _carpeta_special(nombre: str) -> str:
     return ""
 
 
-def _crear_lnk(ruta_lnk: str, icono: str) -> None:
+def _crear_lnk(ruta_lnk: str, icono: str, pythonw: str) -> None:
     argumentos = f'"{LAUNCHER}"'
     comando = (
         "$ErrorActionPreference='Stop';"
@@ -175,7 +253,7 @@ def _crear_lnk(ruta_lnk: str, icono: str) -> None:
     try:
         subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", comando],
-            env=dict(os.environ, ZERAI_LNK=ruta_lnk, ZERAI_LNK_TARGET=PYTHONW,
+            env=dict(os.environ, ZERAI_LNK=ruta_lnk, ZERAI_LNK_TARGET=pythonw,
                      ZERAI_LNK_ARGS=argumentos, ZERAI_LNK_DIR=str(RAIZ), ZERAI_LNK_ICON=f"{icono},0"),
             check=True, capture_output=True,
         )
@@ -186,7 +264,7 @@ def _crear_lnk(ruta_lnk: str, icono: str) -> None:
     import comtypes.client
     shell = comtypes.client.CreateObject("WScript.Shell", dynamic=True)
     atajo = shell.CreateShortCut(ruta_lnk)
-    atajo.TargetPath = PYTHONW
+    atajo.TargetPath = pythonw
     atajo.Arguments = argumentos
     atajo.WorkingDirectory = str(RAIZ)
     atajo.IconLocation = f"{icono},0"
@@ -202,13 +280,6 @@ def main() -> int:
                     help="Elimina el acceso directo de arranque con Windows.")
     args = ap.parse_args()
 
-    if not os.path.exists(PYTHONW):
-        print(f"[ERROR] No existe {PYTHONW}. Crea el venv e instala requirements.txt.")
-        return 1
-    if not os.path.exists(LAUNCHER):
-        print(f"[ERROR] No existe {LAUNCHER}.")
-        return 1
-
     if args.quitar_arranque:
         ruta = os.path.join(_carpeta_special("Startup"), NOMBRE_ATAJO)
         if os.path.exists(ruta):
@@ -217,6 +288,19 @@ def main() -> int:
         else:
             print("[OK] No había auto-arranque que quitar.")
         return 0
+
+    pythonw = _pythonw()
+    if not pythonw:
+        print("[ERROR] No encontré pythonw.exe (ni venv en el proyecto ni Python del "
+              "sistema). Instala Python 3.12 y crea el venv.")
+        return 1
+    if not os.path.exists(LAUNCHER):
+        print(f"[ERROR] No existe {LAUNCHER}.")
+        return 1
+    print(f"[INFO] Intérprete: {pythonw}")
+    if not _asegurar_dependencias(_python_exe(pythonw)):
+        print("[ERROR] Quedaron dependencias sin instalar; no se puede crear el acceso.")
+        return 1
 
     from model.config_manager import cargar_configuracion, guardar_configuracion
 
@@ -245,7 +329,7 @@ def main() -> int:
             print(f"[ERROR] No se pudo resolver la carpeta de {nombre}.")
             return 1
         os.makedirs(os.path.dirname(ruta), exist_ok=True)
-        _crear_lnk(ruta, icono)
+        _crear_lnk(ruta, icono, pythonw)
         print(f"[OK] {nombre}: {ruta}")
 
     config = cargar_configuracion(config["_perfil"])

@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineE
                                QComboBox, QColorDialog, QMessageBox)
 
 from model import paleta_usuario
+from model.paleta_usuario import _contraste, _luminancia
 from view_qt import motor_aero as M
 
 
@@ -25,21 +26,44 @@ class TemaPaleta:
     claro: bool = False
 
 
+def _mezclar(a, b, parte):
+    ca, cb = QColor(a), QColor(b)
+    return QColor(
+        round(ca.red() + (cb.red() - ca.red()) * parte),
+        round(ca.green() + (cb.green() - ca.green()) * parte),
+        round(ca.blue() + (cb.blue() - ca.blue()) * parte)).name()
+
+
+def _legible(fondo, candidatos, minimo=4.5):
+    for color in candidatos:
+        if color and _contraste(color, fondo) >= minimo:
+            return color
+    return "#FFFFFF" if _contraste("#FFFFFF", fondo) >= _contraste("#000000", fondo) else "#000000"
+
+
 def _base(nombre):
     t = M.TEMAS[nombre]
+    claro = bool(t["claro"])
+    if claro:
+        fondo = _mezclar(t["master_b"], "#FFFFFF", 0.9)
+        superficie = _mezclar(t["master_a"], "#FFFFFF", 0.85)
+    else:
+        fondo = t["master_b"]
+        superficie = t["master_a"]
+    tenue = _legible(superficie, [t["texto"], t["borde_ext"], t["tab_texto"], "#FFFFFF", "#000000"])
     return TemaPaleta(
-        fondo=t["master_b"], superficie=t["master_a"], texto=t["texto"],
-        tenue=t["borde_int"], acento=t["tab"], sobre_acento=t["tab_texto"],
-        borde=t["borde_ext"], radio=M.RADIO_VENTANA, claro=bool(t["claro"]))
+        fondo=fondo, superficie=superficie, texto=t["texto"], tenue=tenue,
+        acento=t["tab"], sobre_acento=t["tab_texto"],
+        borde=t["borde_ext"], radio=M.RADIO_VENTANA, claro=claro)
 
 
-BASES = {nombre: _base(nombre) for nombre in ("Frutiger Aero", "Aero Dark", "Aero Violet")
-         if nombre in M.TEMAS}
+BASES = {nombre: _base(nombre) for nombre in M.TEMAS if nombre != "Personalizado"}
 CAMPOS = ["fondo", "superficie", "texto", "tenue", "acento", "sobre_acento", "borde"]
 
 
 def _tokens(tema):
     a = QColor(tema.acento)
+    fondo = QColor(tema.fondo)
     return dict(
         tab=tema.acento,
         tab_hi=a.lighter(155).name(),
@@ -54,8 +78,8 @@ def _tokens(tema):
         borde_ext=tema.borde,
         borde_int=QColor(tema.borde).darker(160).name(),
         flare=QColor(tema.texto).lighter(180).name(),
-        vidrio=(a.red(), a.green(), a.blue()),
-        claro=bool(tema.claro))
+        vidrio=(fondo.red(), fondo.green(), fondo.blue()),
+        claro=_luminancia(tema.fondo) > 0.5)
 
 
 def registrar_personalizado():
@@ -180,10 +204,15 @@ class DialogoPaleta(QDialog):
         contexto = {"seleccion": self.config.get("tema_interfaz", "Frutiger Aero"),
                     "personalizado": paleta_usuario.cargar()}
         solicitud = pedido + "\nTema actual: " + json.dumps(contexto, ensure_ascii=False)
-        esquema = ('{"base":"Frutiger Aero|Aero Dark|Aero Violet","colores":{...}}. '
-                   'Usa colores #RRGGBB. Campos válidos: fondo, superficie, texto, tenue, '
-                   'acento, sobre_acento, borde. Contraste legible mínimo 4.5:1 entre texto y '
-                   'fondo/superficie, tenue y superficie, sobre_acento y acento.')
+        esquema = ('{"base":"Frutiger Aero|Aero Dark|Aero Violet|Aero Dark Orange",'
+                   '"colores":{"fondo":"#RRGGBB","superficie":"#RRGGBB","texto":"#RRGGBB",'
+                   '"tenue":"#RRGGBB","acento":"#RRGGBB","sobre_acento":"#RRGGBB",'
+                   '"borde":"#RRGGBB"}}. Devuelve SIEMPRE los 7 campos con colores #RRGGBB. '
+                   '"fondo" es el fondo de la ventana; "superficie" el fondo de los paneles; '
+                   '"texto" el color de TODAS las letras; "tenue" el texto secundario; '
+                   '"acento" el color de pestañas y botones; "sobre_acento" el color de las '
+                   'letras sobre pestañas/botones; "borde" los bordes. Contraste mínimo '
+                   '4.5:1 entre texto y fondo/superficie y entre tenue y superficie.')
 
         def w():
             try:
