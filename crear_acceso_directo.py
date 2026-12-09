@@ -6,56 +6,100 @@ Uso:
     python crear_acceso_directo.py --quitar-arranque   # elimina el auto-arranque
 
 Los accesos apuntan a ``.venv\\Scripts\\pythonw.exe launcher.pyw`` (sin consola).
+El selector define el icono del acceso y el avatar activo del perfil actual.
 """
 import argparse
 import os
-import shutil
+from pathlib import Path
 import subprocess
 import sys
+import tkinter as tk
+from tkinter import ttk
 
-from utils.paths_utils import ICONO_APP
+from model.avatar_assets import INCLUIDO, cargar_cuadros, datos_avatar, es_copia_anterior, icono_avatar
+from utils.paths_utils import ICONO_APP, carpeta_datos
 
-RAIZ = os.path.dirname(os.path.abspath(__file__))
+RAIZ = Path(__file__).resolve().parent
 PYTHONW = os.path.join(RAIZ, ".venv", "Scripts", "pythonw.exe")
 LAUNCHER = os.path.join(RAIZ, "launcher.pyw")
-ICONO = ICONO_APP
 NOMBRE_ATAJO = "ZeraiME.lnk"
+ICONOS_PROPIOS = {
+    INCLUIDO.name: RAIZ / "zeraime-morado.ico",
+    "ZeraiMiniVariada": RAIZ / "zeraime-variada.ico",
+}
+NOMBRES_AVATAR = {
+    INCLUIDO.name: "Zerai Mini (morada)",
+    "ZeraiMiniVariada": "Zerai Mini Variada",
+    "ZeraiMiniBlanco": "Zerai Mini Blanco",
+    "ZeraiMiniLavanda": "Zerai Mini Lavanda",
+    "ZeraiMiniNaranja": "Zerai Mini Naranja",
+}
 
 
-def _generar_icono() -> str:
-    if os.path.exists(ICONO):
-        return ICONO
-    try:
-        from PIL import Image
-        from utils.paths_utils import get_appdata_dir
+def _avatares_disponibles() -> dict:
+    avatares = {}
+    for raiz in (INCLUIDO.parent, Path(carpeta_datos("Avatares"))):
+        for carpeta in sorted(raiz.iterdir()):
+            if not carpeta.is_dir() or carpeta.name == "Zerai_Default":
+                continue
+            try:
+                datos = datos_avatar(carpeta)
+                if datos and (carpeta.name != INCLUIDO.name or not es_copia_anterior(carpeta, datos)):
+                    avatares[carpeta.name] = (carpeta, datos)
+            except (OSError, ValueError):
+                continue
+    return avatares
 
-        base = os.path.join(get_appdata_dir(), "Avatares")
-        candidato = None
-        if os.path.isdir(base):
-            for nombre in sorted(os.listdir(base)):
-                ruta = os.path.join(base, nombre, "cuerpo.png")
-                if os.path.isfile(ruta):
-                    candidato = ruta
-                    break
-        if not candidato:
-            return ""
-        imagen = Image.open(candidato).convert("RGBA")
-        imagen.thumbnail((256, 256))
-        imagen.save(
-            ICONO, format="ICO",
-            sizes=[(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (16, 16)],
-        )
-        print(f"[OK] Icono generado desde el avatar: {ICONO}")
-        return ICONO
-    except Exception as e:
-        print(f"[AVISO] No se pudo generar el icono ({e}); se usará el default.")
-        return ""
+
+def _elegir_avatar(avatares: dict, activo: str) -> str | None:
+    nombres = list(avatares)
+    ventana = tk.Tk()
+    ventana.title("Crear acceso directo de ZeraiME")
+    ventana.resizable(False, False)
+    panel = ttk.Frame(ventana, padding=20)
+    panel.grid(sticky="nsew")
+    ttk.Label(panel, text="Elige el avatar de ZeraiME").grid(row=0, column=0, columnspan=2, sticky="w")
+    selector = ttk.Combobox(
+        panel, state="readonly", width=32, values=[NOMBRES_AVATAR.get(nombre, nombre) for nombre in nombres]
+    )
+    selector.grid(row=1, column=0, columnspan=2, pady=(8, 16), sticky="ew")
+    predeterminado = activo if activo in avatares else INCLUIDO.name
+    selector.current(nombres.index(predeterminado) if predeterminado in avatares else 0)
+    elegido = None
+
+    def confirmar(evento=None):
+        nonlocal elegido
+        elegido = nombres[selector.current()]
+        ventana.destroy()
+
+    ttk.Button(panel, text="Cancelar", command=ventana.destroy).grid(row=2, column=0, sticky="e", padx=(0, 8))
+    ttk.Button(panel, text="Crear acceso directo", command=confirmar).grid(row=2, column=1, sticky="e")
+    ventana.bind("<Escape>", lambda evento: ventana.destroy())
+    ventana.bind("<Return>", confirmar)
+    selector.focus_set()
+    ventana.mainloop()
+    return elegido
+
+
+def _icono_para(carpeta: Path, datos: dict) -> str:
+    propio = ICONOS_PROPIOS.get(carpeta.name)
+    if propio and propio.is_file():
+        return str(propio)
+    existente = icono_avatar(carpeta)
+    if existente != Path(ICONO_APP) and existente.is_file():
+        return str(existente)
+
+    destino = Path(carpeta_datos("iconos-accesos")) / f"{carpeta.name}.ico"
+    imagen, = cargar_cuadros(carpeta, datos, "reposo", 256, alfa_suave=True, max_cuadros=1)
+    imagen.save(destino, format="ICO",
+                sizes=[(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (16, 16)])
+    return str(destino)
 
 
 def _carpeta_special(nombre: str) -> str:
     try:
         import comtypes.client
-        shell = comtypes.client.CreateObject("WScript.Shell")
+        shell = comtypes.client.CreateObject("WScript.Shell", dynamic=True)
         ruta = shell.SpecialFolders(nombre)
         if ruta:
             return str(ruta)
@@ -75,16 +119,18 @@ def _carpeta_special(nombre: str) -> str:
 
 def _crear_lnk(ruta_lnk: str, icono: str) -> None:
     argumentos = f'"{LAUNCHER}"'
-    icono_ps = f"$s.IconLocation='{icono},0';" if icono else ""
     comando = (
-        f"$s=(New-Object -COM WScript.Shell).CreateShortcut('{ruta_lnk}');"
-        f"$s.TargetPath='{PYTHONW}';$s.Arguments='{argumentos}';"
-        f"$s.WorkingDirectory='{RAIZ}';{icono_ps}"
-        f"$s.Description='Asistente de voz ZeraiME';$s.Save()"
+        "$ErrorActionPreference='Stop';"
+        "$s=(New-Object -COM WScript.Shell).CreateShortcut($env:ZERAI_LNK);"
+        "$s.TargetPath=$env:ZERAI_LNK_TARGET;$s.Arguments=$env:ZERAI_LNK_ARGS;"
+        "$s.WorkingDirectory=$env:ZERAI_LNK_DIR;$s.IconLocation=$env:ZERAI_LNK_ICON;"
+        "$s.Description='Asistente de voz ZeraiME';$s.Save()"
     )
     try:
         subprocess.run(
-            ["powershell", "-NoProfile", "-Command", comando],
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", comando],
+            env=dict(os.environ, ZERAI_LNK=ruta_lnk, ZERAI_LNK_TARGET=PYTHONW,
+                     ZERAI_LNK_ARGS=argumentos, ZERAI_LNK_DIR=str(RAIZ), ZERAI_LNK_ICON=f"{icono},0"),
             check=True, capture_output=True,
         )
         return
@@ -92,13 +138,12 @@ def _crear_lnk(ruta_lnk: str, icono: str) -> None:
         print(f"[AVISO] PowerShell falló ({e}); intento con comtypes.")
 
     import comtypes.client
-    shell = comtypes.client.CreateObject("WScript.Shell")
+    shell = comtypes.client.CreateObject("WScript.Shell", dynamic=True)
     atajo = shell.CreateShortCut(ruta_lnk)
     atajo.TargetPath = PYTHONW
     atajo.Arguments = argumentos
-    atajo.WorkingDirectory = RAIZ
-    if icono:
-        atajo.IconLocation = f"{icono},0"
+    atajo.WorkingDirectory = str(RAIZ)
+    atajo.IconLocation = f"{icono},0"
     atajo.Description = "Asistente de voz ZeraiME"
     atajo.Save()
 
@@ -127,7 +172,17 @@ def main() -> int:
             print("[OK] No había auto-arranque que quitar.")
         return 0
 
-    icono = _generar_icono()
+    from model.config_manager import cargar_configuracion, guardar_configuracion
+
+    avatares = _avatares_disponibles()
+    if not avatares:
+        print("[ERROR] No se encontraron avatares disponibles.")
+        return 1
+    config = cargar_configuracion()
+    elegido = _elegir_avatar(avatares, config.get("avatar_activo"))
+    if elegido is None:
+        return 0
+    icono = _icono_para(*avatares[elegido])
 
     destinos = [
         ("Escritorio", os.path.join(_carpeta_special("Desktop"), NOMBRE_ATAJO)),
@@ -146,7 +201,11 @@ def main() -> int:
         _crear_lnk(ruta, icono)
         print(f"[OK] {nombre}: {ruta}")
 
-    print("\nListo: doble clic en 'ZeraiME' para correrlo sin el IDE y sin consola.")
+    config = cargar_configuracion(config["_perfil"])
+    config["avatar_activo"] = elegido
+    config.pop("avatar_dir", None)
+    guardar_configuracion(config)
+    print(f"\nListo: abre 'ZeraiME' para iniciar con {NOMBRES_AVATAR.get(elegido, elegido)}.")
     return 0
 
 
