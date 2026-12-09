@@ -11,6 +11,7 @@ El selector define el icono del acceso y el avatar activo del perfil actual.
 import argparse
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tkinter as tk
@@ -23,12 +24,24 @@ RAIZ = Path(__file__).resolve().parent
 PYTHONW = os.path.join(RAIZ, ".venv", "Scripts", "pythonw.exe")
 LAUNCHER = os.path.join(RAIZ, "launcher.pyw")
 NOMBRE_ATAJO = "ZeraiME.lnk"
-ICONOS_PROPIOS = {
-    INCLUIDO.name: RAIZ / "zeraime-morado.ico",
-    "ZeraiMiniVariada": RAIZ / "zeraime-variada.ico",
+ICONOS_PREDETERMINADOS = {
+    INCLUIDO.name: "zeraime-morado.ico",
+    "ZeraiMiniVariada": "zeraime-variada.ico",
+}
+NOMBRES_ICONO = {
+    "zeraime.ico": "Frutiger Aero",
+    "zeraime-morado.ico": "Morada",
+    "zeraime-variada.ico": "Variada · Frutiger Aero",
+    "zeraime-variada-aero-dark-naranja.ico": "Variada · Aero Dark naranja",
+}
+AVATAR_POR_VARIANTE = {
+    "variada": "ZeraiMiniVariada",
+    "blanco": "ZeraiMiniBlanco",
+    "lavanda": "ZeraiMiniLavanda",
+    "naranja": "ZeraiMiniNaranja",
 }
 NOMBRES_AVATAR = {
-    INCLUIDO.name: "Zerai Mini (morada)",
+    INCLUIDO.name: "Zerai Mini",
     "ZeraiMiniVariada": "Zerai Mini Variada",
     "ZeraiMiniBlanco": "Zerai Mini Blanco",
     "ZeraiMiniLavanda": "Zerai Mini Lavanda",
@@ -51,29 +64,61 @@ def _avatares_disponibles() -> dict:
     return avatares
 
 
-def _elegir_avatar(avatares: dict, activo: str) -> str | None:
+def _iconos_raiz() -> dict[Path, str | None]:
+    iconos = {}
+    for ruta in sorted(RAIZ.iterdir(), key=lambda archivo: archivo.name.casefold()):
+        if ruta.suffix.casefold() != ".ico" or not ruta.is_file():
+            continue
+        nombre = re.sub(r"[^a-z0-9]", "", ruta.stem.casefold())
+        avatar = None
+        if nombre.startswith(("zeraime", "zeraimini")):
+            variante_nombre = re.sub(r"^zerai(?:mini|me)(?:mini)?", "", nombre)
+            avatar = next((variante for clave, variante in AVATAR_POR_VARIANTE.items()
+                           if variante_nombre.startswith(clave)), INCLUIDO.name)
+        iconos[ruta] = avatar
+    return iconos
+
+
+def _elegir_avatar(avatares: dict, activo: str) -> tuple[str, Path | None] | None:
     nombres = list(avatares)
+    iconos_raiz = _iconos_raiz()
     ventana = tk.Tk()
     ventana.title("Crear acceso directo de ZeraiME")
     ventana.resizable(False, False)
     panel = ttk.Frame(ventana, padding=20)
     panel.grid(sticky="nsew")
-    ttk.Label(panel, text="Elige el avatar de ZeraiME").grid(row=0, column=0, columnspan=2, sticky="w")
+    ttk.Label(panel, text="Avatar").grid(row=0, column=0, columnspan=2, sticky="w")
     selector = ttk.Combobox(
         panel, state="readonly", width=32, values=[NOMBRES_AVATAR.get(nombre, nombre) for nombre in nombres]
     )
-    selector.grid(row=1, column=0, columnspan=2, pady=(8, 16), sticky="ew")
+    selector.grid(row=1, column=0, columnspan=2, pady=(6, 12), sticky="ew")
     predeterminado = activo if activo in avatares else INCLUIDO.name
     selector.current(nombres.index(predeterminado) if predeterminado in avatares else 0)
+    ttk.Label(panel, text="Icono del acceso directo").grid(row=2, column=0, columnspan=2, sticky="w")
+    selector_icono = ttk.Combobox(panel, state="readonly", width=32)
+    selector_icono.grid(row=3, column=0, columnspan=2, pady=(6, 16), sticky="ew")
+    iconos = []
     elegido = None
+
+    def actualizar_iconos(evento=None):
+        avatar = nombres[selector.current()]
+        iconos[:] = [None] + [ruta for ruta, grupo in iconos_raiz.items() if grupo in (None, avatar)]
+        selector_icono["values"] = ["Icono automático"] + [
+            NOMBRES_ICONO.get(ruta.name.casefold(), ruta.stem) for ruta in iconos[1:]
+        ]
+        preferido = ICONOS_PREDETERMINADOS.get(avatar)
+        selector_icono.current(next((i for i, ruta in enumerate(iconos[1:], 1)
+                                     if ruta.name.casefold() == preferido), 0))
 
     def confirmar(evento=None):
         nonlocal elegido
-        elegido = nombres[selector.current()]
+        elegido = nombres[selector.current()], iconos[selector_icono.current()]
         ventana.destroy()
 
-    ttk.Button(panel, text="Cancelar", command=ventana.destroy).grid(row=2, column=0, sticky="e", padx=(0, 8))
-    ttk.Button(panel, text="Crear acceso directo", command=confirmar).grid(row=2, column=1, sticky="e")
+    actualizar_iconos()
+    selector.bind("<<ComboboxSelected>>", actualizar_iconos)
+    ttk.Button(panel, text="Cancelar", command=ventana.destroy).grid(row=4, column=0, sticky="e", padx=(0, 8))
+    ttk.Button(panel, text="Crear acceso directo", command=confirmar).grid(row=4, column=1, sticky="e")
     ventana.bind("<Escape>", lambda evento: ventana.destroy())
     ventana.bind("<Return>", confirmar)
     selector.focus_set()
@@ -82,7 +127,8 @@ def _elegir_avatar(avatares: dict, activo: str) -> str | None:
 
 
 def _icono_para(carpeta: Path, datos: dict) -> str:
-    propio = ICONOS_PROPIOS.get(carpeta.name)
+    nombre_propio = ICONOS_PREDETERMINADOS.get(carpeta.name)
+    propio = RAIZ / nombre_propio if nombre_propio else None
     if propio and propio.is_file():
         return str(propio)
     existente = icono_avatar(carpeta)
@@ -179,10 +225,11 @@ def main() -> int:
         print("[ERROR] No se encontraron avatares disponibles.")
         return 1
     config = cargar_configuracion()
-    elegido = _elegir_avatar(avatares, config.get("avatar_activo"))
-    if elegido is None:
+    seleccion = _elegir_avatar(avatares, config.get("avatar_activo"))
+    if seleccion is None:
         return 0
-    icono = _icono_para(*avatares[elegido])
+    elegido, variante = seleccion
+    icono = str(variante) if variante else _icono_para(*avatares[elegido])
 
     destinos = [
         ("Escritorio", os.path.join(_carpeta_special("Desktop"), NOMBRE_ATAJO)),
