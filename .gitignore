@@ -10,6 +10,9 @@ __pycache__/
 # Variables de entorno y datos locales
 .env
 appdata/
+/.worktrees/
+/dist/
+/tmp/
 
 # Claves y secretos
 *.pem

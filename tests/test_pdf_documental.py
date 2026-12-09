@@ -11,7 +11,7 @@ import pymupdf
 from services import pdf_sesion
 from services.documentos_adjuntos import (_adjunto, _bibliografia, _hoja, _leer_hojas,
                                           edicion_portada, procesar)
-from services.pdf_edicion import _tesseract, editar_pdf
+from services.pdf_edicion import editar_pdf
 from services.run_context import RunContext, usar
 from services.sessions import manager
 from services.tools import cache_proyecto, conversor
@@ -128,9 +128,8 @@ class TestPDFDocumental(unittest.TestCase):
         self.assertIn("Tercera", Path(seleccionadas[0]["evidencia"]).read_text(encoding="utf-8"))
 
     def test_ocr_preserva_render_y_anade_texto(self):
-        try:
-            _tesseract()
-        except ValueError:
+        from services.tesseract_runtime import motor_instalado
+        if not motor_instalado():
             self.skipTest("Tesseract no está instalado")
         texto = pdf_texto(self.base / "fuente.pdf", "Scanned test page")
         escaneo = self.base / "escaneo.pdf"

@@ -3,7 +3,6 @@
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 
@@ -110,17 +109,6 @@ def editar_pdf(origen, destino=None, *, cambios=(), paginas=None, ocr=None, idio
     return salida
 
 
-def _tesseract():
-    ruta = shutil.which("tesseract")
-    if ruta:
-        return ruta
-    for carpeta in ("ProgramFiles", "ProgramFiles(x86)"):
-        opcion = Path(os.environ.get(carpeta, "")) / "Tesseract-OCR" / "tesseract.exe"
-        if opcion.is_file():
-            return str(opcion)
-    raise ValueError("Instala Tesseract OCR y agrega su carpeta al PATH para reconocer escaneos.")
-
-
 def _ejecutar_ocr(exe, *argumentos, aceptar_error=False):
     from services.run_context import comunicar
     from services.tools.ejecutar import _matar_arbol
@@ -141,12 +129,9 @@ def _ejecutar_ocr(exe, *argumentos, aceptar_error=False):
 def _reconocer(doc, cache, paginas, modo, idioma):
     import pymupdf
     from PIL import Image, ImageChops, ImageOps
+    from services.tesseract_runtime import preparar_ocr
 
-    exe = _tesseract()
-    disponibles = _ejecutar_ocr(exe, "--list-langs").splitlines()
-    faltan = set(idioma.split("+")) - set(s.strip() for s in disponibles)
-    if faltan:
-        raise ValueError("Faltan los idiomas de Tesseract: " + ", ".join(sorted(faltan)))
+    exe, datos = preparar_ocr(idioma, orientacion=modo == "reconstruir")
     numeros = sorted(set(paginas if paginas is not None else range(1, len(doc) + 1)))
     for numero in numeros:
         _pagina(doc, numero)
@@ -159,7 +144,7 @@ def _reconocer(doc, cache, paginas, modo, idioma):
         imagen = base.with_suffix(".png")
         original.get_pixmap(dpi=300, alpha=False).save(imagen)
         if modo == "reconstruir":
-            osd = _ejecutar_ocr(exe, imagen, "stdout", "--psm", "0", aceptar_error=True)
+            osd = _ejecutar_ocr(exe, imagen, "stdout", *datos, "--psm", "0", aceptar_error=True)
             rotacion = re.search(r"Rotate:\s*(90|180|270)", osd)
             with Image.open(imagen) as foto:
                 foto = ImageOps.exif_transpose(foto).convert("RGB")
@@ -173,7 +158,7 @@ def _reconocer(doc, cache, paginas, modo, idioma):
                     foto = foto.crop((max(0, x0 - 30), max(0, y0 - 30),
                                       min(foto.width, x1 + 30), min(foto.height, y1 + 30)))
                 foto.save(imagen, dpi=(300, 300))
-        _ejecutar_ocr(exe, imagen, base, "-l", idioma, "--dpi", "300", "pdf", "tsv")
+        _ejecutar_ocr(exe, imagen, base, *datos, "-l", idioma, "--dpi", "300", "pdf", "tsv")
         reemplazo = base.with_suffix(".pdf")
         with pymupdf.open(reemplazo) as reconocida:
             if modo == "ocr" and not reconocida[0].get_text().strip():

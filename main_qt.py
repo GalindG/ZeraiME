@@ -6,6 +6,7 @@ Solo QtWidgets/QtCore/QtGui. Ejecutar: python main_qt.py
 import ctypes
 import os
 import sys
+from pathlib import Path
 
 
 def _dpi():
@@ -51,6 +52,7 @@ def _ejecutar_qt():
         pass
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
+    from services.tesseract_runtime import iniciar_preparacion
     from utils.paths_utils import ICONO_APP
     from view_qt.app_window_qt import ZeraiApp
     from view_qt import acrilico_qt
@@ -58,10 +60,12 @@ def _ejecutar_qt():
     acrilico_qt.instalar_filtro(app)
     app.setApplicationName("ZeraiME")
     app.setApplicationDisplayName("ZeraiME")
+    app.setApplicationVersion(Path(__file__).with_name("VERSION").read_text(encoding="utf-8").strip())
     if os.path.isfile(ICONO_APP):
         app.setWindowIcon(QIcon(ICONO_APP))
     app.setQuitOnLastWindowClosed(False)
     zerai = ZeraiApp()
+    iniciar_preparacion()
     return app.exec()
 
 

@@ -4,6 +4,20 @@ Asistente de escritorio para Windows con chat local, agente de programación y p
 
 ## Arranque
 
+### Instalador de Windows
+
+El instalador de ZeraiME para Windows 10 y 11 de 64 bits incluye Python y las dependencias de escritorio. Se instala para el usuario actual y deja un acceso en el menú Inicio. El instalador agrega Zerai Mini, Blanco, Lavanda, Naranja y Variada a `%APPDATA%\ZeraiME\Avatares` cuando sus carpetas aún no existen. Los avatares quedan disponibles después de desinstalar la aplicación.
+
+Para compilar el instalador desde el commit actual, usa CPython 3.12 de 64 bits e Inno Setup:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\build_windows_installer.py --iscc "C:\ruta\a\ISCC.exe"
+```
+
+El resultado se genera en `dist\`. Chromium se instala aparte para las funciones de navegador con `python.exe -m playwright install chromium`, ejecutado con el Python incluido en `%LOCALAPPDATA%\Programs\ZeraiME\versions\<versión>\python`.
+
+### Desde el código
+
 Python 3.12 y un entorno virtual:
 
 ```powershell
@@ -14,6 +28,8 @@ python -m venv .venv
 ```
 
 Ollama se necesita para los roles locales. Descarga explícitamente los modelos elegidos en Ajustes; el arranque y las capturas no descargan modelos ni inician Docker. La interfaz sigue disponible si falla el motor local, para configurar una API o corregir la conexión. Los compiladores, dependencias de cada proyecto, Piston, Docker y visión son opcionales y se habilitan cuando se necesitan.
+
+Al abrir ZeraiME en Windows, la aplicación prepara OCR en segundo plano. Reutiliza Tesseract si ya está instalado o lo instala mediante WinGet. Descarga los datos faltantes de español, inglés y orientación en `%APPDATA%\ZeraiME\ocr\tessdata`. Si la preparación falla, la aplicación sigue disponible y el menú PDF muestra el motivo al intentar usar OCR.
 
 ## Modelos locales y equipos de 8 GB
 

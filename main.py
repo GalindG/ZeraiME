@@ -121,6 +121,8 @@ def iniciar_app():
 
 
 def _ejecutar_tk():
+    from services.tesseract_runtime import iniciar_preparacion
+
     print("Iniciando ZeraiME...")
 
     app = InterfazZerai()
@@ -163,6 +165,7 @@ def _ejecutar_tk():
         app.after(50, _drenar)
 
     def _lanzar_hilo():
+        iniciar_preparacion()
         threading.Thread(target=_tarea, daemon=True).start()
 
     splash.after(150, _lanzar_hilo)
