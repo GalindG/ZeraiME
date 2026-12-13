@@ -6,6 +6,7 @@ correr con pythonw.exe no hay terminal donde ver el error.
 """
 import ctypes
 import os
+from pathlib import Path
 import subprocess
 import sys
 import traceback
@@ -95,6 +96,9 @@ def main():
             and os.environ.get("ZERAI_REINICIAR_SIN_ADMIN") == "1"
             and _relanzar_sin_administrador()):
         return
+    navegador_incluido = Path(RAIZ).parent / "browsers"
+    if navegador_incluido.is_dir():
+        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(navegador_incluido))
     try:
         import main_qt
         main_qt.main()
