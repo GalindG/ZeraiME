@@ -6,7 +6,7 @@
 
 # ZeraiME
 
-Asistente de escritorio para Windows con chat local, agente de programación y proveedores API compatibles con Chat Completions de OpenAI. El chat y el código usan modelos y presupuestos separados; los cambios de esta rama no añaden filtros al modelo de chat.
+ZeraiME es un asistente de escritorio para Windows con chat y un agente de programación. Ambos pueden usar modelos locales con Ollama o conectarse a una API compatible con OpenAI. El agente puede controlar la computadora para abrir aplicaciones, interactuar con ventanas y usar el teclado y el ratón.
 
 ## ZeraiME en acción
 
