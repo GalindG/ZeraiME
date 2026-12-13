@@ -1,6 +1,30 @@
+<p align="center">
+  <a href="docs/identidad/zeraime-morado.png"><img src="docs/identidad/zeraime-morado.png" alt="Icono morado de ZeraiME" width="144"></a>
+  &nbsp;
+  <a href="docs/identidad/zeraime-variada-aero-dark-naranja.png"><img src="docs/identidad/zeraime-variada-aero-dark-naranja.png" alt="Icono Aero Dark naranja de ZeraiME" width="144"></a>
+</p>
+
 # ZeraiME
 
 Asistente de escritorio para Windows con chat local, agente de programación y proveedores API compatibles con Chat Completions de OpenAI. El chat y el código usan modelos y presupuestos separados; los cambios de esta rama no añaden filtros al modelo de chat.
+
+## ZeraiME en acción
+
+### Chat y agente de programación
+
+El tema Aero Violet muestra la conversación junto a las etapas y la actividad del agente.
+
+<p align="center">
+  <a href="docs/capturas_qt/fase4_chat_panel.png"><img src="docs/capturas_qt/fase4_chat_panel.png" alt="Chat de ZeraiME junto a las etapas de un proyecto de ejemplo y el panel de actividad del agente" width="700"></a>
+</p>
+
+### Personalización
+
+El panel de tema permite cambiar la apariencia y ajustar la transparencia del acrílico.
+
+<p align="center">
+  <a href="docs/capturas_qt/mcp_personalizar_close.png"><img src="docs/capturas_qt/mcp_personalizar_close.png" alt="Selector de tema Aero Violet con un control de transparencia y un botón de tema personalizado" width="300"></a>
+</p>
 
 ## Arranque
 
