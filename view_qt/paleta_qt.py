@@ -73,8 +73,8 @@ def _tokens(tema):
         master_b=tema.fondo,
         pill_a=a.lighter(115).name(),
         pill_b=a.darker(115).name(),
-        texto=tema.texto,
-        tab_texto=tema.sobre_acento,
+        texto=M.contraste(tema.fondo, tema.texto),
+        tab_texto=M.contraste(tema.acento, tema.sobre_acento),
         borde_ext=tema.borde,
         borde_int=QColor(tema.borde).darker(160).name(),
         flare=QColor(tema.texto).lighter(180).name(),
@@ -111,7 +111,7 @@ class DialogoPaleta(QDialog):
         v = QVBoxLayout(self)
         self.propuesta_ok.connect(self._mostrar_propuesta)
         self.propuesta_err.connect(lambda e: self.lbl_estado.setText(str(e)))
-        v.addWidget(QLabel("Describe la paleta y propónla con la API de código"))
+        v.addWidget(QLabel("Describe el tema para el modelo de código"))
         self.ed_pedido = QLineEdit()
         self.ed_pedido.setPlaceholderText("Ej. Aero azul con acento coral")
         v.addWidget(self.ed_pedido)
@@ -133,7 +133,7 @@ class DialogoPaleta(QDialog):
         self.lbl_estado.setWordWrap(True)
         v.addWidget(self.lbl_estado)
         hb = QHBoxLayout()
-        b_prop = M.BotonGel("Proponer con API", t["tab"])
+        b_prop = M.BotonGel("Proponer tema", t["tab"])
         b_apl = M.BotonGel("Aplicar", t["tab"])
         b_des = M.BotonGel("Deshacer", t["tab"])
         b_cer = M.BotonGel("Cerrar", t["tab"])
@@ -198,9 +198,11 @@ class DialogoPaleta(QDialog):
         from services.propuestas import proponer_json
         from services.run_context import RunContext
         from utils.workspace import ruta_base
-        cfg = {**self.config, "modo_api_codigo": True}
+        cfg = dict(self.config)
+        if cfg.get("modo_motor") == "Híbrido":
+            cfg["modo_api_codigo"] = False
         self.run = activo = RunContext.crear("tema", ruta_base(), cfg)
-        self.lbl_estado.setText("Esperando propuesta API…")
+        self.lbl_estado.setText("Preparando la paleta…")
         contexto = {"seleccion": self.config.get("tema_interfaz", "Frutiger Aero"),
                     "personalizado": paleta_usuario.cargar()}
         solicitud = pedido + "\nTema actual: " + json.dumps(contexto, ensure_ascii=False)

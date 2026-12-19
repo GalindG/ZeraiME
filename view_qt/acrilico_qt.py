@@ -96,7 +96,7 @@ def _fallback_acrylic(hwnd, claro):
         set_wca = user32.SetWindowCompositionAttribute
         set_wca.argtypes = [ctypes.c_void_p, ctypes.POINTER(_WCA_DATA)]
         set_wca.restype = ctypes.c_int
-        a = 0x90
+        a = 0x48
         base = (0xFF, 0xFF, 0xFF) if claro else (0x10, 0x14, 0x18)
         color = (a << 24) | (base[2] << 16) | (base[1] << 8) | base[0]
         policy = _ACCENT_POLICY(ACCENT_ENABLE_ACRYLICBLURBEHIND, 0, color, 0)

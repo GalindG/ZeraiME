@@ -281,7 +281,7 @@ class ZeraiApp(QObject):
         self.o_voz.clicked.connect(chatp.alternar_voz)
         chatp.voz_actualizada.connect(self._actualizar_voz_maestro)
         chatp.chk_api.currentTextChanged.connect(
-            lambda v: self._set_api(self._rol_ui(chatp.combo_modo), v == "API"))
+            lambda v: self._set_motor(v))
         chatp.combo_modo.currentTextChanged.connect(lambda _: self._sync_api_labels())
         chatp.config_api.connect(self._abrir_config_api)
         chatp.nuevo_chat.connect(self._nuevo_chat)
@@ -503,7 +503,7 @@ class ZeraiApp(QObject):
 
     def _alternar_api_burbuja(self):
         rol = self._rol_ui(self.burbuja_modo)
-        self._set_api(rol, not self.config.get("modo_api_" + rol, False))
+        self._alternar_motor(rol)
 
     def _actualizar_menu_burbuja(self, modo):
         self._burbuja_pide_volumen = False
@@ -1235,6 +1235,16 @@ class ZeraiApp(QObject):
         self.ck_constructor_local.setChecked(self._constructor_local_activo())
         self.ck_constructor_local.toggled.connect(self._set_constructor_local)
         p.addWidget(self.ck_constructor_local)
+        from PySide6.QtWidgets import QSpinBox
+        limite = QSpinBox()
+        limite.setRange(0, 20)
+        limite.setPrefix("Híbrido · consultas API por tarea: ")
+        limite.setValue(int((self.config.get("agente") or {}).get("consultas_api", 3)))
+        def guardar_limite(n):
+            self.config.setdefault("agente", {})["consultas_api"] = n
+            guardar_configuracion(self.config)
+        limite.valueChanged.connect(guardar_limite)
+        p.addWidget(limite)
         self.ck_avanzadas_local = QCheckBox("Herramientas avanzadas en modo local")
         self.ck_avanzadas_local.setToolTip(
             "Internet, documentos, conversión y Office con modelo local. "
@@ -2320,7 +2330,8 @@ class ZeraiApp(QObject):
         for w in ([self.maestro, self.quick, self.personalizar, self.burbuja,
                    self.adjuntos_ventana]
                   + [v for v, _ in self.cajones.values()]):
-            acrilico_qt.preparar_nativa(w, w.claro)
+            w.transparencia = val / 100.0
+            w.update()
 
     def aplicar_tema(self, nombre):
         if nombre == "Personalizado" and not paleta_qt.registrar_personalizado():
@@ -2337,6 +2348,7 @@ class ZeraiApp(QObject):
         for w in ([self.maestro, self.quick, self.personalizar, self.burbuja,
                    self.adjuntos_ventana]
                   + [v for v, _ in self.cajones.values()]):
+            w.transparencia = float(self.config.get("transparencia", .5))
             w.set_tema(nombre)
         c = M._c(t["master_a"])
         self.maestro._vidrio = (c.red(), c.green(), c.blue())
@@ -2348,7 +2360,9 @@ class ZeraiApp(QObject):
         self.tab_chat.update()
         for o in (self.o_mic, self.o_play, self.o_gear, self.o_left, self.o_star, self.o_right):
             o.set_color(t["orb"])
-        for b in self.quick.findChildren(M.BotonGel) + self.burbuja.findChildren(M.BotonGel):
+        for b in (btn for root in (self.quick, self.burbuja, self.personalizar, self.maestro,
+                                   self.adjuntos_ventana, *(v for v, _ in self.cajones.values()))
+                  for btn in root.findChildren(M.BotonGel) if not getattr(btn, "_peligro", False)):
             b._a, b._b = M._c(t["tab"]).lighter(160).name(), t["tab"]
             b.update()
         for _, cont in self.cajones.values():
@@ -2364,7 +2378,21 @@ class ZeraiApp(QObject):
                         else self.cajones["chat"][1].combo_modo)
         return "codigo" if selector.currentText() == "Código" else "chat"
 
+    def _alternar_motor(self, rol):
+        anterior = self.config.get("modo_motor") or ("API" if self.config.get("modo_api_" + rol) else "Local")
+        self._set_motor({"Local": "API", "API": "Híbrido"}.get(anterior, "Local"))
+
+    def _set_motor(self, modo):
+        if modo not in ("Local", "API", "Híbrido"):
+            return
+        self.config.update(modo_motor=modo, modo_api_chat=modo == "API",
+                           modo_api_codigo=modo != "Local")
+        guardar_configuracion(self.config)
+        self._sync_api_labels()
+        self._actualizar_gating_rapido()
+
     def _set_api(self, rol, activo):
+        self.config.pop("modo_motor", None)
         self.config["modo_api_" + rol] = bool(activo)
         guardar_configuracion(self.config)
         self._sync_api_labels()
@@ -2377,14 +2405,14 @@ class ZeraiApp(QObject):
             etiqueta = "API" if self.config.get("modo_api_" + self._rol_ui(selector)) else "Local"
             if control is chatp.chk_api:
                 control.blockSignals(True)
-                control.setCurrentText(etiqueta)
+                control.setCurrentText(self.config.get("modo_motor") or etiqueta)
                 control.blockSignals(False)
             else:
-                control.setText(etiqueta)
+                control.setText(self.config.get("modo_motor") or etiqueta)
 
     def _quick_toggle_api(self):
         rol = self._rol_ui(self.quick_modo)
-        self._set_api(rol, not self.config.get("modo_api_" + rol, False))
+        self._alternar_motor(rol)
 
     def _constructor_local_activo(self):
         return bool((self.config.get("agente") or {}).get("constructor_local"))

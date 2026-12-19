@@ -1,6 +1,7 @@
 """Diálogo de Configuración API (PySide6) sobre model/provider_config."""
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
+import threading
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
                                QComboBox, QCheckBox, QMessageBox)
 
@@ -9,6 +10,8 @@ from view_qt import motor_aero as M
 
 
 class DialogoApiQt(QDialog):
+    resultado = Signal(str)
+
     def __init__(self, nombre_tema="Frutiger Aero", parent=None):
         super().__init__(parent)
         self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
@@ -24,6 +27,9 @@ class DialogoApiQt(QDialog):
         self._cargar_perfiles()
         self.combo.currentTextChanged.connect(self._cargar)
         hb.addWidget(self.combo, 1)
+        preset = M.BotonGel("OpenAI", self.t["tab"])
+        preset.clicked.connect(self._openai)
+        hb.addWidget(preset)
         lay.addLayout(hb)
 
         self.ed_url = QLineEdit()
@@ -91,13 +97,33 @@ class DialogoApiQt(QDialog):
         lay.addLayout(hb5)
         self.lbl_estado = QLabel("")
         lay.addWidget(self.lbl_estado)
+        self.resultado.connect(self.lbl_estado.setText)
+        self.ed_url.textEdited.connect(lambda _: self.ed_key.clear())
         self._cargar(self.combo.currentText())
+
+    def _openai(self):
+        self.combo.setCurrentText("OpenAI")
+        if self.ed_url.text() != "https://api.openai.com/v1":
+            self.ed_key.clear()
+            self.ed_url.setText("https://api.openai.com/v1")
+            self.ed_mchat.setText("gpt-4.1-mini")
+            self.ed_mcod.setText("gpt-4.1")
+            self.ed_mvis.clear()
+            self.ed_ctx.setText("32768")
+            self.ed_max.setText("4096")
+            self.cb_vision.setCurrentText("auto")
+        self.ed_key.setPlaceholderText("Vacío para usar OPENAI_API_KEY")
+        self.ck_chat.setChecked(True)
+        self.ck_cod.setChecked(True)
+
 
     def _cargar_perfiles(self):
         self.combo.blockSignals(True)
         self.combo.clear()
         try:
-            self.combo.addItems(list(pc.listar_perfiles_api()))
+            estado = pc.listar_perfiles_api()
+            self.combo.addItems(list(estado["perfiles"]))
+            self.combo.setCurrentText(estado["activo"])
         except Exception:
             pass
         self.combo.blockSignals(False)
@@ -106,7 +132,12 @@ class DialogoApiQt(QDialog):
         if not nombre:
             return
         try:
-            cfg = pc.obtener_config_api(nombre) or {}
+            estado = pc.listar_perfiles_api()
+            cfg = estado["perfiles"].get(nombre)
+            if cfg is None:
+                return
+            for rol, check in (("chat", self.ck_chat), ("codigo", self.ck_cod), ("vision", self.ck_vis)):
+                check.setChecked(estado["roles"].get(rol, estado["activo"]) == nombre)
         except Exception:
             cfg = {}
         self.ed_url.setText(cfg.get("base_url", ""))
@@ -146,7 +177,7 @@ class DialogoApiQt(QDialog):
             "max_tokens": num(self.ed_max.text(), 8192),
             "timeout": num(self.ed_to.text(), 180),
             "tools_nativas": self.cb_tools.currentText(),
-            "vision": self.cb_vision.currentText(),
+            "vision": {"auto": None, "activada": True, "desactivada": False}[self.cb_vision.currentText()],
         }
 
     def _guardar(self):
@@ -156,17 +187,31 @@ class DialogoApiQt(QDialog):
         roles = [r for r, ck in (("chat", self.ck_chat), ("codigo", self.ck_cod),
                                  ("vision", self.ck_vis)) if ck.isChecked()]
         try:
-            pc.guardar_perfil_api(nombre, self._valores(), roles=roles or None)
+            pc.guardar_perfil_api(nombre, self._valores(), roles={rol: nombre for rol in roles} or None, activar=not roles)
             self.lbl_estado.setText("Perfil guardado.")
         except Exception as exc:
             self.lbl_estado.setText(f"Error al guardar: {exc}")
 
     def _probar(self):
-        cfg = self._valores()
-        ok = False
+        from services.api_client import ClienteAPIOnline
         try:
-            ok = bool(pc.api_disponible(cfg))
-        except Exception as exc:
-            self.lbl_estado.setText(f"Prueba fallida: {exc}")
+            cfg = pc.credenciales(pc._normalizar(self._valores()))
+            if not pc.api_disponible(cfg):
+                raise ValueError("Faltan credenciales")
+        except ValueError as exc:
+            self.lbl_estado.setText(str(exc))
             return
-        self.lbl_estado.setText("Conexión OK" if ok else "Sin conexión/credenciales")
+        self.lbl_estado.setText("Consultando modelos…")
+
+        def probar():
+            try:
+                modelos = ClienteAPIOnline(cfg["api_key"], cfg["base_url"], cfg["modelo_chat"]).listar_modelos()
+                mensaje = f"Conexión correcta · {len(modelos)} modelos"
+            except Exception:
+                mensaje = "No se pudo consultar /models. Revisa URL y credenciales."
+            try:
+                self.resultado.emit(mensaje)
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=probar, daemon=True).start()

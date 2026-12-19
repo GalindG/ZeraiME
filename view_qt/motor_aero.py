@@ -34,9 +34,9 @@ TEMAS = {
         flare="#f0e0ff", vidrio=(122, 63, 191), claro=False),
     "Aero Dark Orange": dict(
         tab="#d9731f", tab_hi="#ffc07a", tab_lo="#7a3a08", orb="#f0902e",
-        master_a="#4a2a12", master_b="#140a05", pill_a="#6a3412", pill_b="#f0902e",
+        master_a="#242329", master_b="#111218", pill_a="#734322", pill_b="#ba5919",
         texto="#fdeee2", tab_texto="#ffffff", borde_ext="#ffd2a8", borde_int="#3a1a08",
-        flare="#ffe0c4", vidrio=(217, 115, 31), claro=False),
+        flare="#ffe0c4", vidrio=(27, 26, 31), claro=False),
 }
 
 
@@ -267,24 +267,52 @@ class Pill(QPushButton):
         p.end()
 
 
-def glass_panel(p, rect, t, radio=RADIO_VENTANA, vidrio=None):
+def material(t):
+    # Las paletas antiguas usan el acento saturado como vidrio.
+    r, g, b = t["vidrio"]
+    if max(r, g, b) - min(r, g, b) <= 42:
+        return r, g, b
+    base = (237, 242, 249) if t["claro"] else (19, 22, 29)
+    return tuple(round(.91 * n + .09 * c) for n, c in zip(base, (r, g, b)))
+
+
+def contraste(fondo, texto):
+    def luminancia(color):
+        c = QColor(color)
+        rgb = [c.redF(), c.greenF(), c.blueF()]
+        return sum(w * (x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4)
+                   for w, x in zip((.2126, .7152, .0722), rgb))
+    a, b = luminancia(fondo), luminancia(texto)
+    if (max(a, b) + .05) >= 4.5 * (min(a, b) + .05):
+        return texto
+    return "#ffffff" if a < .179 else "#08090b"
+
+
+def glass_panel(p, rect, t, radio=RADIO_VENTANA, vidrio=None, transparencia=.5):
     """Cristal: tinte translúcido + degradado + reflejo + borde doble + destellos."""
     p.save()
     p.setRenderHint(QPainter.Antialiasing)
-    v = vidrio or t["vidrio"]
+    v = vidrio or material(t)
+    alpha = round(240 - 105 * max(0, min(transparencia, 1)))
     g = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-    g.setColorAt(0, QColor(v[0], v[1], v[2], 150))
-    g.setColorAt(0.5, QColor(v[0], v[1], v[2], 110))
-    g.setColorAt(1, QColor(v[0], v[1], v[2], 150))
+    g.setColorAt(0, QColor(*v, alpha))
+    g.setColorAt(0.5, QColor(*v, alpha - 20))
+    g.setColorAt(1, QColor(*v, alpha + 9))
     p.setPen(Qt.NoPen)
     p.setBrush(g)
-    p.drawRect(rect)
+    p.drawRoundedRect(rect, radio, radio)
+    luz = QRadialGradient(rect.topRight(), max(rect.width(), rect.height()) * .82)
+    luz.setColorAt(0, _c(t["tab"], 72))
+    luz.setColorAt(.52, _c(t["tab"], 21))
+    luz.setColorAt(1, _c(t["tab"], 0))
+    p.setBrush(luz)
+    p.drawRoundedRect(rect, radio, radio)
     clip = QPainterPath(); clip.addRoundedRect(rect, radio, radio)
     p.setClipPath(clip)
     ell = QRectF(rect.x() - rect.width() * 0.25, rect.y() - rect.height() * 0.6,
                  rect.width() * 1.5, rect.height() * 1.15)
     rg = QLinearGradient(ell.topLeft(), ell.bottomLeft())
-    rg.setColorAt(0, QColor(255, 255, 255, 77))
+    rg.setColorAt(0, QColor(255, 255, 255, 45))
     rg.setColorAt(1, QColor(255, 255, 255, 0))
     p.setBrush(rg)
     p.drawEllipse(ell)
@@ -495,6 +523,7 @@ class BotonGel(Pill):
         else:
             a, b = _c(color).lighter(160).name(), color
         super().__init__(texto, a, b, parent, alto, size)
+        self._peligro = peligro
 
 
 def titulo_glow(texto, size=12):
@@ -528,26 +557,28 @@ class TarjetaCristal(QWidget):
 def qss(nombre):
     t = tok(nombre)
     claro = t["claro"]
-    fondo_ed = "rgba(255,255,255,190)" if claro else "rgba(10,20,16,190)"
-    texto = t["texto"]
+    fondo_ed = "rgba(255,255,255,190)" if claro else "rgba(12,14,20,155)"
+    texto = contraste(QColor(*material(t)), t["texto"])
+    seleccion = contraste(t["tab"], t["tab_texto"])
     return f"""
     QWidget {{ color:{texto}; font-family:'Segoe UI'; font-size:11px; background:transparent; }}
+    QDialog {{ background:{QColor(*material(t)).name()}; }}
     QLabel {{ background:transparent; color:{texto}; font-size:11px; }}
     QLineEdit, QTextEdit, QPlainTextEdit, QComboBox {{
         background:{fondo_ed}; color:{texto};
         border:1px solid {t['borde_ext']}; border-radius:5px; padding:2px 5px;
-        selection-background-color:{t['tab']};
+        selection-background-color:{t['tab']}; selection-color:{seleccion};
     }}
     QLineEdit:focus, QTextEdit:focus, QComboBox:focus {{ border:2px solid {t['orb']}; }}
     QComboBox::drop-down {{ border:none; width:15px; }}
-    QComboBox QAbstractItemView {{ background:{'#eaf6ff' if claro else '#10201a'}; color:{texto};
-        selection-background-color:{t['tab']}; }}
+    QComboBox QAbstractItemView {{ background:{'#eaf6ff' if claro else '#181a22'}; color:{texto};
+        selection-background-color:{t['tab']}; selection-color:{seleccion}; }}
     QTextBrowser {{ background:{'rgba(255,255,255,160)' if claro else 'rgba(255,255,255,26)'};
         border:1px solid {t['borde_ext']}; border-radius:6px; }}
-    QMenu {{ background:{'#edf7ff' if claro else '#182124'}; padding:3px;
+    QMenu {{ background:{'#edf7ff' if claro else '#191b22'}; padding:3px;
         border:1px solid {t['borde_ext']}; }}
     QMenu::item {{ padding:4px 16px 4px 8px; }}
-    QMenu::item:selected {{ background:{t['tab']}; color:white; }}
+    QMenu::item:selected {{ background:{t['tab']}; color:{seleccion}; }}
     QSlider::groove:horizontal {{ height:6px; background:rgba(0,0,0,60); border:1px solid {t['borde_int']}; border-radius:3px; }}
     QSlider::handle:horizontal {{ background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 {t['tab_hi']},stop:1 {t['tab']});
         width:14px; height:14px; margin:-5px 0; border-radius:7px; border:1px solid {t['borde_int']}; }}

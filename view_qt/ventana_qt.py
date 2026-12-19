@@ -54,7 +54,8 @@ class VentanaAero(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         motor_aero.glass_panel(p, QRectF(self.rect()).adjusted(1, 1, -1, -1),
-                               motor_aero.tok(self._nombre_tema), vidrio=self._vidrio)
+                               motor_aero.tok(self._nombre_tema), vidrio=self._vidrio,
+                               transparencia=getattr(self, "transparencia", .5))
         p.end()
 
     def mousePressEvent(self, e):

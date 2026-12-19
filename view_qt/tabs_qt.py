@@ -1095,8 +1095,8 @@ class PanelChat(_PanelBase):
         self.combo_modo.addItems(["Chat", "Código"])
         self.combo_modo.setFixedWidth(65)
         self.chk_api = QComboBox()
-        self.chk_api.addItems(["Local", "API"])
-        self.chk_api.setFixedWidth(55)
+        self.chk_api.addItems(["Local", "API", "Híbrido"])
+        self.chk_api.setFixedWidth(83)
         self.combo_submodo = QComboBox()
         self.combo_submodo.addItems(["Simple", "Constructor"])
         self.combo_submodo.setFixedWidth(92)
@@ -1247,7 +1247,7 @@ class PanelChat(_PanelBase):
             return False
 
     def _constructor_permitido(self):
-        return self.chk_api.currentText() == "API" or self._constructor_local_activo()
+        return self.chk_api.currentText() in ("API", "Híbrido") or self._constructor_local_activo()
 
     def _actualizar_submodo(self, *_):
         codigo = self.combo_modo.currentText() == "Código"
