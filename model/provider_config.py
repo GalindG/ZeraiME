@@ -37,14 +37,14 @@ def _normalizar(profile):
     # Perfiles antiguos: 32K/8K era el default histórico, no una elección real.
     # DeepSeek documenta 1M de contexto y 384K de salida máxima para sus modelos
     # actuales. Se migra solo el default antiguo; un valor distinto se respeta.
-    if (p.get("context_window") in (None, 32768)
+    if (parsed.hostname == "api.deepseek.com" and p.get("context_window") in (None, 32768)
             and p.get("max_tokens") in (None, 8192)
             and "contexto" not in p):
         p["context_window"] = 1000000
         p["max_tokens"] = 65536
     for name, default, minimum, maximum in (
-            ("max_tokens", 65536, 128, 384000),
-            ("context_window", 1000000, 2048, 2000000),
+            ("max_tokens", 8192, 128, 384000),
+            ("context_window", 32768, 2048, 2000000),
             ("timeout", 180, 5, 1800)):
         try:
             p[name] = int(p.get(name, default))
@@ -59,7 +59,7 @@ def _normalizar(profile):
         raise ValueError("Tools nativas: auto, si o no")
     p["vision"] = None if p.get("vision") is None else bool(p["vision"])
     p["parametros"] = dict(p.get("parametros") or {})
-    p["token_param"] = p.get("token_param", "max_tokens")
+    p["token_param"] = p.get("token_param", "max_completion_tokens" if parsed.hostname == "api.openai.com" else "max_tokens")
     if p["token_param"] not in {"max_tokens", "max_completion_tokens"}:
         raise ValueError("Parámetro de tokens no compatible")
     contexto = dict(p.get("contexto") or {})
@@ -106,7 +106,14 @@ def obtener_config_api(rol=None):
         name = roles.get(rol, active)
         if name not in profiles:
             name = active
-        return {**_normalizar(profiles[name]), "perfil": name}
+        return {**credenciales(_normalizar(profiles[name])), "perfil": name}
+
+
+def credenciales(perfil):
+    # La variable de entorno solo puede viajar al endpoint oficial.
+    if perfil.get("base_url", "").rstrip("/") == "https://api.openai.com/v1" and not perfil.get("api_key"):
+        return {**perfil, "api_key": os.environ.get("OPENAI_API_KEY", "")}
+    return perfil
 
 
 def _guardar(raw):
@@ -134,7 +141,9 @@ def guardar_perfil_api(nombre, valores, *, activar=True, roles=None):
         raise ValueError("Nombre de perfil vacío o demasiado largo")
     with c._lock_config:
         raw, profiles, active, assigned = _estado()
-        profile = dict(profiles.get(nombre) or profiles[active])
+        profile = dict(profiles.get(nombre) or {})
+        if profile and valores.get("base_url", profile.get("base_url")) != profile.get("base_url"):
+            profile = {}
         profile.update(valores)
         profiles[nombre] = _normalizar(profile)
         if activar:

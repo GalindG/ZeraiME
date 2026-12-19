@@ -879,7 +879,11 @@ class RuteoConstruccionTests(TestCase):
         from services.context_budget import estimar_tokens
         from services.tools.registro import todos
         local = self.mod._prompt_tools(False)
-        self.assertEqual(local, self.mod._prompt_tools(True))
+        nativo = self.mod._prompt_tools(True)
+        self.assertEqual(local.split("[FORMATO")[0], nativo.split("[FORMATO")[0])
+        self.assertIn("[FORMATO NATIVO]", nativo)
+        self.assertNotIn("HERRAMIENTAS DISPONIBLES:", nativo)
+        self.assertIn("[FORMATO TEXTO]", local)
         self.assertLess(estimar_tokens(local), 5000)
         for tool in todos():
             self.assertIn(tool.nombre + '(', local)

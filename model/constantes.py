@@ -15,7 +15,9 @@ _APPDATA = os.environ.get("APPDATA")
 if _APPDATA:
     _CONFIG_DIR = Path(_APPDATA) / "ZeraiME"
 else:
-    _CONFIG_DIR = Path.home() / ".zeraime"
+    _legacy = Path.home() / ".zeraime"
+    _CONFIG_DIR = (_legacy if (_legacy / "config_modelos.json").exists() else
+                   Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "ZeraiME")
 
 _CONFIG_PATH = _CONFIG_DIR / "config_modelos.json"
 

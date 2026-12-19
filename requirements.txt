@@ -8,15 +8,15 @@ beautifulsoup4
 Pillow==12.3.0
 customtkinter==6.0.0
 pyautogui
-pywinauto
-pygetwindow
+pywinauto; sys_platform == "win32"
+pygetwindow; sys_platform == "win32"
 pyperclip
 sounddevice
 librosa
 faster-whisper
 spacy
-pycaw
-comtypes
+pycaw; sys_platform == "win32"
+comtypes; sys_platform == "win32"
 openpyxl
 dateparser
 ddgs
@@ -27,9 +27,11 @@ httpx
 rank_bm25
 fastembed
 playwright
-windnd
+windnd; sys_platform == "win32"
 PySide6-Essentials
 python-pptx
-pywin32
+pywin32; sys_platform == "win32"
 yt-dlp
 reportlab
+
+zstandard>=0.22; sys_platform == "linux"

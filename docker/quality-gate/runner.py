@@ -204,7 +204,23 @@ def main():
         for p in chequeo.get("problemas") or []:
             problemas.append(p)
 
+    if ns.mode == "complete":
+        checks = []
+        if (root / "tsconfig.json").is_file():
+            checks.append(("TypeScript", ["tsc", "--noEmit", "--pretty", "false"]))
+        if any(root.glob("test_*.py")) or any((root / "tests").glob("test_*.py")):
+            checks.append(("pytest", [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]))
+        if any(root.glob("*.test.js")) or any((root / "tests").glob("*.test.js")):
+            checks.append(("Node tests", ["node", "--test"]))
+        for nombre, cmd in checks:
+            ok, detalle = _ejecutar(cmd, cwd=root, timeout=45)
+            pasos.append({"nombre": nombre, "ok": ok, "detalle": detalle[-1400:]})
+            if not ok:
+                problemas.append(f"{nombre}: {detalle[-600:]}")
     vistos, unicos = set(), []
+    for paso in pasos:
+        if not paso.get("ok") and not problemas:
+            problemas.append(f"{paso['nombre']}: comprobación fallida")
     for p in problemas:
         clave = str(p)[:140]
         if clave not in vistos:

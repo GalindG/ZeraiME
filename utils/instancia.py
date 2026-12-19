@@ -1,7 +1,7 @@
 """Mantiene una sola instancia de escritorio por carpeta de datos en Windows."""
 
 from contextlib import contextmanager
-from errno import EACCES
+from errno import EACCES, EAGAIN
 import os
 from pathlib import Path
 import sys
@@ -15,11 +15,10 @@ ARG_REINICIO = "--esperar-instancia-anterior"
 
 @contextmanager
 def instancia_unica():
-    if os.name != "nt":
-        yield True
-        return
-
-    import msvcrt
+    if os.name == "nt":
+        import msvcrt
+    else:
+        import fcntl
 
     # Un reinicio solicitado espera el cierre de la instancia que lo lanzó.
     limite = time.monotonic() + (10 if ARG_REINICIO in sys.argv else 0)
@@ -27,9 +26,12 @@ def instancia_unica():
         while True:
             archivo.seek(0)
             try:
-                msvcrt.locking(archivo.fileno(), msvcrt.LK_NBLCK, 1)
+                if os.name == "nt":
+                    msvcrt.locking(archivo.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(archivo, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as exc:
-                if exc.errno != EACCES:
+                if exc.errno not in (EACCES, EAGAIN):
                     raise
                 restante = limite - time.monotonic()
                 if restante <= 0:

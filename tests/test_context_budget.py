@@ -86,7 +86,7 @@ class ContextBudgetTests(TestCase):
 
         with patch.object(ai_agent, '_rol_api_para_modelo', return_value=None), patch.object(
             ai_agent, 'ChatOllama'
-        ), patch.object(ai_agent, 'obtener_ajustes', return_value={**DEFAULTS, 'ollama_url': 'http://localhost:10001'}):
+        ), patch.object(ai_agent, 'obtener_ajustes', return_value={**DEFAULTS, 'ollama_url': 'http://localhost:10001', 'solo_cpu': True}):
             first = ai_agent._obtener_llm(MODELO_CODIGO, 0, num_ctx=8192)
         with patch.object(ai_agent, '_rol_api_para_modelo', return_value=None), patch.object(
             ai_agent, 'ChatOllama'

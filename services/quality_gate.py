@@ -1,6 +1,6 @@
 """Quality Gate externo (Docker) para el código generado."""
 from pathlib import Path
-import hashlib
+from services import quality_image
 import json
 import os
 import shutil
@@ -53,14 +53,7 @@ def imagen_instalada(timeout=6):
 def _sha_fuente():
     if _CACHE.get("sha"):
         return _CACHE["sha"]
-    digest = hashlib.sha256()
-    raiz = Path(__file__).resolve().parent.parent / "docker" / "quality-gate"
-    for nombre in ("runner.py", "static_checks.py", "Dockerfile"):
-        try:
-            digest.update((raiz / nombre).read_bytes())
-        except OSError:
-            pass
-    _CACHE["sha"] = digest.hexdigest()
+    _CACHE["sha"] = quality_image.source_hash()
     return _CACHE["sha"]
 
 
@@ -162,7 +155,9 @@ def _ejecutar_contenedor(root, files, mode, timeout=90):
         return None
     args = [
         "run", "--rm", "--network", "none",
-        "-v", f"{root}:/workspace", "-w", "/workspace",
+        "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=256",
+        "--cpus=2", "--memory=2g", "--read-only", "--tmpfs=/tmp:rw,size=768m",
+        "-v", f"{root}:/workspace:ro", "-w", "/workspace",
         IMAGEN, "--root", "/workspace", "--mode", mode,
     ]
     if files:
@@ -205,11 +200,20 @@ def gate(workspace, archivos=None, mode="fast", tr=None, paso=None,
          timeout=None):
     root = _raiz(workspace)
     files = _relativos(root, archivos)
-    docker_listo = (docker_control.docker_disponible()
-                    and imagen_fresca())
-    if (docker_control.docker_disponible() and not docker_listo):
-        _avisar(tr, "[calidad] Imagen Docker desactualizada; usando gate local. "
-                    "Reconstruye zeraime-quality para usar Docker.", paso)
+    from services.run_context import actual
+    run = actual()
+    cfg = run.config if run else {}
+    modo = cfg.get("modo_motor")
+    api = modo == "API" or (not modo and cfg.get("modo_api_codigo"))
+    disponible = not api and docker_control.docker_disponible()
+    docker_listo = disponible and imagen_fresca()
+    if disponible and not docker_listo and modo in ("Local", "Híbrido"):
+        _avisar(tr, "[calidad] Comprobando imagen de ZeraiME en GHCR…", paso)
+        if quality_image.pull(IMAGEN, _sha_fuente()):
+            _CACHE["imagen"] = 0.0
+            docker_listo = imagen_fresca()
+    if disponible and not docker_listo:
+        _avisar(tr, "[calidad] Imagen no disponible. Se usarán verificaciones del equipo.", paso)
     datos = None
     if docker_listo:
         datos = _ejecutar_contenedor(

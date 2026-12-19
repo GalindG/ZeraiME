@@ -125,16 +125,18 @@ def validate_app(workspace, extended=False):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--backend', choices=['local', 'api'], required=True)
+    parser.add_argument('--backend', choices=['local', 'api', 'hibrido'], required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--stage', choices=['create', 'extend', 'repair', 'audit', 'verify'], default='create')
     parser.add_argument('--feedback', default='')
     parser.add_argument('--extended', action='store_true')
     parser.add_argument('--ollama-url', default='http://127.0.0.1:11435')
-    parser.add_argument('--api-config', type=Path, default=Path(os.environ['APPDATA']) / 'ZeraiME' / 'config_modelos.json')
+    parser.add_argument('--api-config', type=Path, default=Path(os.environ.get('APPDATA') or os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'ZeraiME' / 'config_modelos.json')
     parser.add_argument('--seconds', type=int, default=1800)
     args = parser.parse_args()
-    cloud, raw = provider(args.api_config)
+    cloud, raw = provider(args.api_config) if args.api_config.is_file() else ({}, {})
+    if args.backend != "local" and not cloud:
+        parser.error("Configura un perfil API antes de probar este modo")
     workspace = args.output.resolve()
     workspace.mkdir(parents=True, exist_ok=True)
     # Datos de evaluación separados de los perfiles reales; nunca escribir la clave.
@@ -151,14 +153,15 @@ def main():
     from services.tools import ejecutar
     from services.ai_agent import invocar_ia, restaurar_historial_sesion
     import psutil
-    config = dict(DEFAULT_CONFIG, ruta_archivos=str(workspace), nombre_usuario='Evaluación',
-                  modo_api_chat=args.backend == 'api', modo_api_codigo=args.backend == 'api',
+    config = dict(DEFAULT_CONFIG, _interaccion="constructor", ruta_archivos=str(workspace), nombre_usuario='Evaluación',
+                  modo_api_chat=args.backend == 'api', modo_api_codigo=args.backend != 'local',
+                  modo_motor={'api':'API', 'local':'Local', 'hibrido':'Híbrido'}[args.backend],
                   escucha_continua_activa=False,
-                  agente={'solo_cpu': True, 'codigo_ctx': 8192, 'codigo_salida': 1536,
+                  agente={'solo_cpu': False, 'codigo_ctx': 8192, 'codigo_salida': 1536,
                           'pasos_local': 64, 'pasos_api': 64, 'vision_local': False,
                           'revision_visual': False, 'ollama_url': args.ollama_url})
     guardar_configuracion(config)
-    if args.backend == 'api':
+    if args.backend != 'local':
         config['_proveedores'] = {role: cloud for role in ('chat', 'codigo', 'vision')}
     sid = cache.sesion_activa_id() or cache.nueva_sesion()
     if args.stage != 'create':

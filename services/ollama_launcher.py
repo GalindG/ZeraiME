@@ -13,7 +13,7 @@ MODELOS_REQUERIDOS = (MODELO_CHAT, MODELO_CODIGO)
 
 RUTA_OLLAMA_EXE = r"C:\Ollama\ollama.exe"
 
-CREATE_NO_WINDOW = 0x08000000
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 PATRONES_GPU_INTEGRADA = (
     re.compile(r"AMD Radeon\(TM\) Graphics", re.IGNORECASE),
@@ -49,19 +49,25 @@ def _resolver_ejecutable_ollama() -> str:
     return "ollama"
 
 
-def _listar_gpus_amd() -> list:
+def detectar_gpus():
+    """Informativo. Ollama elige el backend según controladores y memoria."""
     try:
-        salida = subprocess.check_output(
-            ["wmic", "path", "win32_VideoController", "get", "name"],
-            stderr=subprocess.DEVNULL,
-            creationflags=CREATE_NO_WINDOW,
-            text=True,
-        )
-    except Exception:
+        if os.name == "nt":
+            cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                   "(Get-CimInstance Win32_VideoController).Name"]
+        else:
+            cmd = ["lspci", "-nn"]
+        lines = subprocess.check_output(cmd, timeout=8, text=True, errors="replace",
+                                        creationflags=CREATE_NO_WINDOW).splitlines()
+        return [n.strip() for n in lines if n.strip()
+                and (os.name == "nt" or re.search("VGA|3D controller|Display controller", n, re.I))
+                and not re.search("virtual|parsec|remote display", n, re.I)]
+    except (OSError, subprocess.SubprocessError):
         return []
 
-    nombres = [l.strip() for l in salida.splitlines() if l.strip() and l.strip().lower() != "name"]
-    return [n for n in nombres if "amd" in n.lower() or "radeon" in n.lower()]
+
+def _listar_gpus_amd():
+    return [n for n in detectar_gpus() if re.search("amd|radeon", n, re.I)]
 
 
 def _carpeta_rocm(ejecutable: str) -> str:
@@ -89,78 +95,6 @@ def _config_gpu_amd(ejecutable: str):
     return None
 
 
-def _pid_escuchando_puerto(puerto: int):
-    try:
-        salida = subprocess.check_output(
-            ["netstat", "-ano", "-p", "TCP"],
-            stderr=subprocess.DEVNULL,
-            creationflags=CREATE_NO_WINDOW,
-            text=True,
-        )
-    except Exception:
-        return None
-
-    for linea in salida.splitlines():
-        partes = linea.split()
-        if len(partes) < 4:
-            continue
-        proto, local, estado = partes[0], partes[1], partes[3]
-        pid_str = partes[-1]
-        if proto == "TCP" and estado == "LISTENING" and local.endswith(f":{puerto}") and pid_str.isdigit():
-            return int(pid_str)
-    return None
-
-
-def _ruta_ejecutable_por_pid(pid: int) -> str:
-    try:
-        salida = subprocess.check_output(
-            ["wmic", "process", "where", f"ProcessId={pid}", "get", "ExecutablePath", "/format:csv"],
-            stderr=subprocess.DEVNULL,
-            creationflags=CREATE_NO_WINDOW,
-            text=True,
-        )
-    except Exception:
-        return ""
-
-    lineas = [l for l in salida.strip().splitlines() if l.strip()]
-    if len(lineas) < 2:
-        return ""
-    encabezado = lineas[0].split(",")
-    try:
-        idx_ruta = encabezado.index("ExecutablePath")
-    except ValueError:
-        return ""
-    partes = lineas[1].split(",")
-    if len(partes) <= idx_ruta:
-        return ""
-    return partes[idx_ruta].strip()
-
-
-def _liberar_puerto_si_es_incorrecto(ejecutable: str, puerto: int = 11434):
-    if not os.path.isabs(ejecutable) or not os.path.exists(ejecutable):
-        return
-
-    pid = _pid_escuchando_puerto(puerto)
-    if pid is None:
-        return
-
-    ruta = _ruta_ejecutable_por_pid(pid)
-
-    if ruta and os.path.normcase(ruta) == os.path.normcase(ejecutable):
-        return
-
-    try:
-        subprocess.run(
-            ["taskkill", "/PID", str(pid), "/F", "/T"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            creationflags=CREATE_NO_WINDOW,
-        )
-    except Exception:
-        pass
-
-    time.sleep(1.5)
-
-
 def _iniciar_ollama_en_segundo_plano(ejecutable: str, url_base=None):
     env = os.environ.copy()
     from model.runtime_settings import obtener_ajustes
@@ -171,18 +105,11 @@ def _iniciar_ollama_en_segundo_plano(ejecutable: str, url_base=None):
     env['LLAMA_ARG_CACHE_RAM'] = str(settings['cache_prompts_mb'])
     env.setdefault("OLLAMA_MAX_LOADED_MODELS", "1")
     env.setdefault("OLLAMA_NUM_PARALLEL", "1")
-    env.pop("HSA_OVERRIDE_GFX_VERSION", None)
-    env.pop("OLLAMA_LLM_LIBRARY", None)
-
-    config_gpu = _config_gpu_amd(ejecutable)
-    if config_gpu:
-        env.update(config_gpu)
-    else:
-        env["OLLAMA_VULKAN"] = "0"
-
+    env.setdefault("OLLAMA_KEEP_ALIVE", "2m")
+    config_gpu = detectar_gpus()
     cwd = os.path.dirname(ejecutable) if os.path.isabs(ejecutable) and os.path.exists(ejecutable) else None
 
-    ruta_log = os.path.join(os.environ.get("APPDATA", "."), "ZeraiME", "ollama_server.log")
+    ruta_log = os.path.join(os.environ.get("APPDATA") or os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "ZeraiME", "ollama_server.log")
     os.makedirs(os.path.dirname(ruta_log), exist_ok=True)
     log_file = open(ruta_log, "a", encoding="utf-8")
     log_file.write(
@@ -338,6 +265,9 @@ def asegurar_ollama_activo(callback_progreso=None, descargar=False, url_base=Non
         from urllib.parse import urlsplit
         if urlsplit(url_base).hostname not in ('localhost', '127.0.0.1', '::1'):
             return False
+        if ejecutable == "ollama" and not shutil.which("ollama"):
+            from services.ollama_runtime import instalar
+            ejecutable = instalar(callback_progreso, amd=bool(_listar_gpus_amd()))
         _iniciar_ollama_en_segundo_plano(ejecutable, url_base)
 
         for intento in range(1, 11):

@@ -2709,7 +2709,12 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             if paso_actual != paso_estado:
                 tr.contexto(estado, paso_actual)
             firma_estado, paso_estado = firma, paso_actual
-            return [*msgs, {"role": "system", "content": estado}], (restriccion, preferida)
+            # Conservar la instrucción más reciente (p. ej., diagnóstico de prueba)
+            # y no intercalar mensajes en una secuencia tool_calls/tool.
+            pos = len(msgs)
+            while pos and msgs[pos - 1].get("role") == "system":
+                pos -= 1
+            return [*msgs[:pos], {"role": "system", "content": estado}, *msgs[pos:]], (restriccion, preferida)
         return msgs, (restriccion, preferida)
 
     presupuesto = presupuesto if isinstance(presupuesto, dict) \
@@ -2725,7 +2730,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
 
     def generar_medido(msgs, origen="verificacion"):
         t_gen = time.monotonic()
-        msgs, restriccion = contexto_generacion(msgs)
+        msgs, restriccion = contexto_generacion(msgs) if origen == "bucle" else (msgs, ("", ""))
         token = _restriccion.set(restriccion)
         try:
             resultado = generar(msgs)
@@ -2738,8 +2743,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     def alterno_medido(msgs):
         fn = generar_alterno if generar_alterno is not None else generar
         t_gen = time.monotonic()
-        msgs, restriccion = contexto_generacion(msgs)
-        token = _restriccion.set(restriccion)
+        token = _restriccion.set(("", ""))
         try:
             resultado = fn(msgs)
             registrar_generacion(resultado, "verificacion")
@@ -4052,20 +4056,22 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             tr.aviso(f"Guard nivel {decision.nivel}: {decision.motivo} ({decision.herramienta}).", paso)
             if decision.nivel == 3:
                 aborto_bucle = True
+                tr.aviso(f"Detuve el bucle: {decision.motivo}", paso)
                 archivos = vigilancia.existentes() if vigilancia is not None else []
                 pendientes = [it["texto"] for it in p.items if not it["hecho"]]
                 problemas = pendientes or ["Verificar el resultado y completar la petición."]
                 ultima_respuesta = (
-                    f"Detuve el bucle en el paso {paso}. {decision.motivo} con {decision.herramienta}. "
+                    f"AVISO IMPORTANTE: Detuve el bucle en el paso {paso}. {decision.motivo} con {decision.herramienta}. "
                     f"Archivos encontrados: {', '.join(archivos) or 'ninguno'}. "
                     f"Pendientes: {'; '.join(problemas)}. "
                     "Continúa con el primer pendiente y comprueba su resultado.")
                 break
         # El guard decide el estancamiento mientras la construcción sigue actuando.
-        if es_construccion and acciones_guard and paso < limite_pasos:
+        if es_construccion and acciones_guard and paso < limite_pasos and (
+                es_api or avance_guard or not ultimo_archivo_leido or archivos_tocados):
             sin_progreso = 0
         verificables = archivos_tocados or archivos_reanudados
-        if (not guard.decision and es_construccion and lecturas_sin_novedad >= 2 and paso < limite_pasos
+        if (es_construccion and max(lecturas_sin_novedad, lecturas_repetidas) >= 2 and paso < limite_pasos
                 and not turno_enfocado and pasos_solo_lectura < 50):
             _enfocar_progreso(scratch, p, _lista_proyecto(archivos_tocados, sesion_previa.get("archivos")))
             tr.aviso('Lecturas repetidas sin nueva evidencia; se solicita una acción verificable.', paso)

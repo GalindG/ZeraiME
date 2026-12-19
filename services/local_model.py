@@ -50,6 +50,8 @@ class ClienteLocal:
 
     def con_formato(self, schema):
         kwargs = {**self.kwargs, 'format': schema}
+        if str(kwargs.get('model', '')).lower().startswith(('qwen3', 'gemma4')):
+            kwargs['reasoning'] = False
         return type(self)(self.factory(**kwargs), self.factory, kwargs, self.other_model)
 
     def opciones_peticion(self):
@@ -62,7 +64,8 @@ class ClienteLocal:
     def _activate(self):
         url, model = self.kwargs['base_url'], self.kwargs['model']
         with _lock:
-            if _active.get(url) == model:
+            if _active.get(url) == model or model == self.other_model:
+                _active[url] = model
                 return
             response = requests.post(url + '/api/generate',
                 json={'model': self.other_model, 'keep_alive': 0}, timeout=3)

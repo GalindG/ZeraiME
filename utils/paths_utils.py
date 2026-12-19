@@ -10,7 +10,7 @@ ICONO_APP = os.path.join(
 
 
 def get_appdata_dir() -> str:
-    base = os.getenv("APPDATA") or os.path.expanduser("~/.config")
+    base = os.getenv("APPDATA") or os.getenv("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
     ruta = os.path.join(base, "ZeraiME")
     os.makedirs(ruta, exist_ok=True)
     return ruta

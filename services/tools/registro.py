@@ -147,7 +147,7 @@ def catalogo_texto(categorias=None, *, solo=None, excluidas=()) -> str:
         if t.nombre in excluidas or (solo is not None and t.nombre not in solo):
             continue
         params = ", ".join((t.params or {}).keys())
-        descripcion = str(t.descripcion or "").split("\n", 1)[0][:220]
+        descripcion = str(t.descripcion or "").split("\n", 1)[0][:120]
         lineas.append(f"- {t.nombre}({params}): {descripcion}")
     return "\n".join(lineas)
 

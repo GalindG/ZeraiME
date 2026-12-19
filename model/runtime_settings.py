@@ -3,7 +3,7 @@ import os
 
 DEFAULTS = {
     "chat_ctx": 4096, "codigo_ctx": 8192, "codigo_salida": 2048,
-    "pasos_local": 64, "pasos_api": 200, "solo_cpu": True,
+    "pasos_local": 64, "pasos_api": 200, "solo_cpu": False,
     "revision_visual": False, "vision_local": False,
     "ollama_url": "http://127.0.0.1:11434", "clasificar_intencion": True,
     "acciones_estructuradas": True,

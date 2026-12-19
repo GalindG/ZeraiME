@@ -2481,6 +2481,9 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                           if original != objetivo else objetivo)
     parametros_continuacion = {}
 
+    from services.hybrid import RutaHibrida
+    ruta = RutaHibrida(config, objetivo_contextual)
+
     def _generar(msgs):
         api_cfg = obtener_config_api(rol_tools) if es_api else {}
         context = (gestor_contexto.politica.ventana if gestor_contexto
@@ -2501,6 +2504,25 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
         last_action = max((i for i, m in enumerate(msgs) if m.get('role') == 'assistant'), default=-1)
         force_action = agent_turn and any(m.get('role') == 'system'
             and str(m.get('content', '')).startswith(_CONTROL_PROGRESO) for m in msgs[last_action + 1:])
+        if agent_turn and not es_api and es_tecnico and ruta.delegar(force_action):
+            # Un solo paso remoto. El bucle local conserva permisos y validación.
+            remoto = _obtener_llm(MODELO_CODIGO, 0.2, max_tokens=min(4096, output))
+            if isinstance(remoto, ClienteAPIOnline):
+                if traza_cb:
+                    traza_cb({"tipo": "aviso", "texto": f"Híbrido · API para {'desbloquear' if force_action else 'planificar'} · quedan {ruta.restantes}"})
+                from services.local_actions import ACCIONES_NUCLEO, ACCIONES_DE_PROGRESO
+                permitidas = (ACCIONES_DE_PROGRESO if force_action else ACCIONES_NUCLEO) - {restringida}
+                instrucciones = _prompt_tools(es_api=False, guiado=False, solo=permitidas)
+                contexto = [dict(m, content=instrucciones) if m.get("content") == prompt_tools else m for m in msgs]
+                contexto = preparar_contexto(contexto, min(16384, remoto.context_window),
+                                             remoto.max_tokens, objetivo=objetivo_contextual)
+                try:
+                    with _generacion_lock:
+                        return _invocar_con_stream(remoto, contexto, lambda _: None, debe_detenerse=debe_detenerse)
+                except ErrorAPI:
+                    ruta.restantes = 0
+                    if traza_cb:
+                        traza_cb({"tipo": "aviso", "texto": "API no disponible. Continúo en local."})
         if force_action and es_api and llm_turno.tools:
             llm_turno = llm_turno.con_tools([t for t in llm_turno.tools if t["function"]["name"] not in _TOOLS_LECTURA])
         autorizadas = None
@@ -2522,7 +2544,7 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                     and m.get("content") == prompt_tools else m for m in msgs]
         if gestor_contexto is not None:
             msgs = gestor_contexto.preparar(
-                msgs, tools=llm_turno.tools if es_api else (schema if guided else None),
+                msgs, tools=llm_turno.tools if es_api else None,  # format es gramática, no texto del prompt
                 objetivo=objetivo_contextual)
         else:
             msgs = preparar_contexto(msgs, context, output,
@@ -2792,8 +2814,10 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
         permitir_tools = False
     rol = 'codigo' if codigo else 'chat'
     ajustes = obtener_ajustes(config)
-    perfil = obtener_config_api(rol) if config.get('modo_api_' + rol) else None
-    if config.get('modo_api_' + rol) and (not perfil or not api_disponible(perfil)):
+    hibrido = config.get("modo_motor") == "Híbrido" and modo == "constructor"
+    por_api = config.get("modo_api_" + rol) and not hibrido
+    perfil = obtener_config_api(rol) if por_api else None
+    if por_api and (not perfil or not api_disponible(perfil)):
         raise ValueError(f'Configura un perfil API válido para {rol} antes de enviar.')
 
     if codigo:
@@ -2872,8 +2896,11 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
     opciones_codigo = ajustes_bucle()
     llm = _obtener_llm(modelo, opciones_codigo["temperatura"] if codigo else 0.65, KEEP_ALIVE,
                       opciones_codigo["repeat_penalty"] if codigo else CHAT_PENALIZACION_BASE,
-                      max_tokens=salida, num_ctx=ajustes['codigo_ctx' if codigo else 'chat_ctx'])
+                      max_tokens=salida, num_ctx=ajustes['codigo_ctx' if codigo else 'chat_ctx'],
+                      forzar_local=not por_api)
     from services.local_model import ClienteLocal
+    if por_api and isinstance(llm, ClienteLocal):
+        raise ValueError("No se pudo iniciar el proveedor API configurado.")
     if isinstance(llm, ClienteLocal):
         from services.ollama_launcher import preparar_modelo_para_turno
         comprobar()
@@ -2886,11 +2913,7 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
         comprobar()
     if modo == 'constructor':
         from services.confirmaciones import confirmaciones
-        if not isinstance(llm, ClienteAPIOnline):
-            try:
-                descargar_modelo_local(MODELO_CHAT)
-            except Exception:
-                pass
+        # ClienteLocal activa el modelo y libera el anterior una sola vez.
         intencion = detectar_intencion(mensaje, True)
         with confirmaciones(permiso_cb):
             return _invocar_con_tools(llm, mensajes, True, None, config, permiso_cb,

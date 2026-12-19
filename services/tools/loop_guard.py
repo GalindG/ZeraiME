@@ -58,6 +58,19 @@ class LoopGuard:
         return decision.herramienta
 
     def observar(self, paso, acciones, progreso=False, construccion=False):
+        # Reintentar la misma creación no justifica consumir todo el presupuesto.
+        lote = tuple(a.firma for a in acciones)
+        if not progreso and lote and all(a.nombre == "crear" for a in acciones):
+            if lote == getattr(self, "_creacion", None):
+                self._repetidas += 1
+                if self._repetidas >= 3:
+                    self.decision = Decision(3, paso, "Creación idéntica sin avance", "crear")
+                    return self.decision
+            else:
+                self._repetidas = 0
+        else:
+            self._repetidas = 0
+        self._creacion = lote
         if progreso:
             self.ventana.clear()
             self.ultimo_progreso = paso

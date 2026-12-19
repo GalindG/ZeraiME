@@ -391,7 +391,7 @@ class PlanTests(TestCase):
         self.assertEqual(len(p.items), 3)
         p.marcar("editar")
         self.assertTrue(p.items[1]["hecho"])
-        self.assertIn("[x] editar", p.texto())
+        self.assertEqual(p.texto().splitlines(), ["[ ] 1. leer", "[x] 2. editar", "[ ] 3. verificar"])
 
     def test_marcar_prioriza_pendiente_sobre_subcadena(self):
         p = self.mod.Plan()
