@@ -2024,7 +2024,11 @@ class ZeraiApp(QObject):
             self._actividad_avatar_manual = False
 
     def _actualizar_icono_avatar(self):
-        ruta = icono_avatar(self.avatar.carpeta_avatar)
+        carpeta = self.avatar.carpeta_avatar
+        preferido = None
+        if carpeta is not None and Path(carpeta).name == "ZeraiMiniVariada":
+            preferido = (self.config or {}).get("icono_variante")
+        ruta = icono_avatar(carpeta, preferido)
         if ruta == getattr(self, "_ruta_icono_avatar", None):
             return
         icono = QIcon(str(ruta))

@@ -643,10 +643,15 @@ class QtCompactoTests(TestCase):
             panel.deleteLater()
 
     def test_ventana_maestra_usa_el_icono_de_zeraime(self):
+        from pathlib import Path
         from PySide6.QtGui import QIcon
         from model.avatar_assets import icono_avatar
 
-        esperado = QIcon(str(icono_avatar(self.z.avatar.carpeta_avatar))).pixmap(32, 32)
+        carpeta = self.z.avatar.carpeta_avatar
+        preferido = None
+        if carpeta is not None and Path(carpeta).name == "ZeraiMiniVariada":
+            preferido = self.z.config.get("icono_variante")
+        esperado = QIcon(str(icono_avatar(carpeta, preferido))).pixmap(32, 32)
         actual = self.z.maestro.windowIcon().pixmap(32, 32)
         self.assertFalse(actual.isNull())
         self.assertEqual(actual.toImage(), esperado.toImage())
@@ -689,7 +694,7 @@ class QtCompactoTests(TestCase):
         from PIL import Image
         from PySide6.QtGui import QIcon
 
-        from model.avatar_assets import INCLUIDO
+        from model.avatar_assets import INCLUIDO, icono_avatar
         from utils.paths_utils import ICONO_APP
         from view_qt.avatar_qt import AvatarQt
 
@@ -701,7 +706,8 @@ class QtCompactoTests(TestCase):
         original = Path(ICONO_APP)
         esperados = {
             "Zerai_Mini": original,
-            "ZeraiMiniVariada": original.with_name("zeraime-variada.ico"),
+            "ZeraiMiniVariada": icono_avatar(INCLUIDO.parent / "ZeraiMiniVariada",
+                                             self.z.config.get("icono_variante")),
             **{nombre: INCLUIDO.parent / nombre / "icono.ico" for nombre in (
                 "ZeraiMiniBlanco", "ZeraiMiniLavanda", "ZeraiMiniNaranja")},
         }

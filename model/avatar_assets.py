@@ -46,12 +46,15 @@ _MANIFIESTOS_ANTERIORES = {
 }
 
 
-def icono_avatar(carpeta):
+def icono_avatar(carpeta, preferido=None):
     predeterminado = Path(ICONO_APP)
     if carpeta is None:
         return predeterminado
     carpeta = Path(carpeta)
-    candidatos = [carpeta / "icono.ico", INCLUIDO.parent / carpeta.name / "icono.ico"]
+    candidatos = []
+    if preferido:
+        candidatos.append(Path(preferido))
+    candidatos += [carpeta / "icono.ico", INCLUIDO.parent / carpeta.name / "icono.ico"]
     if carpeta.name == "ZeraiMiniVariada":
         candidatos.append(predeterminado.with_name("zeraime-variada.ico"))
     return next((icono for icono in candidatos if icono.is_file()), predeterminado)

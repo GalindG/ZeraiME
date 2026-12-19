@@ -335,6 +335,10 @@ def main() -> int:
     config = cargar_configuracion(config["_perfil"])
     config["avatar_activo"] = elegido
     config.pop("avatar_dir", None)
+    if elegido == "ZeraiMiniVariada":
+        config["icono_variante"] = icono
+    else:
+        config.pop("icono_variante", None)
     guardar_configuracion(config)
     print(f"\nListo: abre 'ZeraiME' para iniciar con {NOMBRES_AVATAR.get(elegido, elegido)}.")
     return 0
