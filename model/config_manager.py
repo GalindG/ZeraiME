@@ -149,8 +149,17 @@ def guardar_configuracion(nueva_configuracion: dict, perfil: str = None) -> None
 
     os.makedirs(PERFILES_DIR, exist_ok=True)
     a_guardar = {clave: valor for clave, valor in nueva_configuracion.items() if not clave.startswith("_")}
-    with open(_ruta_perfil(perfil), "w", encoding="utf-8") as archivo:
-        json.dump(a_guardar, archivo, indent=4, ensure_ascii=False)
+    import tempfile
+    temporal = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=PERFILES_DIR,
+                                         delete=False) as archivo:
+            temporal = archivo.name
+            json.dump(a_guardar, archivo, indent=4, ensure_ascii=False)
+        os.replace(temporal, _ruta_perfil(perfil))
+    finally:
+        if temporal and os.path.exists(temporal):
+            os.unlink(temporal)
 
 
 def nombre_perfil_unico(base: str) -> str:

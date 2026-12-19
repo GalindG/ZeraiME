@@ -8,6 +8,8 @@ El fondo Qt es transparente: NO se pinta un rectángulo redondeado propio.
 """
 
 import ctypes
+import os
+import shutil
 import sys
 from ctypes import wintypes
 
@@ -118,14 +120,39 @@ def redondear_region(widget, radio):
         if not hwnd or w < 4 or h < 4:
             return
         r = int(radio * dpr)
-        rgn = ctypes.windll.gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2)
-        ctypes.windll.user32.SetWindowRgn(ctypes.c_void_p(hwnd), rgn, True)
+        crear = ctypes.windll.gdi32.CreateRoundRectRgn
+        crear.restype = ctypes.c_void_p
+        rgn = crear(0, 0, w + 1, h + 1, r * 2, r * 2)
+        if rgn and not ctypes.windll.user32.SetWindowRgn(ctypes.c_void_p(hwnd), ctypes.c_void_p(rgn), True):
+            ctypes.windll.gdi32.DeleteObject(ctypes.c_void_p(rgn))
     except Exception:
         pass
 
 
+def _desenfoque_kwin(widget):
+    """Solicitar blur a KWin en X11. Wayland decide el efecto desde el compositor."""
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtCore import QProcess
+    if QGuiApplication.platformName() != "xcb" or "KDE" not in os.getenv("XDG_CURRENT_DESKTOP", "").upper():
+        return False
+    xprop = shutil.which("xprop")
+    if not xprop:
+        return False
+    wid = int(widget.winId())
+    if wid == getattr(widget, "_kwin_blur_id", None):
+        return True
+    prop = "_KDE_NET_WM_BLUR_BEHIND_REGION"
+    ok, _ = QProcess.startDetached(xprop, ["-id", str(wid), "-f", prop, "32c",
+                                         "-set", prop, "0, 0, 65535, 65535"])
+    if ok:
+        widget._kwin_blur_id = wid
+    return ok
+
+
 def preparar_nativa(widget, claro=True):
     """Acrílico siempre activo + esquinas redondeadas reales (región DWM)."""
+    if sys.platform.startswith("linux"):
+        return _desenfoque_kwin(widget)
     if sys.platform != "win32":
         return False
     hwnd = _hwnd(widget)

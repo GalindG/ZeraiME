@@ -46,8 +46,11 @@ def _ejecutar_qt():
     except Exception:
         pass
     try:
-        from services.ai_agent import registrar_reescritor_busqueda
-        registrar_reescritor_busqueda()
+        from services.web_search import configurar_llm
+        def reescribir(prompt):
+            from services.ai_agent import reescribir_consulta_busqueda
+            return reescribir_consulta_busqueda(prompt)
+        configurar_llm(reescribir)
     except Exception:
         pass
     from PySide6.QtGui import QIcon

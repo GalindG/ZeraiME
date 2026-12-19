@@ -158,13 +158,6 @@ class ZeraiApp(QObject):
         self._atajo_timer.setInterval(200)
         self._atajo_timer.timeout.connect(self._poll_atajo)
         self._atajo_prev = False
-        if sys.platform == "win32":
-            self._atajo_timer.start()
-        else:
-            self._atajo_qt = QShortcut(QKeySequence("Ctrl+Alt+Space"), self.maestro)
-            self._atajo_qt.setContext(Qt.ApplicationShortcut)
-            self._atajo_qt.activated.connect(self._alternar_quick)
-
         self.avatar = AvatarQt()
         if not (self.config.get("avatar_pos") or self.config.get("avatar_posicion")):
             self._ir_inicio()
@@ -181,6 +174,13 @@ class ZeraiApp(QObject):
         self._quick_move_timer.setInterval(160)
         self._quick_move_timer.timeout.connect(self._zerai_junto_quick)
         self.maestro = VentanaAero(self.nombre_tema, tool=False)
+        if sys.platform == "win32":
+            self._atajo_timer.start()
+        else:
+            self._atajo_qt = QShortcut(QKeySequence("Ctrl+Alt+Space"), self.maestro)
+            self._atajo_qt.setContext(Qt.ApplicationShortcut)
+            self._atajo_qt.activated.connect(self._alternar_quick)
+
         self.maestro.setWindowTitle("ZeraiME")
         self.avatar.avatar_cargado.connect(self._actualizar_icono_avatar)
         self._actualizar_icono_avatar()
