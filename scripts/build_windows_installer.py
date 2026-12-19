@@ -15,15 +15,17 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_FILES = (
-    "VERSION", "README.md", "launcher.pyw", "main.py", "main_qt.py", "requirements.txt",
-    "perfil_activo.txt", "zeraime.ico", "zeraime-morado.ico", "zeraime-variada.ico",
+    "VERSION", "LICENSE", "README.md", "launcher.pyw", "main.py", "main_qt.py",
+    "requirements.txt", "crear_acceso_directo.py", "perfil_activo.txt",
+    "zeraime.ico", "zeraime-morado.ico", "zeraime-variada.ico",
+    "zeraime-variada-aero-dark-naranja.ico",
     "docker-compose.yml", "docker-compose.quality.yml", "docker", "model", "resources",
     "services", "utils", "view", "view_qt",
 )
 RUNTIME_DIRS = ("DLLs", "Lib", "include", "libs", "tcl")
 RUNTIME_FILES = (
     "python.exe", "pythonw.exe", "python312.dll", "python3.dll",
-    "vcruntime140.dll", "vcruntime140_1.dll", "LICENSE.txt", "NEWS.txt",
+    "vcruntime140.dll", "vcruntime140_1.dll", "LICENSE.txt",
 )
 
 
@@ -61,17 +63,38 @@ def stage_python(runtime, requirements, prepared_packages):
              str(packages), "-r", str(requirements)], check=True
         )
     else:
-        shutil.copytree(prepared_packages, packages)
+        shutil.copytree(prepared_packages, packages, ignore=shutil.ignore_patterns(".local-browsers"))
+
+    browsers = runtime.parent / "browsers"
+    if prepared_packages is not None:
+        prepared_browsers = (
+            prepared_packages / "playwright" / "driver" / "package" / ".local-browsers"
+        )
+        if prepared_browsers.is_dir():
+            shutil.copytree(prepared_browsers, browsers, ignore=shutil.ignore_patterns(".links"))
+    env = dict(os.environ, PLAYWRIGHT_BROWSERS_PATH=str(browsers))
+    python = str(runtime / "python.exe")
+    subprocess.run([python, "-I", "-m", "playwright", "install", "chromium"],
+                   cwd=requirements.parent, env=env, check=True)
+    links = browsers / ".links"
+    if links.is_dir():
+        for registration in links.iterdir():
+            registration.unlink()
+        links.rmdir()
 
     # Console stubs generated with --target are bound to the build machine's Python.
     scripts = packages / "bin"
     if scripts.is_dir():
         shutil.rmtree(scripts)
     subprocess.run(
-        [str(runtime / "python.exe"), "-I", "-c",
+        [python, "-I", "-c",
          "import PySide6.QtWidgets, tkinter, PIL.Image, pymupdf, langchain, "
-         "pywinauto, faster_whisper, playwright.sync_api"],
-        cwd=requirements.parent, check=True,
+         "pywinauto, faster_whisper, playwright.sync_api; "
+         "assert tkinter.Tcl().eval('info patchlevel'); "
+         "from playwright.sync_api import sync_playwright; "
+         "pw = sync_playwright().start(); browser = pw.chromium.launch(); "
+         "browser.close(); pw.stop()"],
+        cwd=requirements.parent, env=env, check=True,
     )
 
 

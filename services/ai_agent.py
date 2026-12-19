@@ -2793,7 +2793,7 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
     rol = 'codigo' if codigo else 'chat'
     ajustes = obtener_ajustes(config)
     perfil = obtener_config_api(rol) if config.get('modo_api_' + rol) else None
-    if perfil is not None and not api_disponible(perfil):
+    if config.get('modo_api_' + rol) and (not perfil or not api_disponible(perfil)):
         raise ValueError(f'Configura un perfil API válido para {rol} antes de enviar.')
 
     if codigo:
@@ -2873,6 +2873,17 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
     llm = _obtener_llm(modelo, opciones_codigo["temperatura"] if codigo else 0.65, KEEP_ALIVE,
                       opciones_codigo["repeat_penalty"] if codigo else CHAT_PENALIZACION_BASE,
                       max_tokens=salida, num_ctx=ajustes['codigo_ctx' if codigo else 'chat_ctx'])
+    from services.local_model import ClienteLocal
+    if isinstance(llm, ClienteLocal):
+        from services.ollama_launcher import preparar_modelo_para_turno
+        comprobar()
+        preparar_modelo_para_turno(
+            modelo, ajustes["ollama_url"],
+            callback_progreso=(lambda _porcentaje, mensaje: traza_cb(
+                {"tipo": "aviso", "texto": mensaje})) if traza_cb else None,
+            debe_detenerse=lambda: cancelado() or (debe_detenerse and debe_detenerse()),
+        )
+        comprobar()
     if modo == 'constructor':
         from services.confirmaciones import confirmaciones
         if not isinstance(llm, ClienteAPIOnline):

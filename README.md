@@ -1,20 +1,53 @@
+<p align="center">
+  <a href="docs/identidad/zeraime-morado.png"><img src="docs/identidad/zeraime-morado.png" alt="Icono morado de ZeraiME" width="144"></a>
+  &nbsp;
+  <a href="docs/identidad/zeraime-variada-aero-dark-naranja.png"><img src="docs/identidad/zeraime-variada-aero-dark-naranja.png" alt="Icono Aero Dark naranja de ZeraiME" width="144"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/GalindG/ZeraiME/releases/download/v2026.12.13/ZeraiME-2026.12.13-Setup-x64.exe"><strong>⬇ Descargar ZeraiME para Windows (64 bits)</strong></a>
+</p>
+
 # ZeraiME
 
-Asistente de escritorio para Windows con chat local, agente de programación y proveedores API compatibles con Chat Completions de OpenAI. El chat y el código usan modelos y presupuestos separados; los cambios de esta rama no añaden filtros al modelo de chat.
+ZeraiME es un asistente de escritorio para Windows con chat y un agente de programación. Ambos pueden usar modelos locales con Ollama o conectarse a una API compatible con OpenAI. El agente puede controlar la computadora para abrir aplicaciones, interactuar con ventanas y usar el teclado y el ratón.
+
+## ZeraiME en acción
+
+### Chat y agente de programación
+
+El tema Aero Violet muestra la conversación junto a las etapas y la actividad del agente.
+
+<p align="center">
+  <a href="docs/capturas_qt/fase4_chat_panel.png"><img src="docs/capturas_qt/fase4_chat_panel.png" alt="Chat de ZeraiME junto a las etapas de un proyecto de ejemplo y el panel de actividad del agente" width="700"></a>
+</p>
+
+### Personalización
+
+El panel de tema permite cambiar la apariencia y ajustar la transparencia del acrílico.
+
+<p align="center">
+  <a href="docs/capturas_qt/mcp_personalizar_close.png"><img src="docs/capturas_qt/mcp_personalizar_close.png" alt="Selector de tema Aero Violet con un control de transparencia y un botón de tema personalizado" width="300"></a>
+</p>
 
 ## Arranque
 
 ### Instalador de Windows
 
-El instalador de ZeraiME para Windows 10 y 11 de 64 bits incluye Python y las dependencias de escritorio. Se instala para el usuario actual y deja un acceso en el menú Inicio. El instalador agrega Zerai Mini, Blanco, Lavanda, Naranja y Variada a `%APPDATA%\ZeraiME\Avatares` cuando sus carpetas aún no existen. Los avatares quedan disponibles después de desinstalar la aplicación.
+Abre el instalador descargado y, al terminar, inicia **ZeraiME** desde el menú Inicio. El instalador es para Windows 10 y 11 de 64 bits e incluye Python, las dependencias de escritorio, Chromium para las funciones de navegador y los cinco avatares. Puedes crear también un acceso directo en el escritorio durante la instalación.
 
-Para compilar el instalador desde el commit actual, usa CPython 3.12 de 64 bits e Inno Setup:
+- **Con tu API.** Abre **Configuración API**, escribe un nombre para el perfil y agrega la URL base, la clave si tu proveedor la pide y el nombre del modelo. Marca **Chat** o **Código**, guarda el perfil y cambia el selector de **Local** a **API** para ese modo.
+- **Con modelos locales.** Abre o instala [Ollama para Windows](https://ollama.com/download/windows), selecciona **Local** en ZeraiME y envía tu primer mensaje. Si falta el modelo de Chat o Código seleccionado, ZeraiME lo descarga al usar ese modo por primera vez. La descarga necesita internet y espacio en disco.
+
+Los avatares se conservan en `%APPDATA%\ZeraiME\Avatares` después de desinstalar la aplicación.
+
+### Compilar el instalador
+
+Usa CPython 3.12 de 64 bits e Inno Setup. El resultado se genera en `dist\`.
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\build_windows_installer.py --iscc "C:\ruta\a\ISCC.exe"
 ```
-
-El resultado se genera en `dist\`. Chromium se instala aparte para las funciones de navegador con `python.exe -m playwright install chromium`, ejecutado con el Python incluido en `%LOCALAPPDATA%\Programs\ZeraiME\versions\<versión>\python`.
 
 ### Desde el código
 
@@ -27,7 +60,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe main.py
 ```
 
-Ollama se necesita para los roles locales. Descarga explícitamente los modelos elegidos en Ajustes; el arranque y las capturas no descargan modelos ni inician Docker. La interfaz sigue disponible si falla el motor local, para configurar una API o corregir la conexión. Los compiladores, dependencias de cada proyecto, Piston, Docker y visión son opcionales y se habilitan cuando se necesitan.
+Ollama se necesita para los roles locales. La interfaz de Qt descarga el modelo faltante en el primer turno local que lo necesite. La interfaz sigue disponible si falla el motor local, para configurar una API o corregir la conexión. Los compiladores, dependencias de cada proyecto, Piston, Docker y visión son opcionales y se habilitan cuando se necesitan.
 
 Al abrir ZeraiME en Windows, la aplicación prepara OCR en segundo plano. Reutiliza Tesseract si ya está instalado o lo instala mediante WinGet. Descarga los datos faltantes de español, inglés y orientación en `%APPDATA%\ZeraiME\ocr\tessdata`. Si la preparación falla, la aplicación sigue disponible y el menú PDF muestra el motivo al intentar usar OCR.
 

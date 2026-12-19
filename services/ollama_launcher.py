@@ -38,7 +38,15 @@ TABLA_GFX_OVERRIDE = (
 def _resolver_ejecutable_ollama() -> str:
     if os.path.exists(RUTA_OLLAMA_EXE):
         return RUTA_OLLAMA_EXE
-    return shutil.which("ollama") or "ollama"
+    ruta_path = shutil.which("ollama")
+    if ruta_path:
+        return ruta_path
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if local_appdata:
+        ruta_instalada = os.path.join(local_appdata, "Programs", "Ollama", "ollama.exe")
+        if os.path.isfile(ruta_instalada):
+            return ruta_instalada
+    return "ollama"
 
 
 def _listar_gpus_amd() -> list:
@@ -196,16 +204,17 @@ def _iniciar_ollama_en_segundo_plano(ejecutable: str, url_base=None):
         log_file.close()
 
 
-def verificar_modelos_descargados(url_base: str = "http://localhost:11434") -> list:
+def verificar_modelos_descargados(
+        url_base: str = "http://localhost:11434", modelos=MODELOS_REQUERIDOS) -> list:
     try:
         resp = requests.get(f"{url_base}/api/tags", timeout=3)
         resp.raise_for_status()
         modelos_instalados = {m["name"] for m in resp.json().get("models", [])}
     except Exception as e:
         print(f"[ERROR] No se pudo consultar los modelos instalados en Ollama: {e}")
-        return list(MODELOS_REQUERIDOS)
+        return list(modelos)
 
-    faltantes = [m for m in MODELOS_REQUERIDOS if m not in modelos_instalados]
+    faltantes = [m for m in modelos if m not in modelos_instalados]
     if faltantes:
         print(f"[SISTEMA] Modelos faltantes en Ollama: {faltantes}")
     else:
@@ -213,7 +222,8 @@ def verificar_modelos_descargados(url_base: str = "http://localhost:11434") -> l
     return faltantes
 
 
-def descargar_modelo(nombre_modelo: str, url_base: str = "http://localhost:11434", callback_progreso=None) -> bool:
+def descargar_modelo(nombre_modelo: str, url_base: str = "http://localhost:11434",
+                     callback_progreso=None, debe_detenerse=None) -> bool:
     print(f"[SISTEMA] Descargando modelo '{nombre_modelo}'...")
     if callback_progreso:
         callback_progreso(None, f"Descargando '{nombre_modelo}'...")
@@ -228,6 +238,8 @@ def descargar_modelo(nombre_modelo: str, url_base: str = "http://localhost:11434
             resp.raise_for_status()
             ultimo_porcentaje = -1
             for linea in resp.iter_lines():
+                if debe_detenerse and debe_detenerse():
+                    return False
                 if not linea:
                     continue
                 try:
@@ -241,6 +253,8 @@ def descargar_modelo(nombre_modelo: str, url_base: str = "http://localhost:11434
                         callback_progreso(None, f"Error descargando '{nombre_modelo}'")
                     return False
 
+                if datos.get("status") == "success":
+                    break
                 completado = datos.get("completed")
                 total = datos.get("total")
                 if completado and total:
@@ -250,6 +264,8 @@ def descargar_modelo(nombre_modelo: str, url_base: str = "http://localhost:11434
                         print(f"[SISTEMA] '{nombre_modelo}': {porcentaje}%")
                         if callback_progreso:
                             callback_progreso(porcentaje, f"Descargando '{nombre_modelo}'... {porcentaje}%")
+            else:
+                return False
 
         print(f"[SISTEMA] Modelo '{nombre_modelo}' descargado con éxito.")
         if callback_progreso:
@@ -260,6 +276,27 @@ def descargar_modelo(nombre_modelo: str, url_base: str = "http://localhost:11434
         if callback_progreso:
             callback_progreso(None, f"Error descargando '{nombre_modelo}'")
         return False
+
+
+def preparar_modelo_para_turno(nombre, url_base, callback_progreso=None, debe_detenerse=None):
+    """Prepara solamente el modelo necesario para el turno local actual."""
+    if debe_detenerse and debe_detenerse():
+        return
+    estado = asegurar_ollama_activo(callback_progreso=callback_progreso, url_base=url_base)
+    if estado == "no_instalado":
+        raise RuntimeError("Instala Ollama desde https://ollama.com/download/windows "
+                           "y vuelve a enviar el mensaje, o selecciona el modo API.")
+    if estado is not True:
+        raise RuntimeError("No se pudo conectar con Ollama. Comprueba que esté abierto "
+                           "y revisa su URL en los ajustes.")
+    if not verificar_modelos_descargados(url_base, (nombre,)):
+        return
+    if debe_detenerse and debe_detenerse():
+        return
+    exito = descargar_modelo(nombre, url_base, callback_progreso, debe_detenerse)
+    if not exito and not (debe_detenerse and debe_detenerse()):
+        raise RuntimeError(f"No se pudo descargar el modelo local «{nombre}». "
+                           "Revisa la conexión y el espacio disponible y vuelve a intentar.")
 
 
 def asegurar_modelos_descargados(url_base: str = "http://localhost:11434", callback_progreso=None) -> bool:
