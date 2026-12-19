@@ -144,6 +144,10 @@ def guardar_perfil_api(nombre, valores, *, activar=True, roles=None):
         profile = dict(profiles.get(nombre) or {})
         if profile and valores.get("base_url", profile.get("base_url")) != profile.get("base_url"):
             profile = {}
+        if not profile:
+            # Compatibilidad con clientes que solo asignan la URL. Nunca copiar
+            # una credencial ni los parámetros de otro servidor.
+            profile = {key: profiles[active].get(key) for key in ("modelo_chat", "modelo_codigo")}
         profile.update(valores)
         profiles[nombre] = _normalizar(profile)
         if activar:

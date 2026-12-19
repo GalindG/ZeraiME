@@ -1974,9 +1974,9 @@ def invalidar_cache_llm() -> None:
 def _obtener_llm(modelo: str, temperatura: float, tiempo_memoria: str = KEEP_ALIVE,
                  penalizacion_repeticion: float = 1.0, max_tokens: int | None = None,
                  num_ctx: int = 4096, permitir_parrafos: bool = False,
-                 forzar_local: bool = False):
+                 forzar_local: bool = False, rol_explicito=None):
     if not forzar_local:
-        rol_api = _rol_api_para_modelo(modelo)
+        rol_api = rol_explicito or _rol_api_para_modelo(modelo)
         if rol_api:
             api = obtener_config_api(rol_api)
             if api_disponible(api):
@@ -2004,6 +2004,8 @@ def _obtener_llm(modelo: str, temperatura: float, tiempo_memoria: str = KEEP_ALI
                         print(f"[API] Modo API -> {rol_api} "
                               f"(modelo={modelo_api}, base={api['base_url']})")
                     return cliente
+            if rol_explicito or cargar_configuracion().get("modo_motor") == "API":
+                raise ValueError(f"Perfil API no disponible para {rol_api}.")
 
     local_settings = obtener_ajustes()
     if modelo == MODELO_CODIGO and tiempo_memoria == KEEP_ALIVE:
@@ -2037,11 +2039,13 @@ def _obtener_llm(modelo: str, temperatura: float, tiempo_memoria: str = KEEP_ALI
             )
             if max_tokens is not None:
                 kwargs["num_predict"] = max_tokens
-            if modelo == MODELO_CHAT:
+            if modelo == (local_settings.get("modelo_chat") or MODELO_CHAT) and modelo != (local_settings.get("modelo_codigo") or MODELO_CODIGO):
                 kwargs["stop"] = ["\nUsuario:", "\nTú:", "\nTu:"]
             from services.local_model import ClienteLocal
             backend = ChatOllama(**kwargs)
-            llm = ClienteLocal(backend, ChatOllama, kwargs, MODELO_CHAT if modelo == MODELO_CODIGO else MODELO_CODIGO)
+            chat = local_settings.get("modelo_chat") or MODELO_CHAT
+            codigo = local_settings.get("modelo_codigo") or MODELO_CODIGO
+            llm = ClienteLocal(backend, ChatOllama, kwargs, chat if modelo == codigo else codigo)
             _llm_cache[clave] = llm
         return llm
 
@@ -2096,7 +2100,7 @@ def generar_reaccion_autonoma(evento_sistema: str) -> str:
     tono = config.get("tono_respuesta", "").strip() or "neutral"
     llm = _obtener_llm(
         MODELO_CHAT, 0.6, penalizacion_repeticion=1.3,
-        forzar_local=not config.get("api_para_reacciones", False))
+        forzar_local=config.get("modo_motor") != "API" and not config.get("api_para_reacciones", False))
     instruccion_sistema = _construir_instruccion_sistema(nombre, nombre_usuario, personalidad, "", es_tecnico=False, tono=tono)
 
     mensaje_interno = (
@@ -2358,7 +2362,7 @@ def _construir_llm_alterno(llm):
             getattr(llm, "repeat_penalty", 1.1),
             getattr(llm, "num_predict", None),
             getattr(llm, "num_ctx", None) or obtener_ajustes()["codigo_ctx"],
-            False)
+            False, forzar_local=True)
     except Exception as e:
         print(f"[TOOLS] No se pudo construir el LLM alterno: {e}")
         return None
@@ -2869,6 +2873,8 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
             elif isinstance(previo, AIMessage):
                 mensajes.append(AIMessage(content=str(contenido_previo)[:6000]))
     modelo = MODELO_CODIGO if codigo else MODELO_CHAT
+    if not por_api:
+        modelo = ajustes.get("modelo_" + rol) or modelo
     salida = (perfil.get('max_tokens', 8192) if perfil else ajustes['codigo_salida']) if codigo else 400
     if perfil and not codigo:
         from services.api_client import es_deepseek_flash
@@ -2897,7 +2903,7 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
     llm = _obtener_llm(modelo, opciones_codigo["temperatura"] if codigo else 0.65, KEEP_ALIVE,
                       opciones_codigo["repeat_penalty"] if codigo else CHAT_PENALIZACION_BASE,
                       max_tokens=salida, num_ctx=ajustes['codigo_ctx' if codigo else 'chat_ctx'],
-                      forzar_local=not por_api)
+                      forzar_local=not por_api, rol_explicito=rol if por_api else None)
     from services.local_model import ClienteLocal
     if por_api and isinstance(llm, ClienteLocal):
         raise ValueError("No se pudo iniciar el proveedor API configurado.")

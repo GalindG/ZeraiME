@@ -209,7 +209,7 @@ def gate(workspace, archivos=None, mode="fast", tr=None, paso=None,
     docker_listo = disponible and imagen_fresca()
     if disponible and not docker_listo and modo in ("Local", "Híbrido"):
         _avisar(tr, "[calidad] Comprobando imagen de ZeraiME en GHCR…", paso)
-        if quality_image.pull(IMAGEN, _sha_fuente()):
+        if quality_image.pull(IMAGEN, _sha_fuente(), lambda: instalar_imagen(lambda msg: _avisar(tr, msg, paso))):
             _CACHE["imagen"] = 0.0
             docker_listo = imagen_fresca()
     if disponible and not docker_listo:
@@ -219,6 +219,8 @@ def gate(workspace, archivos=None, mode="fast", tr=None, paso=None,
         datos = _ejecutar_contenedor(
             root, files, mode, timeout or (180 if mode == "complete" else 75))
     if datos is None:
+        if docker_listo:
+            _avisar(tr, "[calidad] Falló el contenedor. Comprobación parcial en el equipo.", paso)
         datos = _fallback_host(root, files, mode)
         if not docker_listo:
             _avisar(tr, "[calidad] Gate local aplicado.", paso)

@@ -20,8 +20,8 @@ def source_hash():
     return digest.hexdigest()
 
 
-def pull(image, sha):
-    remote = f"{REGISTRY}:{sha}"
+def pull(image, sha, build):
+    remote = f"{REGISTRY}:src-{sha}"
     with _lock:
         if remote in _attempted:
             return False
@@ -29,5 +29,5 @@ def pull(image, sha):
         for args in (["pull", remote], ["tag", remote, image]):
             r = docker_control.ejecutar_docker(args, timeout=900)
             if not r or r.returncode:
-                return False
+                return build()
         return True

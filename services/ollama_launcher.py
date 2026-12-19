@@ -3,7 +3,6 @@ import requests
 import time
 import os
 import re
-import glob
 import shutil
 import json
 
@@ -14,26 +13,6 @@ MODELOS_REQUERIDOS = (MODELO_CHAT, MODELO_CODIGO)
 RUTA_OLLAMA_EXE = r"C:\Ollama\ollama.exe"
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
-PATRONES_GPU_INTEGRADA = (
-    re.compile(r"AMD Radeon\(TM\) Graphics", re.IGNORECASE),
-    re.compile(r"AMD Radeon Graphics", re.IGNORECASE),
-    re.compile(r"Radeon\s*\(?TM\)?\s*Vega\s*\d+\s*Graphics", re.IGNORECASE),
-    re.compile(r"\b\d{3}M\b", re.IGNORECASE),
-)
-
-TABLA_GFX_OVERRIDE = (
-    (re.compile(r"RX\s*90\d{2}", re.IGNORECASE), None),
-    (re.compile(r"RX\s*7\d{3}", re.IGNORECASE), "11.0.0"),
-    (re.compile(r"RX\s*6[89]00", re.IGNORECASE), None),
-    (re.compile(r"RX\s*6\d{3}", re.IGNORECASE), "10.3.0"),
-    (re.compile(r"RX\s*5[5-7]00", re.IGNORECASE), "10.1.0"),
-    (re.compile(r"Radeon VII", re.IGNORECASE), None),
-    (re.compile(r"Vega\s*(56|64)", re.IGNORECASE), "9.0.0"),
-    (re.compile(r"Instinct MI\d+", re.IGNORECASE), None),
-    (re.compile(r"Radeon Pro W\d+", re.IGNORECASE), None),
-)
-
 
 def _resolver_ejecutable_ollama() -> str:
     if os.path.exists(RUTA_OLLAMA_EXE):
@@ -68,31 +47,6 @@ def detectar_gpus():
 
 def _listar_gpus_amd():
     return [n for n in detectar_gpus() if re.search("amd|radeon", n, re.I)]
-
-
-def _carpeta_rocm(ejecutable: str) -> str:
-    if not os.path.isabs(ejecutable) or not os.path.exists(ejecutable):
-        return ""
-    base = os.path.dirname(ejecutable)
-    candidatos = glob.glob(os.path.join(base, "lib", "ollama", "rocm_v*"))
-    return os.path.basename(candidatos[0]) if candidatos else ""
-
-
-def _config_gpu_amd(ejecutable: str):
-    carpeta_rocm = _carpeta_rocm(ejecutable)
-    if not carpeta_rocm:
-        return None
-
-    for nombre in _listar_gpus_amd():
-        if any(p.search(nombre) for p in PATRONES_GPU_INTEGRADA):
-            continue
-        for patron, override in TABLA_GFX_OVERRIDE:
-            if patron.search(nombre):
-                env = {"OLLAMA_LLM_LIBRARY": carpeta_rocm}
-                if override:
-                    env["HSA_OVERRIDE_GFX_VERSION"] = override
-                return env
-    return None
 
 
 def _iniciar_ollama_en_segundo_plano(ejecutable: str, url_base=None):
@@ -207,6 +161,8 @@ def descargar_modelo(nombre_modelo: str, url_base: str = "http://localhost:11434
 
 def preparar_modelo_para_turno(nombre, url_base, callback_progreso=None, debe_detenerse=None):
     """Prepara solamente el modelo necesario para el turno local actual."""
+    if re.search(r"(?:-|:)cloud(?:$|-)", nombre, re.I):
+        raise ValueError("Selecciona un modelo instalado localmente, sin sufijo cloud.")
     if debe_detenerse and debe_detenerse():
         return
     estado = asegurar_ollama_activo(callback_progreso=callback_progreso, url_base=url_base)

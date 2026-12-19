@@ -1,5 +1,6 @@
 FROM mcr.microsoft.com/playwright:v1.64.1-noble
 
+LABEL org.opencontainers.image.source="https://github.com/GalindG/ZeraiME"
 ENV DEBIAN_FRONTEND=noninteractive
 ENV HOME=/tmp PYTHONPYCACHEPREFIX=/tmp/pycache RUFF_CACHE_DIR=/tmp/ruff
 ENV NODE_PATH=/usr/local/lib/node_modules

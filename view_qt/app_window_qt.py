@@ -158,7 +158,12 @@ class ZeraiApp(QObject):
         self._atajo_timer.setInterval(200)
         self._atajo_timer.timeout.connect(self._poll_atajo)
         self._atajo_prev = False
-        self._atajo_timer.start()
+        if sys.platform == "win32":
+            self._atajo_timer.start()
+        else:
+            self._atajo_qt = QShortcut(QKeySequence("Ctrl+Alt+Space"), self.maestro)
+            self._atajo_qt.setContext(Qt.ApplicationShortcut)
+            self._atajo_qt.activated.connect(self._alternar_quick)
 
         self.avatar = AvatarQt()
         if not (self.config.get("avatar_pos") or self.config.get("avatar_posicion")):
@@ -1235,16 +1240,9 @@ class ZeraiApp(QObject):
         self.ck_constructor_local.setChecked(self._constructor_local_activo())
         self.ck_constructor_local.toggled.connect(self._set_constructor_local)
         p.addWidget(self.ck_constructor_local)
-        from PySide6.QtWidgets import QSpinBox
-        limite = QSpinBox()
-        limite.setRange(0, 20)
-        limite.setPrefix("Híbrido · consultas API por tarea: ")
-        limite.setValue(int((self.config.get("agente") or {}).get("consultas_api", 3)))
-        def guardar_limite(n):
-            self.config.setdefault("agente", {})["consultas_api"] = n
-            guardar_configuracion(self.config)
-        limite.valueChanged.connect(guardar_limite)
-        p.addWidget(limite)
+        recursos = M.BotonGel("Modelos y recursos…", M.tok(self.nombre_tema)["tab"])
+        recursos.clicked.connect(self._abrir_recursos)
+        p.addWidget(recursos)
         self.ck_avanzadas_local = QCheckBox("Herramientas avanzadas en modo local")
         self.ck_avanzadas_local.setToolTip(
             "Internet, documentos, conversión y Office con modelo local. "
@@ -1494,6 +1492,16 @@ class ZeraiApp(QObject):
         if pulsado and not self._atajo_prev:
             self._alternar_quick()
         self._atajo_prev = pulsado
+
+    def _abrir_recursos(self):
+        from view_qt.engine_settings import Recursos
+        dlg = Recursos(self.config, self.personalizar)
+        self._ejecutar_dialogo(dlg)
+        if dlg.result():
+            self.config.setdefault("agente", {}).update(dlg.valores())
+            guardar_configuracion(self.config)
+            from services.ai_agent import invalidar_cache_llm
+            invalidar_cache_llm()
 
     def _abrir_config_api(self):
         from view_qt.api_settings_qt import DialogoApiQt
@@ -1918,7 +1926,9 @@ class ZeraiApp(QObject):
             webbrowser.open("https://www.google.com")
         elif kind == "archivos":
             import os
-            os.startfile(os.path.expanduser("~/Downloads"))
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+            QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.expanduser("~/Downloads")))
         elif kind == "pantalla":
             control_equipo._h_control_sistema({"accion": "pantalla"})
         elif kind == "herramientas":

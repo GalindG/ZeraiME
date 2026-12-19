@@ -241,7 +241,9 @@ class PanelAgenteQt(QWidget):
             p = Path(ruta)
             if not p.is_absolute():
                 p = Path(ruta_base()) / p
-            os.startfile(str(p))
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
         except Exception:
             pass
 

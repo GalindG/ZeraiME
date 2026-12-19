@@ -18,8 +18,8 @@ jobs:
       QT_QPA_PLATFORM: offscreen
       PYTHONUTF8: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - if: runner.os == 'Linux'
@@ -34,11 +34,11 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Construir y verificar el contenedor
         run: |
           sha=$(python -c 'from services.quality_image import source_hash; print(source_hash())')
-          image=ghcr.io/galindg/zeraime-quality:$sha
+          image=ghcr.io/galindg/zeraime-quality:src-$sha
           echo "IMAGE=$image" >> "$GITHUB_ENV"
           docker build --label "zeraime.source_sha=$sha" -t "$image" docker/quality-gate
           mkdir -p "$RUNNER_TEMP/fixture"

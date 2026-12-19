@@ -144,10 +144,17 @@ class ClienteAPIOnline:
             return ErrorContexto(mensaje, response.status_code)
         return ErrorAPI(mensaje, response.status_code)
 
+    def _post(self, *args, **kwargs):
+        from services.run_context import actual
+        run = actual()
+        if run and not run.reservar_api():
+            raise ErrorAPI("Este modo o el límite de la tarea impide otra petición API.", 403)
+        return self._sesion.post(*args, **kwargs)
+
     def _solicitar(self, cuerpo, *, stream=False):
         opciones = {"stream": True} if stream else {}
         cabeceras = self._cabeceras()
-        respuesta = self._sesion.post(self._url(), headers=cabeceras, json=cuerpo,
+        respuesta = self._post(self._url(), headers=cabeceras, json=cuerpo,
                                        timeout=self.timeout, **opciones)
         if respuesta.status_code not in (400, 422):
             return respuesta
@@ -160,7 +167,7 @@ class ClienteAPIOnline:
             return respuesta
         respuesta.close()
         filtrado = {clave: valor for clave, valor in cuerpo.items() if clave not in quitar}
-        return self._sesion.post(self._url(), headers=cabeceras, json=filtrado,
+        return self._post(self._url(), headers=cabeceras, json=filtrado,
                                  timeout=self.timeout, **opciones)
 
     def invoke(self, mensajes, *, parametros_peticion=None):
@@ -244,7 +251,9 @@ class ClienteAPIOnline:
 
         if stopped():
             return ResultadoGeneracion(estado="cancelado")
-        threading.Thread(target=read, daemon=True, name="zeraime-api-stream").start()
+        from contextvars import copy_context
+        ctx = copy_context()
+        threading.Thread(target=ctx.run, args=(read,), daemon=True, name="zeraime-api-stream").start()
         text, reasoning, calls, usage = [], [], {}, {}
         reason, error, finished, state = None, "", False, None
         while True:

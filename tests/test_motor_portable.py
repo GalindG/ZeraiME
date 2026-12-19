@@ -1,9 +1,8 @@
-import io
 import os
 from pathlib import Path
 import tempfile
 from unittest import TestCase
-from unittest.mock import patch, Mock
+from unittest.mock import patch
 
 from model import provider_config as pc
 from services import quality_gate, ollama_launcher, ollama_runtime
@@ -24,6 +23,19 @@ class MotorPortableTests(TestCase):
                 quality_gate.docker_control, "docker_disponible", side_effect=AssertionError), patch.object(
                 quality_gate, "_fallback_host", return_value={"ok": True, "pasos": []}):
             self.assertTrue(quality_gate.gate(".")["ok"])
+
+    def test_presupuesto_incluye_reintentos(self):
+        from services.api_client import ClienteAPIOnline, ErrorAPI
+        cliente = ClienteAPIOnline("", "https://example.invalid", "test")
+        with patch.object(cliente._sesion, "post") as send:
+            with usar(RunContext("h", ".", '{"modo_motor":"Híbrido","agente":{"consultas_api":1}}')):
+                cliente._post("https://example.invalid")
+                with self.assertRaises(ErrorAPI):
+                    cliente._post("https://example.invalid")
+            with usar(RunContext("l", ".", '{"modo_motor":"Local"}')):
+                with self.assertRaises(ErrorAPI):
+                    cliente._post("https://example.invalid")
+            self.assertEqual(send.call_count, 1)
 
     def test_clave_de_entorno_solo_para_openai(self):
         with patch.dict(os.environ, OPENAI_API_KEY="prueba"):

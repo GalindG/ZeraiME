@@ -662,7 +662,7 @@ class AcceptanceRegressions(TestCase):
 
     def test_owned_ollama_does_not_inherit_an_unbounded_prompt_archive(self):
         from services import ollama_launcher as launcher
-        with patch.object(launcher, '_config_gpu_amd', return_value=None), patch.object(
+        with patch.object(launcher, 'detectar_gpus', return_value=[]), patch.object(
             launcher.subprocess, 'Popen'
         ) as start:
             launcher._iniciar_ollama_en_segundo_plano('ollama', 'http://127.0.0.1:11435')

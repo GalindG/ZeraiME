@@ -21,6 +21,25 @@ class RunContext:
     started: float = field(default_factory=time.time)
     cancel_event: threading.Event = field(default_factory=threading.Event, compare=False)
     pregunta_cb: object = field(default=None, compare=False)
+    _api_lock: object = field(default_factory=threading.Lock, compare=False, repr=False)
+    _api_usadas: list = field(default_factory=list, compare=False, repr=False)
+
+    def reservar_api(self):
+        """Una reserva por POST, incluidos reintentos y continuaciones."""
+        cfg = self.config
+        modo = cfg.get("modo_motor")
+        if modo == "Local":
+            return False
+        if modo not in ("Híbrido", "API"):
+            return True
+        ajustes = cfg.get("agente") or {}
+        limite = (ajustes.get("consultas_api", 3) if modo == "Híbrido"
+                  else ajustes.get("limite_api", 200))
+        with self._api_lock:
+            if len(self._api_usadas) >= int(limite):
+                return False
+            self._api_usadas.append(time.monotonic())
+        return True
 
     @classmethod
     def crear(cls, session_id, workspace, config, pregunta_cb=None):

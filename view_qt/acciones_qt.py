@@ -471,7 +471,9 @@ class DialogoDocumento(_DialogoBase):
     def _abrir(self):
         ruta = Path(self.ruta.text())
         if ruta.exists():
-            os.startfile(str(ruta))
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(ruta)))
 
     def _mostrar_resultado(self, texto):
         super()._mostrar_resultado(texto)

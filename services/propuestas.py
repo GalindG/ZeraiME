@@ -14,11 +14,14 @@ def proponer_json(run, solicitud, esquema):
     with usar(run):
         if run.config.get("modo_api_codigo") and not api_disponible(obtener_config_api("codigo")):
             raise ValueError("Configura el perfil API de código para esta acción.")
-        llm = _obtener_llm(MODELO_CODIGO, 0, max_tokens=900, num_ctx=4096)
+        api = run.config.get("modo_api_codigo")
+        modelo = (run.config.get("agente") or {}).get("modelo_codigo") or MODELO_CODIGO
+        llm = _obtener_llm(modelo, 0, max_tokens=900, num_ctx=4096, forzar_local=not api,
+                           rol_explicito="codigo" if api else None)
         from services.local_model import ClienteLocal
         if isinstance(llm, ClienteLocal):
             from services.ollama_launcher import preparar_modelo_para_turno
-            preparar_modelo_para_turno(MODELO_CODIGO, llm.kwargs["base_url"],
+            preparar_modelo_para_turno(modelo, llm.kwargs["base_url"],
                                         debe_detenerse=run.cancel_event.is_set)
             llm = llm.con_formato("json")
         mensajes = [
