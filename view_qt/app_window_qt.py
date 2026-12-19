@@ -197,7 +197,7 @@ class ZeraiApp(QObject):
         self.o_min.setFixedSize(21, 21)
         self.o_min.setCursor(Qt.PointingHandCursor)
         self.o_min.setStyleSheet(
-            "QPushButton{color:#ffffff;background:transparent;border:none;"
+            "QPushButton{background:transparent;border:none;"
             "font-size:15px;font-weight:bold;}"
             "QPushButton:hover{background:rgba(255,255,255,45);border-radius:10px;}")
         self.o_min.setToolTip("Minimizar maestro")
@@ -1203,6 +1203,8 @@ class ZeraiApp(QObject):
     def _construir_personalizar(self):
         self.personalizar = VentanaAero(self.nombre_tema)
         p = self.personalizar.raiz
+        p.setContentsMargins(15, 13, 15, 15)
+        p.setSpacing(7)
         cab = QHBoxLayout()
         cab.addWidget(M.titulo_glow("Tema", 13), 1)
         cerrar = QPushButton("✕")
@@ -1211,7 +1213,7 @@ class ZeraiApp(QObject):
         cerrar.setToolTip("Cerrar ajustes")
         cerrar.setAccessibleName("Cerrar ajustes")
         cerrar.setStyleSheet(
-            "QPushButton{color:#ffffff;background:transparent;border:none;"
+            "QPushButton{background:transparent;border:none;"
             "font-size:16px;font-weight:bold;}"
             "QPushButton:hover{background:rgba(255,255,255,45);border-radius:11px;}")
         cerrar.clicked.connect(self.personalizar.hide)
@@ -1263,6 +1265,9 @@ class ZeraiApp(QObject):
         b_tabs = M.BotonGel("Mover pestañas…", M.tok(self.nombre_tema)["tab"])
         b_tabs.clicked.connect(self._abrir_editor_pestanas)
         p.addWidget(b_tabs)
+        for btn in self.personalizar.findChildren(M.BotonGel):
+            btn.setFixedHeight(31)
+            btn._size = 12
         self.personalizar.adjustSize()
         scr = QGuiApplication.primaryScreen().availableGeometry()
         self.personalizar.move(scr.center().x() - self.personalizar.width() // 2, scr.y() + 85)
@@ -1890,7 +1895,16 @@ class ZeraiApp(QObject):
         dialogo.raise_()
         dialogo.activateWindow()
         QTimer.singleShot(0, lambda: (dialogo.raise_(), dialogo.activateWindow()))
-        dialogo.exec()
+        try:
+            dialogo.exec()
+        finally:
+            if dialogo in self._ventanas_seguidas:
+                self._ventanas_seguidas.remove(dialogo)
+                dialogo.removeEventFilter(self)
+            if self._ventana_secundaria is dialogo:
+                self._ventana_secundaria = None
+                self._seg_timer.stop()
+            dialogo.deleteLater()
 
     def _zerai_junto_quick(self, *, al_llegar=None):
         if self.quick.isVisible() and not self._quick_fijo:
@@ -2351,6 +2365,10 @@ class ZeraiApp(QObject):
             return
         self.nombre_tema = nombre
         self.config["tema_interfaz"] = nombre
+        if self.combo_tema.currentText() != nombre:
+            from PySide6.QtCore import QSignalBlocker
+            with QSignalBlocker(self.combo_tema):
+                self.combo_tema.setCurrentText(nombre)
         guardar_configuracion(self.config)
         M.set_tema(nombre)
         QApplication.instance().setStyleSheet(M.qss(nombre))

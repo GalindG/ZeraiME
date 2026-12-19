@@ -2509,24 +2509,14 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
         force_action = agent_turn and any(m.get('role') == 'system'
             and str(m.get('content', '')).startswith(_CONTROL_PROGRESO) for m in msgs[last_action + 1:])
         if agent_turn and not es_api and es_tecnico and ruta.delegar(force_action):
-            # Un solo paso remoto. El bucle local conserva permisos y validación.
-            remoto = _obtener_llm(MODELO_CODIGO, 0.2, max_tokens=min(4096, output))
-            if isinstance(remoto, ClienteAPIOnline):
-                if traza_cb:
-                    traza_cb({"tipo": "aviso", "texto": f"Híbrido · API para {'desbloquear' if force_action else 'planificar'} · quedan {ruta.restantes}"})
-                from services.local_actions import ACCIONES_NUCLEO, ACCIONES_DE_PROGRESO
-                permitidas = (ACCIONES_DE_PROGRESO if force_action else ACCIONES_NUCLEO) - {restringida}
-                instrucciones = _prompt_tools(es_api=False, guiado=False, solo=permitidas)
-                contexto = [dict(m, content=instrucciones) if m.get("content") == prompt_tools else m for m in msgs]
-                contexto = preparar_contexto(contexto, min(16384, remoto.context_window),
-                                             remoto.max_tokens, objetivo=objetivo_contextual)
-                try:
-                    with _generacion_lock:
-                        return _invocar_con_stream(remoto, contexto, lambda _: None, debe_detenerse=debe_detenerse)
-                except ErrorAPI:
-                    ruta.restantes = 0
-                    if traza_cb:
-                        traza_cb({"tipo": "aviso", "texto": "API no disponible. Continúo en local."})
+            def consultar(remoto, mensajes):
+                with _generacion_lock:
+                    return _invocar_con_stream(remoto, mensajes, lambda _: None,
+                                               debe_detenerse=debe_detenerse)
+            respuesta = ruta.consultar(msgs, prompt_tools, force_action, restringida, output,
+                                       _obtener_llm, _prompt_tools, consultar, traza_cb)
+            if respuesta is not None:
+                return respuesta
         if force_action and es_api and llm_turno.tools:
             llm_turno = llm_turno.con_tools([t for t in llm_turno.tools if t["function"]["name"] not in _TOOLS_LECTURA])
         autorizadas = None

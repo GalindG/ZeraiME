@@ -59,7 +59,7 @@ class LoopGuard:
 
     def observar(self, paso, acciones, progreso=False, construccion=False):
         # Reintentar la misma creación no justifica consumir todo el presupuesto.
-        lote = tuple(a.firma for a in acciones)
+        lote = tuple(json.dumps(a.argumentos, sort_keys=True, default=str) for a in acciones if a.nombre == "crear")
         if not progreso and lote and all(a.nombre == "crear" for a in acciones):
             if lote == getattr(self, "_creacion", None):
                 self._repetidas += 1

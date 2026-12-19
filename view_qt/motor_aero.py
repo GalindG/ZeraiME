@@ -14,7 +14,9 @@ from PySide6.QtGui import (QPainter, QColor, QLinearGradient, QRadialGradient,
                            QPen, QFont, QFontMetrics, QPainterPath, QPolygonF, QCursor)
 from PySide6.QtWidgets import QWidget, QPushButton, QToolTip
 
-RADIO_VENTANA = 14
+from view_qt.cristal import borde, lente
+
+RADIO_VENTANA = 16
 
 TEMAS = {
     "Frutiger Aero": dict(
@@ -67,37 +69,14 @@ def flare(p, x, y, s, color="#ffffff"):
 
 
 def orb_paint(p, rect, color, estado="normal"):
-    base = _c(color)
-    if estado == "hover":
-        base = base.lighter(115)
-    elif estado == "pressed":
-        base = base.darker(115)
-    p.save()
-    p.setPen(Qt.NoPen)
-    g = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-    g.setColorAt(0, base.lighter(170))
-    g.setColorAt(0.45, base)
-    g.setColorAt(1, base.darker(180))
-    p.setBrush(g)
-    p.drawEllipse(rect)
-    hl = QRadialGradient(rect.center().x() - rect.width() * 0.15,
-                         rect.y() + rect.height() * 0.22, rect.width() * 0.5)
-    hl.setColorAt(0, QColor(255, 255, 255, 220))
-    hl.setColorAt(0.5, QColor(255, 255, 255, 60))
-    hl.setColorAt(1, QColor(255, 255, 255, 0))
-    p.setBrush(hl)
-    p.drawEllipse(rect)
-    p.setPen(QPen(base.darker(200), 1))
-    p.setBrush(Qt.NoBrush)
-    p.drawEllipse(rect.adjusted(0.5, 0.5, -0.5, -0.5))
-    p.setPen(QPen(QColor(255, 255, 255, 120), 1))
-    p.drawEllipse(rect.adjusted(1.5, 1.5, -1.5, -1.5))
-    p.restore()
+    lente(p, rect, color, actual()["claro"], estado)
 
 
 def icon(p, kind, cx, cy, s, color="#ffffff"):
     p.save()
     p.setPen(Qt.NoPen)
+    if color == "#ffffff" and actual()["claro"]:
+        color = "#112438"
     p.setBrush(_c(color))
     pen = QPen(_c(color), max(1.5, s * 0.16))
     if kind == "mic":
@@ -167,37 +146,16 @@ def icon(p, kind, cx, cy, s, color="#ffffff"):
 
 
 def pill_paint(p, rect, a, b, texto, estado="normal", size=11):
-    top, bot = _c(a), _c(b)
-    if estado == "hover":
-        top, bot = top.lighter(112), bot.lighter(112)
-    elif estado == "pressed":
-        top, bot = bot, top
+    tema = actual()
+    claro = tema["claro"]
+    base = QColor(*material(tema))
     p.save()
-    p.setPen(Qt.NoPen)
-    g = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-    g.setColorAt(0, top.lighter(140))
-    g.setColorAt(0.5, top)
-    g.setColorAt(0.52, bot)
-    g.setColorAt(1, bot.darker(120))
-    p.setBrush(g)
-    r = rect.height() / 2
-    p.drawRoundedRect(rect, r, r)
-    cap = QRectF(rect.x() + 2, rect.y() + 1, rect.width() - 4, rect.height() * 0.45)
-    cg = QLinearGradient(cap.topLeft(), cap.bottomLeft())
-    cg.setColorAt(0, QColor(255, 255, 255, 170))
-    cg.setColorAt(1, QColor(255, 255, 255, 20))
-    p.setBrush(cg)
-    p.drawRoundedRect(cap, r, r)
-    p.setPen(QPen(bot.darker(180), 1))
-    p.setBrush(Qt.NoBrush)
-    p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), r, r)
-    p.setPen(QColor(0, 0, 0, 90))
-    fuente = QFont("Segoe UI")
-    fuente.setBold(True)
+    lente(p, rect, b, claro, estado)
+    fuente = QFont()
+    fuente.setWeight(QFont.DemiBold)
     fuente.setPixelSize(size)
     p.setFont(fuente)
-    p.drawText(rect.adjusted(0, 1, 0, 1), Qt.AlignCenter, texto)
-    p.setPen(QColor("#ffffff"))
+    p.setPen(QColor(contraste(base, tema["texto"])))
     p.drawText(rect, Qt.AlignCenter, texto)
     p.restore()
 
@@ -293,7 +251,7 @@ def glass_panel(p, rect, t, radio=RADIO_VENTANA, vidrio=None, transparencia=.5):
     p.save()
     p.setRenderHint(QPainter.Antialiasing)
     v = vidrio or material(t)
-    alpha = round(240 - 105 * max(0, min(transparencia, 1)))
+    alpha = round(228 - 128 * max(0, min(transparencia, 1)))
     g = QLinearGradient(rect.topLeft(), rect.bottomLeft())
     g.setColorAt(0, QColor(*v, alpha))
     g.setColorAt(0.5, QColor(*v, alpha - 20))
@@ -302,8 +260,8 @@ def glass_panel(p, rect, t, radio=RADIO_VENTANA, vidrio=None, transparencia=.5):
     p.setBrush(g)
     p.drawRoundedRect(rect, radio, radio)
     luz = QRadialGradient(rect.topRight(), max(rect.width(), rect.height()) * .82)
-    luz.setColorAt(0, _c(t["tab"], 72))
-    luz.setColorAt(.52, _c(t["tab"], 21))
+    luz.setColorAt(0, _c(t["tab"], 49))
+    luz.setColorAt(.52, _c(t["tab"], 14))
     luz.setColorAt(1, _c(t["tab"], 0))
     p.setBrush(luz)
     p.drawRoundedRect(rect, radio, radio)
@@ -317,13 +275,7 @@ def glass_panel(p, rect, t, radio=RADIO_VENTANA, vidrio=None, transparencia=.5):
     p.setBrush(rg)
     p.drawEllipse(ell)
     p.setClipping(False)
-    p.setBrush(Qt.NoBrush)
-    p.setPen(QPen(_c(t["borde_ext"], 178), 1))
-    p.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radio, radio)
-    p.setPen(QPen(_c(t["borde_int"], 70), 1))
-    p.drawRoundedRect(rect.adjusted(1.5, 1.5, -1.5, -1.5), radio - 1, radio - 1)
-    p.setPen(QPen(QColor(255, 255, 255, 102), 1))
-    p.drawLine(QPointF(rect.x() + radio, rect.y() + 2), QPointF(rect.right() - radio, rect.y() + 2))
+    borde(p, rect.adjusted(.6, .6, -.6, -.6), radio, t["tab"], .85)
     p.restore()
 
 
@@ -363,9 +315,9 @@ class TabLateral(QWidget):
         if self._horizontal:
             body = QRectF(0, 1, w, h + 10)
             g = QLinearGradient(body.topLeft(), body.bottomLeft())
-            g.setColorAt(0, _c(t["tab_hi"], 235))
-            g.setColorAt(0.5, _c(t["tab"], 210))
-            g.setColorAt(1, _c(t["tab_lo"], 235))
+            g.setColorAt(0, _c(t["tab_hi"], 115))
+            g.setColorAt(0.5, QColor(*material(t), 205))
+            g.setColorAt(1, QColor(*material(t), 170))
             p.setPen(Qt.NoPen)
             p.setBrush(g)
             p.drawRoundedRect(body, 14, 14)
@@ -379,7 +331,7 @@ class TabLateral(QWidget):
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(body.adjusted(0.5, 0.5, -0.5, -0.5), 14, 14)
             icon(p, "chat", 20, 14, 13)
-            p.setPen(_c(t.get("tab_texto", t["texto"])))
+            p.setPen(_c(contraste(QColor(*material(t)), t["texto"])))
             fuente = QFont("Segoe UI")
             fuente.setBold(True)
             fuente.setPixelSize(11)
@@ -391,9 +343,9 @@ class TabLateral(QWidget):
         izq = self._lado == "left"
         body = QRectF(-8 if izq else 3, 1, w + 5, h - 2)
         g = QLinearGradient(body.left(), 0, body.right(), 0)
-        g.setColorAt(0, _c(t["tab_hi"], 230))
-        g.setColorAt(0.5, _c(t["tab"], 200))
-        g.setColorAt(1, _c(t["tab_lo"], 230))
+        g.setColorAt(0, _c(t["tab_hi"], 115))
+        g.setColorAt(0.5, QColor(*material(t), 205))
+        g.setColorAt(1, QColor(*material(t), 170))
         p.setPen(Qt.NoPen)
         p.setBrush(g)
         p.drawRoundedRect(body, 9, 9)
@@ -405,7 +357,7 @@ class TabLateral(QWidget):
         p.save()
         p.translate(centro, h / 2)
         p.rotate(-90 if izq else 90)
-        p.setPen(_c(t.get("tab_texto", t["texto"])))
+        p.setPen(_c(contraste(QColor(*material(t)), t["texto"])))
         fuente = QFont("Segoe UI")
         fuente.setBold(True)
         fuente.setPixelSize(11)
@@ -452,9 +404,9 @@ class TabInferior(QWidget):
             izq = self._lado == "left"
             body = QRectF(-8 if izq else 3, 1, w + 5, h - 2)
             g = QLinearGradient(body.left(), 0, body.right(), 0)
-            g.setColorAt(0, _c(t["tab_hi"], 230))
-            g.setColorAt(0.5, _c(t["tab"], 200))
-            g.setColorAt(1, _c(t["tab_lo"], 230))
+            g.setColorAt(0, _c(t["tab_hi"], 115))
+            g.setColorAt(0.5, QColor(*material(t), 205))
+            g.setColorAt(1, QColor(*material(t), 170))
             p.setPen(Qt.NoPen)
             p.setBrush(g)
             p.drawRoundedRect(body, 9, 9)
@@ -466,7 +418,7 @@ class TabInferior(QWidget):
             p.save()
             p.translate(centro, h / 2)
             p.rotate(-90 if izq else 90)
-            p.setPen(_c(t.get("tab_texto", t["texto"])))
+            p.setPen(_c(contraste(QColor(*material(t)), t["texto"])))
             fuente = QFont("Segoe UI")
             fuente.setBold(True)
             fuente.setPixelSize(11)
@@ -479,9 +431,9 @@ class TabInferior(QWidget):
             return
         body = QRectF(0, 1, w, h + 10)
         g = QLinearGradient(body.topLeft(), body.bottomLeft())
-        g.setColorAt(0, _c(t["tab_hi"], 235))
-        g.setColorAt(0.5, _c(t["tab"], 210))
-        g.setColorAt(1, _c(t["tab_lo"], 235))
+        g.setColorAt(0, _c(t["tab_hi"], 115))
+        g.setColorAt(0.5, QColor(*material(t), 205))
+        g.setColorAt(1, QColor(*material(t), 170))
         p.setPen(Qt.NoPen)
         p.setBrush(g)
         p.drawRoundedRect(body, 14, 14)
@@ -495,7 +447,7 @@ class TabInferior(QWidget):
         p.setBrush(Qt.NoBrush)
         p.drawRoundedRect(body.adjusted(0.5, 0.5, -0.5, -0.5), 14, 14)
         icon(p, "chat", 20, 14, 13)
-        p.setPen(_c(t.get("tab_texto", t["texto"])))
+        p.setPen(_c(contraste(QColor(*material(t)), t["texto"])))
         fuente = QFont("Segoe UI")
         fuente.setBold(True)
         fuente.setPixelSize(11)
@@ -529,7 +481,7 @@ class BotonGel(Pill):
 def titulo_glow(texto, size=12):
     from PySide6.QtWidgets import QLabel, QGraphicsDropShadowEffect
     l = QLabel(texto)
-    l.setStyleSheet(f"font-size:{size}px;font-weight:bold;background:transparent;color:{actual()['texto']};")
+    l.setStyleSheet(f"font-size:{size}px;font-weight:bold;background:transparent;")
     ef = QGraphicsDropShadowEffect(l)
     ef.setBlurRadius(6)
     ef.setOffset(0, 0)
@@ -560,8 +512,10 @@ def qss(nombre):
     fondo_ed = "rgba(255,255,255,190)" if claro else "rgba(12,14,20,155)"
     texto = contraste(QColor(*material(t)), t["texto"])
     seleccion = contraste(t["tab"], t["tab_texto"])
+    from PySide6.QtGui import QFontDatabase
+    familia = QFontDatabase.systemFont(QFontDatabase.GeneralFont).family()
     return f"""
-    QWidget {{ color:{texto}; font-family:'Segoe UI'; font-size:11px; background:transparent; }}
+    QWidget {{ color:{texto}; font-family:'{familia}'; font-size:11px; background:transparent; }}
     QDialog {{ background:{QColor(*material(t)).name()}; }}
     QLabel {{ background:transparent; color:{texto}; font-size:11px; }}
     QLineEdit, QTextEdit, QPlainTextEdit, QComboBox {{
@@ -593,5 +547,8 @@ def qss(nombre):
     QScrollBar::handle:horizontal {{ background:{t['borde_ext']}; border-radius:3px; min-width:24px; }}
     QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width:0; }}
     QCheckBox, QRadioButton {{ color:{texto}; background:transparent; }}
+    QCheckBox::indicator {{ width:13px; height:13px; border-radius:6px;
+        border:1px solid {t['borde_ext']}; background:rgba(127,127,127,45); }}
+    QCheckBox::indicator:checked {{ background:{t['tab']}; border:2px solid {texto}; }}
     QToolTip {{ background:#101820; color:#ffffff; border:1px solid #7fc8ff; padding:4px 7px; font-size:11px; }}
     """

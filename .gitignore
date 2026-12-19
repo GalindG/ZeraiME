@@ -20,3 +20,7 @@ appdata/
 *secret*
 claves/
 config_modelos.json
+
+# Estado de ejecución y preferencias del IDE
+/cache/
+/.idea/

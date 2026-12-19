@@ -13,7 +13,7 @@ _attempted = set()
 def source_hash():
     root = Path(__file__).resolve().parents[1] / "docker" / "quality-gate"
     digest = hashlib.sha256()
-    for path in sorted(root.iterdir()):
+    for path in sorted(root.iterdir(), key=lambda p: p.name):
         if path.name == "Dockerfile" or path.suffix in {".js", ".py", ".json"}:
             digest.update(path.name.encode() + b"\0")
             digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
