@@ -107,7 +107,8 @@ def _fallback_host(root, files, mode):
         ext = p.suffix.lower()
         if ext == ".py":
             r = subprocess.run(
-                [sys.executable, "-m", "py_compile", str(p)],
+                [sys.executable, "-I", "-S", "-c",
+                 "import sys; p=sys.argv[1]; compile(open(p,'rb').read(), p, 'exec')", str(p)],
                 capture_output=True, text=True, encoding="utf-8",
                 errors="replace", timeout=30,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

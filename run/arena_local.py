@@ -87,20 +87,39 @@ def run(base, case, client, timeout):
               "Sin terminal, red ni instalaciones. "
               "Solo modifica los archivos solicitados. Usa Python 3.12 y la biblioteca estándar.")
     args = command(client, prompt, env)
+    import psutil
     start = time.monotonic()
+    peak = 0
+    memory_stop = False
     with (folder / "output.log").open("wb") as log:
         with subprocess.Popen(args, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=log,
                               stderr=subprocess.STDOUT, start_new_session=os.name != "nt") as proc:
-            try:
-                status = proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
+            process = psutil.Process(proc.pid)
+            while proc.poll() is None:
+                try:
+                    rss = process.memory_info().rss
+                    peak = max(peak, rss)
+                    if rss > 8 * 1024**3 and psutil.virtual_memory().available < 2200000 * 1024:
+                        memory_stop = True
+                        break
+                except psutil.Error:
+                    pass
+                remaining = timeout - (time.monotonic() - start)
+                if remaining <= 0:
+                    break
+                try:
+                    proc.wait(timeout=min(remaining, 0.5))
+                except subprocess.TimeoutExpired:
+                    continue
+            status = proc.poll()
+            if status is None:
                 if os.name == "nt":
                     subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], check=False)
                 else:
                     import signal
                     os.killpg(proc.pid, signal.SIGKILL)
-                status = "timeout"
-    result = dict(case=case, client=client, model=MODEL, status=status,
+                status = "memory" if memory_stop else "timeout"
+    result = dict(case=case, client=client, model=MODEL, status=status, peak_rss_bytes=peak,
                   seconds=round(time.monotonic()-start, 1), files=sorted(p.name for p in work.iterdir()))
     (folder / "result.json").write_text(json.dumps(result), encoding="utf8")
     print(result, flush=True)
@@ -116,6 +135,11 @@ if __name__ == "__main__":
     if args.worker:
         local(args.worker)
     else:
+        import requests
+        response = requests.get(HOST + "/api/tags", timeout=5, allow_redirects=False)
+        response.raise_for_status()
+        if MODEL not in {item["name"] for item in response.json()["models"]}:
+            parser.error(f"Se requiere {MODEL} instalado en {HOST}")
         base = Path(tempfile.mkdtemp(prefix="zeraime-arena-"))
         print(base, flush=True)
         for index, case in enumerate(args.cases):

@@ -30,6 +30,10 @@ def esquema(permitidas=None):
         if permitidas is not None and tool.nombre not in permitidas:
             continue
         params = compact(tool.esquema_json()['function']['parameters'])
+        if tool.nombre == 'leer':
+            # En la gramática local basta un par de enteros. Los modelos pequeños
+            # copiaban literalmente la notación de rango del catálogo.
+            params['properties'].pop('lineas', None)
         params['additionalProperties'] = False
         alternatives = params.pop('anyOf', None)
         if alternatives:

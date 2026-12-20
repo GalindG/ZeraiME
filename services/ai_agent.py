@@ -2271,7 +2271,7 @@ _PROTOCOLO_TEXTO = (
 )
 
 
-def _prompt_tools(es_api=False, guiado=False, categorias=None, *, solo=None, excluidas=()):
+def _prompt_tools(es_api=False, guiado=False, categorias=None, *, solo=None, excluidas=(), solo_edicion=False):
     from services.tools.catalogo import registrar_catalogo
     from services.tools.registro import catalogo_texto
 
@@ -2296,6 +2296,9 @@ def _prompt_tools(es_api=False, guiado=False, categorias=None, *, solo=None, exc
         "Si falta una decisión indispensable del usuario, usa preguntar_usuario. "
         "Al cerrar, informa en español los archivos, las pruebas realizadas y los pendientes."
     )
+    if solo_edicion:
+        from services.edicion_estatica import GUIA
+        flujo = GUIA
     if es_api:
         return flujo + "\n[FORMATO NATIVO] Usa las funciones declaradas en esta llamada."
     if guiado:
@@ -2381,6 +2384,8 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
     es_api = isinstance(llm, ClienteAPIOnline)
     config["_traza_cb"] = traza_cb
     config["_permiso_cb"] = permiso_cb
+    from services import edicion_estatica
+    edicion = es_tecnico and edicion_estatica.sin_terminal(objetivo)
     rol_tools = 'codigo' if es_tecnico else 'chat'
     ajustes = obtener_ajustes(config)
     from services.local_model import ClienteLocal
@@ -2509,7 +2514,7 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
         last_action = max((i for i, m in enumerate(msgs) if m.get('role') == 'assistant'), default=-1)
         force_action = agent_turn and any(m.get('role') == 'system'
             and str(m.get('content', '')).startswith(_CONTROL_PROGRESO) for m in msgs[last_action + 1:])
-        if agent_turn and not es_api and es_tecnico and ruta.delegar(force_action):
+        if agent_turn and not edicion and not es_api and es_tecnico and ruta.delegar(force_action):
             def consultar(remoto, mensajes):
                 with _generacion_lock:
                     return _invocar_con_stream(remoto, mensajes, lambda _: None,
@@ -2532,6 +2537,8 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                 if any(m.get("role") == "system" and m.get("content") == _LECTURA_COMPLETA
                        for m in msgs[last_action + 1:]):
                     autorizadas = autorizadas - {"leer"}
+            if edicion:
+                autorizadas = autorizadas & edicion_estatica.HERRAMIENTAS
             schema = esquema(autorizadas)
             llm_turno = llm.con_formato(schema)
             ultimo_usuario = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=-1)
@@ -2545,7 +2552,10 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
             prompt_efectivo = _prompt_tools(
                 es_api=bool(es_api and llm_turno.tools), guiado=guided,
                 categorias=categorias_iniciales if es_api else None,
-                solo=autorizadas, excluidas={restringida})
+                solo=autorizadas, excluidas={restringida}, solo_edicion=edicion)
+            if edicion and es_api and llm_turno.tools:
+                llm_turno = llm_turno.con_tools([t for t in llm_turno.tools
+                    if t["function"]["name"] in edicion_estatica.HERRAMIENTAS])
             msgs = [dict(m, content=prompt_efectivo) if m.get("role") == "system"
                     and m.get("content") == prompt_tools else m for m in msgs]
         if gestor_contexto is not None:

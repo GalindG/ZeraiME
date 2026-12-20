@@ -8,6 +8,12 @@ from services.tools.protocolo import extraer_llamadas
 
 
 class LocalActionTests(TestCase):
+    def test_lectura_guiada_solo_ofrece_rangos_numericos(self):
+        lectura = esquema({"leer"})["oneOf"][0]["properties"]["argumentos"]
+        self.assertNotIn("lineas", lectura["properties"])
+        for campo in ("desde_linea", "hasta_linea"):
+            self.assertEqual(lectura["properties"][campo]["type"], "integer")
+
     def setUp(self):
         registrar_catalogo()
 

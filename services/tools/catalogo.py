@@ -1111,7 +1111,7 @@ def registrar_catalogo():
     B = {"tipo": "boolean", "requerido": False}
 
     registrar(Tool("leer", "Lee un archivo de la carpeta de trabajo. Con "
-                           "'lineas: A-B' lee un rango; con 'numerado: true' "
+                           "desde_linea y hasta_linea indica un rango de enteros. Con 'numerado: true' "
                            "devuelve números de línea (útil para editar). "
                            "También acepta rutas absolutas fuera del proyecto "
                            "con autorización del usuario.",

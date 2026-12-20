@@ -2678,6 +2678,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     vigilancia = None
     aborto_bucle = False
     pausa_permiso = False
+    from services import edicion_estatica
+    solo_edicion = edicion_estatica.sin_terminal(objetivo)
     paso_actual = 0
 
     firma_estado = None
@@ -2779,13 +2781,15 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         scratch.append({"role": "system", "content": recovery})
 
     peticion_actual = str(objetivo or "").split("Petición actual:\n", 1)[-1]
+    destinos = (edicion_estatica.destinos_explicitos(peticion_actual, _archivos_en_paso(peticion_actual))
+                if solo_edicion else set())
     es_construccion = (bool(es_codigo) if es_codigo is not None
                        else _es_tarea_construccion(peticion_actual))
 
     # Modo API: reconocer el entorno ANTES de escribir. La receta evita que el
     # modelo invente comandos o entregue sin compilar/probar. No se inyecta en
     # un saludo o chat: eso hacía que mencionara archivos del workspace.
-    if es_api and es_construccion and _es_tarea_construccion(peticion_actual):
+    if not solo_edicion and es_api and es_construccion and _es_tarea_construccion(peticion_actual):
         try:
             from services.tools import entorno as _entorno_mod
             _datos_entorno = _entorno_mod.detectar("", detallado=True)
@@ -2938,7 +2942,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     limite_pasos = max_pasos
     problemas = []
     archivos_reanudados = []
-    if es_api and es_seguimiento and sesion_previa.get("archivos") and (
+    if not solo_edicion and es_api and es_seguimiento and sesion_previa.get("archivos") and (
             sesion_previa.get("agotado") or checkpoint.cargar().get("pendientes")):
         from services.tools.entorno import detectar as detectar_entorno
         candidatos = _lista_proyecto([], sesion_previa["archivos"])
@@ -3166,7 +3170,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                 continue
             # ÚLTIMA RED: construcción sin archivos y sin tools → rescata el
             # código completo (cercas cerradas) que haya escrito en la respuesta.
-            if es_construccion and not archivos_tocados:
+            if not solo_edicion and es_construccion and not archivos_tocados:
                 rescatados = _rescatar_codigo(texto, objetivo, tr, paso,
                                               contenidos_guardados,
                                               incluir_incompletos=False,
@@ -3179,7 +3183,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             # exige construcción real (máximo 2 veces; luego cierre honesto).
             plan_terminado = bool(p.items) and all(
                 it["hecho"] for it in p.items)
-            if (es_construccion and not es_api and not archivos_tocados
+            if (not solo_edicion and es_construccion and not es_api and not archivos_tocados
                     and ultimo_archivo_leido and salidas_falsas):
                 proposed = _proponer_modulo_verificado(ultimo_archivo_leido,
                     'El agente leyó este módulo pero intenta finalizar sin aplicar la modificación solicitada.',
@@ -3225,6 +3229,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                 scratch = [m for m in scratch if not (m.get("role") == "system" and m.get("content") == empuje)]
                 scratch.append({"role": "system", "content": empuje})
                 continue
+            if solo_edicion and es_construccion and verificables:
+                break
             # PUERTA DE CALIDAD: SIEMPRE corre (aunque se haya pedido parada:
             # los arreglos mecánicos no gastan generación y pueden convertir
             # un proyecto roto en funcional). Las rondas de corrección del
@@ -3384,11 +3390,23 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
 
             nombre = auto["nombre"]
             params = auto["params"]
+            if solo_edicion and nombre not in edicion_estatica.HERRAMIENTAS:
+                motivo = "La petición limita las herramientas a edición de archivos."
+                resultados.append(f"[{nombre}] {motivo}")
+                tr.tool_fin(nombre, False, motivo, 0.0, paso)
+                continue
             if carpeta_activa and nombre in (
                     _TOOLS_CON_RUTA + _TOOLS_CON_SUBCARPETA
                     + _TOOLS_CON_PROYECTO + ("instalar",)):
                 params = _aplicar_carpeta_activa(
                     nombre, params, carpeta_activa)
+            if destinos and nombre in ("crear", "editar", "agregar", "mkdir"):
+                destino = edicion_estatica.normalizar(str(params.get("nombre") or ""))
+                if destino not in destinos:
+                    motivo = "Limita las escrituras a los archivos solicitados por el usuario."
+                    resultados.append(f"[{nombre}] {motivo}")
+                    tr.tool_fin(nombre, False, motivo, 0.0, paso)
+                    continue
             # El handler de crear puede necesitar el objetivo real para
             # reparar/sugerir nombres de archivo con contexto.
             if nombre in ("crear", "agregar"):
@@ -3666,7 +3684,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     tr.archivo(nombre, rel_real, agregadas, eliminadas, paso)
                     if despues:
                         contenidos_guardados.append(despues)
-                    if QUALITY_GATE_ACTIVO and not _cumple(debe_detenerse):
+                    if not solo_edicion and QUALITY_GATE_ACTIVO and not _cumple(debe_detenerse):
                         try:
                             from services import quality_gate as _quality_gate
                             from utils.workspace import ruta_base as _ruta_base
@@ -3687,7 +3705,12 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                 elif ok and nombre in ("mover", "renombrar", "mkdir") and rel_real:
                     tr.archivo(nombre, rel_real, 0, 0, paso)
                 if ok and nombre in ("crear", "editar", "agregar") and rel_real:
-                    ver = _verificar_archivo(rel_real, tr, paso)
+                    if solo_edicion:
+                        ver = edicion_estatica.revisar(rel_real, _leer_texto_ws(rel_real))
+                        if ver:
+                            tr.verificacion(*ver, paso)
+                    else:
+                        ver = _verificar_archivo(rel_real, tr, paso)
                     if ver and not ver[0]:
                         # El modelo alterna crear/editar sobre el mismo archivo
                         # sin resolver: tras N fallos, Python toma el control
@@ -3741,7 +3764,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                                     f"marcadores en el código).")
                         if restaurado:
                             pass
-                        elif _es_error_truncado(ver[1]):
+                        elif not solo_edicion and _es_error_truncado(ver[1]):
                             completado = False
                             # 1) El modelo suele SEGUIR escribiendo el código
                             #    fuera del bloque cortado: Python reensambla el
@@ -3797,7 +3820,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                         archivos_rotos.pop(rel_real, None)
                         fallos_verif.pop(rel_real, None)
                         ultima_firma_error = None
-                    if not es_api and fallos_verif.get(rel_real, 0) >= 2 and not _cumple(debe_detenerse):
+                    if not solo_edicion and not es_api and fallos_verif.get(rel_real, 0) >= 2 and not _cumple(debe_detenerse):
                         proposed = _proponer_modulo_verificado(rel_real,
                             'Dos ediciones fallaron la validación. Diagnóstico real: ' + str(ver[1]),
                             objetivo, generar_medido, alterno_medido, tr, paso, presupuesto, debe_detenerse)
@@ -3811,7 +3834,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                             res_str = (f'REPARACIÓN ASISTIDA: {rel_real} contiene una propuesta independiente '
                                        'del modelo, aplicada tras comprobar sintaxis. Falta comprobar funcionamiento y contratos.')
                             resultados.append('[sistema] ' + res_str)
-                    if (not es_api and es_seguimiento and es_construccion
+                    if (not solo_edicion and not es_api and es_seguimiento and es_construccion
                             and ver and ver[0] and not _cumple(debe_detenerse)):
                         error_pruebas = _pruebas_tras_edicion(
                             _lista_proyecto(archivos_tocados, sesion_previa.get('archivos')),
@@ -3957,7 +3980,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         # guardó nada, Python guarda por su cuenta el código que el modelo
         # escribió en la respuesta (el usuario SIEMPRE recibe sus archivos).
         rescatados = []
-        if es_construccion and not escritura_ok_paso:
+        if not solo_edicion and es_construccion and not escritura_ok_paso:
             rescatados = _rescatar_codigo(texto, objetivo, tr, paso,
                                           contenidos_guardados,
                                           carpeta_activa=carpeta_activa)
@@ -4018,7 +4041,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         # follow-ups (edición de proyecto existente) no se exige plan nuevo.
         # Evitar que un modelo pequeño vuelva a planificar después de entregar
         # el único archivo solicitado. La verificación final sigue siendo obligatoria.
-        if (not pidio_plan and not p.items and es_construccion and not es_seguimiento
+        if (not solo_edicion and not pidio_plan and not p.items and es_construccion and not es_seguimiento
                 and not _entrega_unica(objetivo, archivos_tocados)):
             _extra_api = (
                 " Como modelo grande, tu plan debe incluir el DIAGNÓSTICO "
@@ -4141,6 +4164,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             ultima_respuesta = _respuesta_cierre(archivos_tocados,
                                                  ultima_respuesta)
             break
+
+        if solo_edicion and es_construccion:
+            continue
 
         # Un plan heredado completo no demuestra que la petición actual haya
         # terminado. Dar oportunidad de continuar, verificar y responder.
@@ -4266,6 +4292,17 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     # generación y pueden convertir un proyecto roto en uno funcional.
     if aborto_bucle or pausa_permiso:
         convergido = False
+    elif solo_edicion and es_construccion:
+        convergido = False
+        problemas = ["Sin ejecución por petición del usuario. Queda pendiente comprobar el funcionamiento."]
+        if not archivos_tocados:
+            problemas.append("No se confirmaron cambios en archivos.")
+        for archivo in archivos_tocados:
+            revision = edicion_estatica.revisar(archivo, _leer_texto_ws(archivo))
+            if revision and not revision[0]:
+                problemas.append(f"{archivo}: {revision[1]}")
+        problemas.extend(f"Paso pendiente: {item['texto']}" for item in p.items if not item["hecho"])
+        ultima_respuesta = ("Guardé " + ", ".join(archivos_tocados) + ". " if archivos_tocados else "") + " ".join(problemas)
     elif fallo_generacion:
         recuperada = _recuperar_tarea_documento(objetivo, emitir, debe_detenerse)
         if recuperada:
@@ -4325,7 +4362,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                                                      problemas, ultima_respuesta)
 
     # Aprobación final también si el bucle salió por agotamiento/timeout.
-    if (not aborto_bucle and not pausa_permiso and es_construccion and archivos_tocados
+    if (not solo_edicion and not aborto_bucle and not pausa_permiso and es_construccion and archivos_tocados
             and not _cumple(debe_detenerse)
             and rechazos_visuales < MAX_RECHAZOS_VISUALES
             and VISUAL_APROBACION_ACTIVA and revisar_visual_cb is not None):
