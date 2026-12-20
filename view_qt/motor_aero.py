@@ -42,6 +42,22 @@ TEMAS = {
 }
 
 
+def actualizar_sistema(app):
+    """Mantiene la selección del escritorio separada de las paletas guardadas."""
+    from PySide6.QtGui import QPalette
+    esquema = app.styleHints().colorScheme()
+    paleta = app.palette()
+    oscuro = esquema == Qt.ColorScheme.Dark or (
+        esquema == Qt.ColorScheme.Unknown and paleta.color(QPalette.Window).lightnessF() < .5)
+    t = dict(TEMAS["Aero Dark" if oscuro else "Frutiger Aero"])
+    acento = paleta.color(getattr(QPalette, "Accent", QPalette.Highlight))
+    t.update(tab=acento.name(), tab_lo=acento.darker(160).name(), tab_hi=acento.lighter(145).name(),
+             orb=acento.name(), vidrio=(21, 24, 32) if oscuro else (240, 245, 250),
+             master_a="#20232b" if oscuro else "#f0f5fa", texto="#f7f8fb" if oscuro else "#101827",
+             borde_ext="#adbacc" if oscuro else "#8e9cae", tab_texto=contraste(acento, "#ffffff"))
+    TEMAS["Sistema"] = t
+
+
 def tok(tema):
     return TEMAS.get(tema, TEMAS["Frutiger Aero"])
 

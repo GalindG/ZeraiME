@@ -10,7 +10,25 @@
 
 # ZeraiME
 
-ZeraiME es un asistente de escritorio para Windows con chat y un agente de programación. Ambos pueden usar modelos locales con Ollama o conectarse a una API compatible con OpenAI. El agente puede controlar la computadora para abrir aplicaciones, interactuar con ventanas y usar el teclado y el ratón.
+ZeraiME es un asistente de escritorio con chat y un agente de programación. Trabaja sobre una carpeta, usa herramientas para editar archivos y ejecutar pruebas, y conserva el estado de la tarea para poder retomarla. La interfaz es nativa de Qt y funciona sin un navegador integrado.
+
+> El instalador de Windows enlazado arriba corresponde a la versión publicada el 13 de diciembre. Para probar las mejoras de esta rama, usa el código fuente. El soporte de Linux está en pruebas.
+
+## Elige dónde ejecutar los modelos
+
+| Modo | Inferencia | Verificación | Cuándo elegirlo |
+| --- | --- | --- | --- |
+| Local | Ollama | Herramientas del equipo e imagen Docker opcional | Programar sin enviar la conversación a un proveedor |
+| API | Proveedor compatible con Chat Completions | Archivos, terminal y herramientas del equipo | Trabajar sin cargar modelos locales ni usar Docker para validar código |
+| Híbrido | Chat local, código simple por API y constructor con asistencia remota limitada | Herramientas del equipo y Docker opcional | Reservar consultas remotas para planificación o bloqueos |
+
+Abre **Personalización → Modelos y recursos** y elige los modelos, el contexto y los límites. En el chat selecciona el motor y elige **Constructor** para modificar un proyecto. En modo local, habilita antes **Activar el constructor local**. Selecciona una carpeta dedicada y revisa las solicitudes de autorización.
+
+En híbrido, el constructor empieza con herramientas locales y puede consultar la API al reconocer una tarea compleja o lecturas repetidas sin progreso. Deja al menos dos pasos locales entre esas consultas. El límite inicial es de tres peticiones por tarea híbrida y 200 por tarea API. Cada reintento HTTP de generación consume presupuesto. El límite se mide en peticiones, no en dinero. Una solicitud remota puede incluir fragmentos de código y resultados de herramientas.
+
+La inferencia local permite trabajar sin conexión después de preparar los modelos y recursos. Las descargas iniciales, las búsquedas web y los conectores de red requieren conexión. Desactiva las herramientas externas cuando quieras mantener el trabajo en el equipo.
+
+Consulta los [resultados y límites de las pruebas](docs/validacion-multiplataforma.md) para comparar los modelos en una Radeon de 8 GiB.
 
 ## ZeraiME en acción
 
@@ -24,10 +42,11 @@ El tema Aero Violet muestra la conversación junto a las etapas y la actividad d
 
 ### Personalización
 
-El panel de tema permite cambiar la apariencia y ajustar la transparencia del acrílico.
+Elige **Sistema** para seguir el modo claro u oscuro del escritorio. También puedes fijar un tema, ajustar la transparencia y probar una paleta personalizada. Qt dibuja los reflejos y el relieve. El desenfoque del escritorio depende de Windows o del compositor Linux. Estas capturas muestran el panel sin el fondo del escritorio.
 
 <p align="center">
-  <a href="docs/capturas_qt/mcp_personalizar_close.png"><img src="docs/capturas_qt/mcp_personalizar_close.png" alt="Selector de tema Aero Violet con un control de transparencia y un botón de tema personalizado" width="300"></a>
+  <img src="docs/identidad/cristal-naranja.png" width="340" alt="Personalización con cristal oscuro e iluminación naranja">
+  <img src="docs/identidad/cristal-claro.png" width="340" alt="Personalización con cristal claro y texto oscuro">
 </p>
 
 ## Arranque
@@ -49,7 +68,7 @@ Usa CPython 3.12 de 64 bits e Inno Setup. El resultado se genera en `dist\`.
 .\.venv\Scripts\python.exe scripts\build_windows_installer.py --iscc "C:\ruta\a\ISCC.exe"
 ```
 
-### Desde el código
+### Windows desde el código
 
 Python 3.12 y un entorno virtual:
 
@@ -57,16 +76,37 @@ Python 3.12 y un entorno virtual:
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m playwright install chromium
-.\.venv\Scripts\python.exe main.py
+.\.venv\Scripts\python.exe main_qt.py
 ```
 
 Ollama se necesita para los roles locales. La interfaz de Qt descarga el modelo faltante en el primer turno local que lo necesite. La interfaz sigue disponible si falla el motor local, para configurar una API o corregir la conexión. Los compiladores, dependencias de cada proyecto, Piston, Docker y visión son opcionales y se habilitan cuando se necesitan.
 
 Al abrir ZeraiME en Windows, la aplicación prepara OCR en segundo plano. Reutiliza Tesseract si ya está instalado o lo instala mediante WinGet. Descarga los datos faltantes de español, inglés y orientación en `%APPDATA%\ZeraiME\ocr\tessdata`. Si la preparación falla, la aplicación sigue disponible y el menú PDF muestra el motivo al intentar usar OCR.
 
+### Linux desde el código
+
+Usa Python 3.12 con venv, las bibliotecas de Qt de tu distribución y PortAudio para la voz. En Ubuntu 24.04 puedes instalar las dependencias del sistema y luego crear el entorno de usuario.
+
+```bash
+sudo apt install python3.12-venv python3-tk libegl1 libgl1 libxkbcommon0 libdbus-1-3 libportaudio2 libxcb-cursor0
+sh scripts/install_linux.sh
+.venv/bin/python main_qt.py
+```
+
+El instalador crea un acceso en el menú de aplicaciones. Ejecuta `sh scripts/build_appimage.sh` desde un clon limpio en Linux x86-64 para generar la AppImage. También está en los artefactos de [GitHub Actions](https://github.com/GalindG/ZeraiME/actions/workflows/portable.yml). La AppImage instala las dependencias en un entorno de usuario durante el primer arranque. Necesita Python 3.12, venv, internet y las bibliotecas del sistema.
+
+Los perfiles se almacenan en `$XDG_CONFIG_HOME/ZeraiME` o `~/.config/ZeraiME`. Se respeta el archivo de modelos antiguo en `~/.zeraime`. En Linux el atajo Ctrl+Alt+Espacio funciona dentro de la aplicación. KWin en X11 puede aplicar desenfoque con xprop. La integración de Office mediante COM y otras acciones específicas de Windows no están disponibles en Linux.
+
 ## Modelos locales y equipos de 8 GB
 
-En **Recursos del agente** se configuran URL de Ollama, CPU, contexto, salida, pasos y visión. Valores iniciales: chat 4096 tokens, código 8192, salida de código 1536, 64 pasos locales. El lote local inicial es 128. Las acciones JSON guiadas son opcionales y se adaptan al protocolo textual. Solo uno de los dos modelos de texto se mantiene residente al cambiar de rol. El chat conserva su modelo y personalidad; responde brevemente por defecto y puede ampliar cuando se pide.
+ZeraiME reutiliza el servidor o el ejecutable instalado de Ollama. Si falta, busca el paquete oficial de GitHub para el sistema y la arquitectura, comprueba SHA-256 y lo extrae en el directorio de usuario. No necesita la interfaz gráfica de Ollama. Para AMD intenta incluir el complemento ROCm si está disponible. Ollama elige la aceleración según los controladores. Comprueba la carga real con `ollama ps`. Activa **Usar solo CPU** para deshabilitar la descarga de capas a GPU.
+
+En **Modelos y recursos → Carpeta de modelos** puedes seleccionar un directorio que contenga los subdirectorios `blobs` y `manifests`. Este ajuste se aplica al iniciar un servidor propio. Si ya hay un servidor activo, se respeta su configuración.
+
+Para comparar modelos ya instalados, ejecuta `python run/benchmark_local.py qwen3.5:9b ministral-3:8b gemma4:12b`. Esta sonda evalúa respuestas JSON breves y velocidad. Usa las pruebas de aceptación para evaluar proyectos completos.
+
+
+El perfil inicial admite 4096 tokens de chat, 8192 de código, 2048 de salida de código y 64 pasos locales. Puedes indicar una URL con `OLLAMA_HOST`. El lote local inicial es 128. Las acciones JSON guiadas son opcionales y se adaptan al protocolo textual. Solo uno de los dos modelos de texto se mantiene residente al cambiar de rol. El chat conserva su modelo y personalidad; responde brevemente por defecto y puede ampliar cuando se pide.
 
 Qwen Coder recibe herramientas, archivos relevantes con líneas y símbolos, contratos y resultados de pruebas. Trabaja por módulos y ediciones pequeñas. El presupuesto incluye instrucciones, historial, archivos, herramientas y reserva de respuesta. Si el contexto o los pasos se agotan, se conserva el checkpoint y se informa lo pendiente. Una comprobación de sintaxis no se presenta como prueba de funcionamiento.
 
@@ -85,7 +125,9 @@ Fuente de la opción: [documentación del motor llama.cpp](https://github.com/gg
 
 ## Configurar una API
 
-En **Configuración API** crea un perfil con:
+En **Configuración API → OpenAI** se rellenan la URL y dos nombres de modelo editables. Puedes dejar la clave vacía si exportaste `OPENAI_API_KEY`. La variable solo se usa con el endpoint oficial de OpenAI. **Probar conexión** consulta la lista de modelos sin generar texto. [La facturación de la API es independiente de ChatGPT](https://help.openai.com/en/articles/8156019).
+
+Para otros proveedores, crea un perfil con estos datos.
 
 - URL base del proveedor (por ejemplo, la raíz `/v1` que espera su API).
 - Credencial, si el servidor la exige; los servidores locales pueden usar clave vacía.
@@ -94,9 +136,15 @@ En **Configuración API** crea un perfil con:
 - Herramientas nativas: automático, sí o no; visión solo cuando el proveedor/modelo la soporte.
 - Parámetros JSON adicionales del proveedor, por ejemplo `{"thinking":{"type":"disabled"}}` cuando esté documentado por ese proveedor.
 
-Asigna un perfil por rol y activa el modo API de chat/código. Se pueden combinar roles locales y remotos. No se exige conexión a una web pública para usar un endpoint local. Los perfiles y sesiones tienen versión y migración con respaldo. Las claves se guardan en la configuración local; no deben copiarse a logs, capturas ni al repositorio.
+Asigna un perfil por rol y selecciona el modo API. No se exige conexión a una web pública para usar un endpoint local. Los perfiles y sesiones tienen versión y migración con respaldo. Las claves se guardan en la configuración local; no deben copiarse a logs, capturas ni al repositorio.
 
 El cliente conserva motivo de finalización, consumo, razonamiento y llamadas nativas. Un corte `length` o una desconexión conserva el parcial; solo se ejecutan argumentos completos. Los errores transitorios tienen un máximo de tres intentos con espera cancelable. Tras agotar el presupuesto se muestra el error y se guarda la recuperación.
+
+## Comprobaciones con Docker
+
+Con Docker en ejecución y el modo Local o Híbrido seleccionado, el verificador intenta descargar `ghcr.io/galindg/zeraime-quality:src-<huella>` en la primera revisión. La etiqueta depende de los archivos de la imagen. Si la descarga falla, intenta compilar el Dockerfile incluido. Si no puede iniciar el contenedor, comunica que usará verificaciones parciales del equipo.
+
+El contenedor recibe el proyecto en modo de solo lectura, sin red, con dos CPU y 2 GiB de memoria. La revisión completa detecta pruebas Python y Node, proyectos TypeScript y páginas web. Las dependencias de cada proyecto deben estar disponibles. El aislamiento de esta imagen solo cubre la verificación en Docker. Los comandos de terminal del agente se ejecutan en el equipo.
 
 ## Herramientas y proyectos
 
@@ -170,6 +218,8 @@ Este runner no contiene código de la app evaluada: lo escribe el modelo mediant
 - `services/tools/`: registro, ejecución, navegación, verificaciones y herramientas.
 - `services/run_context.py`, `session_checkpoint.py`, `ui_dispatch.py`: aislamiento, recuperación y cola de UI.
 - `model/provider_config.py`, `runtime_settings.py`: perfiles y presupuestos versionados.
-- `view/api_settings.py`, `agent_settings.py`, `tabs/chat_tab.py`: configuración y chat.
+- `services/hybrid.py` decide qué pasos consultar al proveedor.
+- `services/ollama_runtime.py` instala Ollama y `services/quality_image.py` administra la imagen de validación.
+- `view_qt/` contiene la interfaz principal. Los controles de modelos viven en `engine_settings.py` y el material de los botones en `cristal.py`.
 
 Resultados por fase y restricciones pendientes: [docs/estabilizacion.md](docs/estabilizacion.md).

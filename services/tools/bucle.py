@@ -1828,6 +1828,15 @@ def _archivos_en_paso(texto):
                 *_EXT_POR_LENGUAJE.values(), *_EXT_LANZADORES, '.png', '.jpg', '.jpeg', '.webp', '.svg', '.ico', '.pdf', '.docx', '.pptx', '.xlsx', '.json', '.toml', '.csv', '.txt', '.zip'}]
 
 
+def _entrega_unica(objetivo, archivos):
+    objetivos = _archivos_en_paso(objetivo or "")
+    if len(objetivos) != 1 or len(archivos) != 1:
+        return False
+    if re.search(r"\b(proyecto|aplicación|aplicacion|varios|múltiples|migración)\b", objetivo, re.I):
+        return False
+    return os.path.normcase(os.path.normpath(objetivos[0])) == os.path.normcase(os.path.normpath(archivos[0]))
+
+
 def _archivo_del_plan(nombre, archivos):
     """Resuelve rutas explícitas o un nombre único dentro del proyecto conocido."""
     from utils.workspace import resolver_seguro
@@ -3976,9 +3985,21 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             tr.aviso(f"Python frenó un bucle de escrituras idénticas "
                      f"({escrituras_identicas + 1} intentos)", paso)
 
+        if (not es_api and es_construccion and not p.items and escritura_ok_paso
+                and _entrega_unica(objetivo, archivos_tocados)
+                and any(a.nombre == "crear" for a in acciones_guard)):
+            # No repetir la orden de creación al final de cada turno local.
+            # La herramienta de edición queda disponible para reparar errores.
+            scratch.append({"role": "system", "content":
+                "ENTREGA ÚNICA GUARDADA: verifica el archivo existente y responde. "
+                "Si hay un error usa editar, no vuelvas a crear el archivo."})
+
         # Guardia de plan: construcción NUEVA sin plan → se le pide. En
         # follow-ups (edición de proyecto existente) no se exige plan nuevo.
-        if not pidio_plan and not p.items and es_construccion and not es_seguimiento:
+        # Evitar que un modelo pequeño vuelva a planificar después de entregar
+        # el único archivo solicitado. La verificación final sigue siendo obligatoria.
+        if (not pidio_plan and not p.items and es_construccion and not es_seguimiento
+                and not _entrega_unica(objetivo, archivos_tocados)):
             _extra_api = (
                 " Como modelo grande, tu plan debe incluir el DIAGNÓSTICO "
                 "(qué necesita de verdad), el CONTRATO entre archivos (ids, "

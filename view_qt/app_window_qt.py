@@ -91,7 +91,8 @@ class ZeraiApp(QObject):
         instalar_filtro_cuadros(QApplication.instance())
         self.config = cargar_configuracion()
         paleta_qt.registrar_personalizado()
-        self.nombre_tema = self.config.get("tema_interfaz", "Frutiger Aero")
+        M.actualizar_sistema(QApplication.instance())
+        self.nombre_tema = self.config.get("tema_interfaz", "Sistema")
         if self.nombre_tema not in M.TEMAS:
             self.nombre_tema = "Frutiger Aero"
         M.set_tema(self.nombre_tema)
@@ -122,6 +123,12 @@ class ZeraiApp(QObject):
         self._seg_timer.timeout.connect(self._seguir_ventana_activa)
         self._construir()
         self.aplicar_tema(self.nombre_tema)
+        QApplication.instance().styleHints().colorSchemeChanged.connect(self._tema_sistema)
+
+    def _tema_sistema(self, *_):
+        M.actualizar_sistema(QApplication.instance())
+        if self.nombre_tema == "Sistema":
+            self.aplicar_tema("Sistema")
 
     def _construir(self):
         scr = QGuiApplication.primaryScreen().geometry()
@@ -1206,7 +1213,7 @@ class ZeraiApp(QObject):
         p.setContentsMargins(15, 13, 15, 15)
         p.setSpacing(7)
         cab = QHBoxLayout()
-        cab.addWidget(M.titulo_glow("Tema", 13), 1)
+        cab.addWidget(M.titulo_glow("Personalización", 16), 1)
         cerrar = QPushButton("✕")
         cerrar.setFixedSize(22, 22)
         cerrar.setCursor(Qt.PointingHandCursor)
@@ -1229,14 +1236,26 @@ class ZeraiApp(QObject):
         self.combo_tema.addItems(temas)
         self.combo_tema.setCurrentText(self.nombre_tema)
         self.combo_tema.currentTextChanged.connect(self.aplicar_tema)
+        self.combo_tema.setMinimumHeight(29)
+        self.combo_tema.setAccessibleName("Tema de escritorio")
         p.addWidget(self.combo_tema)
-        p.addWidget(QLabel("Transparencia (tinte acrílico)"))
+        nivel = QHBoxLayout()
+        nivel.addWidget(QLabel("Transparencia del vidrio"), 1)
+        porcentaje = QLabel()
+        nivel.addWidget(porcentaje)
+        p.addLayout(nivel)
         self.slider_trans = QSlider(Qt.Horizontal)
         self.slider_trans.setRange(0, 100)
         self.slider_trans.setValue(int(float(self.config.get("transparencia", 0.5)) * 100))
+        porcentaje.setText(f"{self.slider_trans.value()} %")
+        self.slider_trans.valueChanged.connect(lambda v: porcentaje.setText(f"{v} %"))
         self.slider_trans.valueChanged.connect(self._trans)
         p.addWidget(self.slider_trans)
-        self.ck_constructor_local = QCheckBox("Constructor local (GPU potente)")
+        apariencia = QHBoxLayout()
+        p.addLayout(apariencia)
+        p.addSpacing(6)
+        p.addWidget(M.titulo_glow("Motor del agente", 14))
+        self.ck_constructor_local = QCheckBox("Activar el constructor local")
         self.ck_constructor_local.setToolTip(
             "Permite usar Constructor con el modelo local. Desactivado por defecto.")
         self.ck_constructor_local.setChecked(self._constructor_local_activo())
@@ -1244,7 +1263,6 @@ class ZeraiApp(QObject):
         p.addWidget(self.ck_constructor_local)
         recursos = M.BotonGel("Modelos y recursos…", M.tok(self.nombre_tema)["tab"])
         recursos.clicked.connect(self._abrir_recursos)
-        p.addWidget(recursos)
         self.ck_avanzadas_local = QCheckBox("Herramientas avanzadas en modo local")
         self.ck_avanzadas_local.setToolTip(
             "Internet, documentos, conversión y Office con modelo local. "
@@ -1253,21 +1271,22 @@ class ZeraiApp(QObject):
             bool((self.config.get("agente") or {}).get("herramientas_avanzadas_local")))
         self.ck_avanzadas_local.toggled.connect(self._set_avanzadas_local)
         p.addWidget(self.ck_avanzadas_local)
-        b = M.BotonGel("Cerrar", M.tok(self.nombre_tema)["tab"])
-        b.clicked.connect(self.personalizar.hide)
-        p.addWidget(b)
         b_api = M.BotonGel("Configuración API", M.tok(self.nombre_tema)["tab"])
         b_api.clicked.connect(self._abrir_config_api)
-        p.addWidget(b_api)
+        motores = QHBoxLayout()
+        motores.addWidget(recursos)
+        motores.addWidget(b_api)
+        p.addLayout(motores)
         b_pal = M.BotonGel("Tema personalizado…", M.tok(self.nombre_tema)["tab"])
         b_pal.clicked.connect(self._abrir_paleta)
-        p.addWidget(b_pal)
+        apariencia.addWidget(b_pal)
         b_tabs = M.BotonGel("Mover pestañas…", M.tok(self.nombre_tema)["tab"])
         b_tabs.clicked.connect(self._abrir_editor_pestanas)
-        p.addWidget(b_tabs)
+        apariencia.addWidget(b_tabs)
         for btn in self.personalizar.findChildren(M.BotonGel):
             btn.setFixedHeight(31)
             btn._size = 12
+        self.personalizar.setMinimumWidth(351)
         self.personalizar.adjustSize()
         scr = QGuiApplication.primaryScreen().availableGeometry()
         self.personalizar.move(scr.center().x() - self.personalizar.width() // 2, scr.y() + 85)
@@ -2378,8 +2397,7 @@ class ZeraiApp(QObject):
                   + [v for v, _ in self.cajones.values()]):
             w.transparencia = float(self.config.get("transparencia", .5))
             w.set_tema(nombre)
-        c = M._c(t["master_a"])
-        self.maestro._vidrio = (c.red(), c.green(), c.blue())
+        self.maestro._vidrio = M.material(t)
         self.maestro.update()
         for tab in (self.tab_general, self.tab_programas, self.tab_mcp):
             tab._t = t

@@ -20,10 +20,13 @@ class ContextBudgetTests(TestCase):
         from services.tools import cache_proyecto as cache
         code = 'MESSAGE = "No puedo crear archivos completos"\n'
         calls = []
+        schemas = []
         class Backend:
             def __init__(self, **kwargs): self.__dict__.update(kwargs)
             async def astream(self, messages, **kwargs):
                 calls.append(messages)
+                schemas.append({variant["properties"]["herramienta"]["const"]
+                                for variant in self.format["oneOf"]})
                 action = ({'herramienta': 'crear', 'argumentos': {'nombre': 'messages.py', 'contenido': code}, 'respuesta': ''}
                           if len(calls) == 1 else {'herramienta': 'responder', 'argumentos': {}, 'respuesta': 'Módulo guardado y verificado.'})
                 yield AIMessageChunk(content=json.dumps(action), response_metadata={})
@@ -41,6 +44,10 @@ class ContextBudgetTests(TestCase):
                     lambda _: None, config, None, 'Crea messages.py con el mensaje solicitado.')
             self.assertFalse(run.cancel_event.is_set())
             self.assertEqual(len(calls), 2)
+            self.assertIn("crear", schemas[0])
+            self.assertNotIn("crear", schemas[1])
+            self.assertIn("editar", schemas[1])
+            self.assertIn("responder", schemas[1])
             self.assertEqual(Path(td, 'messages.py').read_text(encoding='utf-8'), code)
             self.assertEqual(result, 'Módulo guardado y verificado.')
 

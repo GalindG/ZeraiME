@@ -16,7 +16,7 @@ def borde(p, rect, radio, acento, intensidad=1.0):
     for pos, color in ((0, "#e8ffff"), (.16, "#7dcaff"), (.34, acento),
                        (.55, "#b595ff"), (.8, "#72f4df"), (1, "#fcffff")):
         c = QColor(color)
-        c.setAlpha(int(93 * intensidad))
+        c.setAlpha(int(127 * intensidad))
         luz.setColorAt(pos, c)
     p.setPen(QPen(luz, 1.35))
     p.drawRoundedRect(rect.adjusted(1, 1, -1, -1), radio - 1, radio - 1)
@@ -31,7 +31,7 @@ def lente(p, rect, acento, claro, estado):
     if estado == "pressed":
         rect.translate(0, 1)
     p.setPen(Qt.NoPen)
-    p.setBrush(QColor(0, 7, 19, 36 if claro else 56))
+    p.setBrush(QColor(0, 7, 19, 27 if claro else 38))
     p.drawRoundedRect(rect.translated(0, 1.6), r, r)
     g = QLinearGradient(rect.topLeft(), rect.bottomLeft())
     for pos, a in ((0, 138), (.09, 54), (.29, 12), (.6, 5), (.85, 28), (1, 103)):
@@ -48,4 +48,9 @@ def lente(p, rect, acento, claro, estado):
     p.setBrush(halo)
     p.drawRoundedRect(rect, r, r)
     borde(p, rect, r, acento)
+    destello = QRadialGradient(rect.left() + r * .62, rect.top() + r * .33, r * .45)
+    destello.setColorAt(0, QColor(255, 255, 255, 185))
+    destello.setColorAt(1, QColor(255, 255, 255, 0))
+    p.setBrush(destello)
+    p.drawRoundedRect(rect, r, r)
     p.restore()

@@ -2,7 +2,7 @@
 import threading
 
 from PySide6.QtCore import Signal, Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+from PySide6.QtWidgets import (QCheckBox, QFileDialog, QPushButton, QLineEdit, QComboBox, QDialog, QDialogButtonBox,
                                QFormLayout, QLabel, QSpinBox)
 
 from model.constantes import MODELO_CHAT, MODELO_CODIGO
@@ -36,6 +36,16 @@ class Recursos(QDialog):
                        "El contexto y la salida se miden en tokens.")
         aviso.setWordWrap(True)
         form.addRow(aviso)
+        self.directorio = QLineEdit(cfg.get("directorio_modelos", ""))
+        self.directorio.setPlaceholderText("Carpeta predeterminada de Ollama")
+        self.directorio.setToolTip("Solo se aplica al iniciar un nuevo servidor desde ZeraiME.")
+        elegir = QPushButton("Carpeta de modelos…")
+        def seleccionar():
+            ruta = QFileDialog.getExistingDirectory(self, "Modelos de Ollama", self.directorio.text())
+            if ruta:
+                self.directorio.setText(ruta)
+        elegir.clicked.connect(seleccionar)
+        form.addRow(elegir, self.directorio)
         self.cpu = QCheckBox("Usar solo CPU")
         self.cpu.setChecked(bool(cfg.get("solo_cpu")))
         form.addRow(self.cpu)
@@ -69,7 +79,7 @@ class Recursos(QDialog):
             pass  # Se cerró el diálogo durante el sondeo.
 
     def valores(self):
-        valores = {"solo_cpu": self.cpu.isChecked()}
+        valores = {"solo_cpu": self.cpu.isChecked(), "directorio_modelos": self.directorio.text().strip()}
         for key, field in self.campos.items():
             valores[key] = field.value() if isinstance(field, QSpinBox) else field.currentText().strip()
         return valores

@@ -1,4 +1,6 @@
 import subprocess
+import threading
+from urllib.parse import urlsplit
 import requests
 import time
 import os
@@ -8,6 +10,7 @@ import json
 
 from model.constantes import MODELO_CHAT, MODELO_CODIGO
 
+_arranque = threading.Lock()
 MODELOS_REQUERIDOS = (MODELO_CHAT, MODELO_CODIGO)
 
 RUTA_OLLAMA_EXE = r"C:\Ollama\ollama.exe"
@@ -60,6 +63,10 @@ def _iniciar_ollama_en_segundo_plano(ejecutable: str, url_base=None):
     env.setdefault("OLLAMA_MAX_LOADED_MODELS", "1")
     env.setdefault("OLLAMA_NUM_PARALLEL", "1")
     env.setdefault("OLLAMA_KEEP_ALIVE", "2m")
+    env.setdefault("OLLAMA_NO_CLOUD", "1")
+    carpeta = settings.get("directorio_modelos")
+    if carpeta and os.path.isabs(carpeta) and os.path.isdir(carpeta):
+        env["OLLAMA_MODELS"] = carpeta
     config_gpu = detectar_gpus()
     cwd = os.path.dirname(ejecutable) if os.path.isabs(ejecutable) and os.path.exists(ejecutable) else None
 
@@ -195,62 +202,49 @@ def asegurar_modelos_descargados(url_base: str = "http://localhost:11434", callb
     return exito_total
 
 
-def asegurar_ollama_activo(callback_progreso=None, descargar=False, url_base=None):
-    from model.runtime_settings import obtener_ajustes
-    url_base = url_base or obtener_ajustes()["ollama_url"]
-    ejecutable = _resolver_ejecutable_ollama()
-
-
+def _responde(url):
     try:
-        resp = requests.get(f"{url_base}/", timeout=1)
-        if resp.status_code == 200:
-            print("[SISTEMA] Ollama ya se encuentra activo en segundo plano.")
-            if callback_progreso:
-                callback_progreso(None, "Verificando modelos...")
-            if descargar:
-                asegurar_modelos_descargados(url_base, callback_progreso=callback_progreso)
-            return True
-    except requests.RequestException:
-        pass
-
-    print("[SISTEMA] Ollama no está activo. Iniciando servidor automáticamente...")
-    if callback_progreso:
-        callback_progreso(None, "Iniciando servidor de Ollama...")
-
-    try:
-        from urllib.parse import urlsplit
-        if urlsplit(url_base).hostname not in ('localhost', '127.0.0.1', '::1'):
-            return False
-        if ejecutable == "ollama" and not shutil.which("ollama"):
-            from services.ollama_runtime import instalar
-            ejecutable = instalar(callback_progreso, amd=bool(_listar_gpus_amd()))
-        _iniciar_ollama_en_segundo_plano(ejecutable, url_base)
-
-        for intento in range(1, 11):
-            try:
-                resp = requests.get(f"{url_base}/", timeout=1)
-                if resp.status_code == 200:
-                    print(f"[SISTEMA] Ollama iniciado con éxito (Intento {intento}/10).")
-                    if callback_progreso:
-                        callback_progreso(None, "Verificando modelos...")
-                    if descargar:
-                        asegurar_modelos_descargados(url_base, callback_progreso=callback_progreso)
-                    return True
-            except requests.RequestException:
-                time.sleep(1)
-
-        print("[ERROR] El servidor de Ollama tardó demasiado tiempo en responder.")
-        if callback_progreso:
-            callback_progreso(None, "Error: Ollama tardó demasiado en responder.")
+        resp = requests.get(f"{url}/api/version", timeout=2, allow_redirects=False)
+        return resp.status_code == 200 and bool(resp.json().get("version"))
+    except (requests.RequestException, ValueError, AttributeError):
         return False
 
+
+def asegurar_ollama_activo(callback_progreso=None, descargar=False, url_base=None):
+    """Serializa arranques simultáneos. Nunca sustituye un proceso ajeno."""
+    from model.runtime_settings import obtener_ajustes
+    url = (url_base or obtener_ajustes()["ollama_url"]).rstrip("/")
+
+    def avisar(texto):
+        if callback_progreso:
+            callback_progreso(None, texto)
+
+    try:
+        with _arranque:
+            if not _responde(url):
+                if urlsplit(url).hostname not in ("localhost", "127.0.0.1", "::1"):
+                    return False
+                avisar("Preparando el servidor de Ollama…")
+                exe = _resolver_ejecutable_ollama()
+                if exe == "ollama" and not shutil.which("ollama"):
+                    from services.ollama_runtime import instalar
+                    exe = instalar(callback_progreso, amd=bool(_listar_gpus_amd()))
+                proceso = _iniciar_ollama_en_segundo_plano(exe, url)
+                for _ in range(30):
+                    if _responde(url):
+                        break
+                    if proceso.poll() is not None:
+                        avisar("Ollama se cerró durante el arranque. Revisa el puerto y el registro.")
+                        return False
+                    time.sleep(.5)
+                else:
+                    avisar("Tiempo de espera agotado al conectar con Ollama.")
+                    return False
+        avisar("Verificando modelos…")
+        return not descargar or asegurar_modelos_descargados(url, callback_progreso=callback_progreso)
     except FileNotFoundError:
-        print("[ERROR CRÍTICO] No se encontró el ejecutable 'ollama'. ¿Está agregado al PATH del sistema?")
-        if callback_progreso:
-            callback_progreso(None, "Error: no se encontró Ollama.")
+        avisar("No se encontró el servidor de Ollama.")
         return "no_instalado"
-    except Exception as e:
-        print(f"[ERROR CRÍTICO] Falló el arranque automático de Ollama: {e}")
-        if callback_progreso:
-            callback_progreso(None, f"Error: {e}")
+    except Exception as exc:
+        avisar(f"No se pudo preparar Ollama: {exc}")
         return False

@@ -2057,7 +2057,7 @@ def reescribir_consulta_busqueda(prompt: str) -> str:
     búsqueda use el fallback por regex.
     """
     try:
-        if not _hay_internet():
+        if cargar_configuracion().get("modo_motor") == "Local" or not _hay_internet():
             return ""
         api = obtener_config_api()
         if not api_key_configurada(api.get("api_key")):
@@ -2524,11 +2524,19 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
         if guided:
             from services.local_actions import esquema, ACCIONES_DE_PROGRESO, ACCIONES_NUCLEO
             autorizadas = (ACCIONES_DE_PROGRESO if force_action else ACCIONES_NUCLEO) - {restringida}
+            entregado = any(m.get("role") == "system" and
+                            str(m.get("content", "")).startswith("ENTREGA ÚNICA GUARDADA:") for m in msgs)
+            if entregado:
+                autorizadas = autorizadas & {"leer", "editar", "probar", "ejecutar"}
             schema = esquema(autorizadas)
             llm_turno = llm.con_formato(schema)
             ultimo_usuario = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=-1)
             if ultimo_usuario >= 0:
-                msgs = [m for i, m in enumerate(msgs) if i != ultimo_usuario] + [msgs[ultimo_usuario]]
+                peticion = msgs[ultimo_usuario]
+                if entregado and isinstance(peticion.get("content"), str):
+                    peticion = dict(peticion, content=peticion["content"] +
+                        "\nEl archivo ya está guardado. Comprueba el resultado o responde con lo pendiente.")
+                msgs = [m for i, m in enumerate(msgs) if i != ultimo_usuario] + [peticion]
         if agent_turn and prompt_override is None:
             prompt_efectivo = _prompt_tools(
                 es_api=bool(es_api and llm_turno.tools), guiado=guided,
