@@ -8,7 +8,7 @@ DEFAULTS = {
     "ollama_url": "http://127.0.0.1:11434", "clasificar_intencion": True,
     "acciones_estructuradas": True,
     "lote_local": 128,
-    "hilos_local": 8,
+    "hilos_local": 0,  # Ollama elige los hilos del equipo.
     "cache_prompts_mb": 0, "consultas_api": 3, "limite_api": 200,
 }
 
@@ -39,7 +39,7 @@ def obtener_ajustes(config=None):
     for name, bajo, alto in (
         ("chat_ctx", 2048, 65536), ("codigo_ctx", 2048, 65536),
         ("codigo_salida", 256, 8192), ("lote_local", 32, 1024),
-        ("hilos_local", 1, 32), ("cache_prompts_mb", 0, 4096),
+        ("hilos_local", 0, 32), ("cache_prompts_mb", 0, 4096),
         ("pasos_local", 1, 500), ("pasos_api", 1, 500),
     ):
         try:

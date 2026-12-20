@@ -2012,7 +2012,7 @@ def _obtener_llm(modelo: str, temperatura: float, tiempo_memoria: str = KEEP_ALI
         tiempo_memoria = KEEP_ALIVE_CODIGO
     clave = (modelo, temperatura, tiempo_memoria, penalizacion_repeticion, max_tokens, num_ctx, permitir_parrafos,
              local_settings['ollama_url'], local_settings['solo_cpu'], local_settings['lote_local'],
-             local_settings.get('hilos_local', 8))
+             local_settings.get('hilos_local', 0))
     with _llm_cache_lock:
         llm = _llm_cache.get(clave)
         if llm is None:
@@ -2035,7 +2035,7 @@ def _obtener_llm(modelo: str, temperatura: float, tiempo_memoria: str = KEEP_ALI
                 base_url=local_settings["ollama_url"],
                 num_gpu=0 if local_settings["solo_cpu"] else None,
                 num_batch=local_settings['lote_local'],
-                num_thread=local_settings.get('hilos_local', 8),
+                num_thread=local_settings.get('hilos_local') or None,
             )
             if max_tokens is not None:
                 kwargs["num_predict"] = max_tokens
