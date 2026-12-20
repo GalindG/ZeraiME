@@ -467,11 +467,20 @@ class AIAgentPureTests(TestCase):
         self.assertEqual(respuesta, "OK abr? whatRust.")
         abrir.assert_called_once_with({"nombre": "whatRust"})
 
+    def test_pantalla_desactivada_respeta_privacidad(self):
+        with patch.object(self.mod, "cargar_configuracion",
+                          return_value={"_interaccion": "constructor", "agente": {"vision_local": False}}), \
+                patch("services.tools.catalogo._h_capturar_pantalla") as cap:
+            respuesta = self.mod.invocar_ia.__wrapped__("Ve mi pantalla y dime qué ves", modo_codigo=True)
+        self.assertIn("No se tomó", respuesta)
+        cap.assert_not_called()
+
     def test_ruta_pantalla_captura_y_analiza(self):
         cfg = {"_interaccion": "constructor", "programas": {},
                "tools_activas": True, "nombre_ia": "Zerai",
                "nombre_usuario": "Galin", "personalidad": "",
                "tono_respuesta": "neutral"}
+        cfg["agente"] = {"vision_local": True}
         with patch.object(self.mod, "cargar_configuracion", return_value=cfg), \
                 patch("services.tools.catalogo._h_capturar_pantalla",
                       return_value="Captura guardada\nAnalisis: error visible") as cap:

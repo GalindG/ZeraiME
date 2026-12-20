@@ -1,0 +1,277 @@
+"""Entregas nuevas de un archivo cuando el usuario especifica nombre y formato."""
+from pathlib import Path
+import re
+import os
+import shutil
+import subprocess
+import tempfile
+
+from services.chat_rapido import normalizar
+from services.run_context import actual, comprobar
+from services.tools import cache_proyecto
+
+LENGUAJE = {"rs": "rust", "go": "go", "html": "html", "py": "python", "js": "javascript"}
+
+
+def completar_patrones(codigo, error):
+    """Añade comodín final solo en las ramas señaladas por rustc (tupla 3 vs 2)."""
+    lineas = codigo.splitlines(keepends=True)
+    for bloque_error in error.split("error[E0308]:")[1:]:
+        bloque_error = bloque_error.split("\nerror", 1)[0]
+        if "expected a tuple with 3 elements, found one with 2 elements" not in bloque_error:
+            continue
+        marca = re.search(r"--> main\.rs:(\d+):\d+", bloque_error)
+        if not marca:
+            continue
+        i = int(marca[1]) - 1
+        if 0 <= i < len(lineas):
+            lineas[i] = re.sub(
+                r'^(\s*\("[^"\n]+",\s*Ok\(\w+\))\)(?=\s*(?:if\b|=>))',
+                r'\1, _)', lineas[i])
+    return "".join(lineas)
+
+
+def comprobar_rust(codigo, compilador):
+    """Valida con rustc sin ejecutar el programa. Conserva el original si no mejora."""
+    with tempfile.TemporaryDirectory(prefix="ZeraiME-rust-") as td:
+        def diagnostico(texto):
+            comprobar()
+            Path(td, "main.rs").write_text(texto, encoding="utf8")
+            entorno = os.environ.copy()
+            binario = Path(compilador).resolve()
+            enlazador = binario.parents[1] / "lib/rustlib/x86_64-pc-windows-gnu/bin"
+            if os.name == "nt" and enlazador.is_dir():
+                entorno["PATH"] = os.pathsep.join((str(binario.parent), str(enlazador), entorno["PATH"]))
+            resultado = subprocess.run(
+                [compilador, "--edition=2021", "main.rs"],
+                env=entorno, cwd=td, capture_output=True, text=True, encoding="utf8", errors="replace",
+                timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if not resultado.returncode:
+                return ""
+            inicio = re.search(r"(?m)^error(?:\[|:)", resultado.stderr)
+            return resultado.stderr[inicio.start():] if inicio else resultado.stderr
+        error = diagnostico(codigo)
+        for _ in range(4):
+            candidato = completar_patrones(codigo, error)
+            if "E0308" in error and "&String" in error and "&str" in error:
+                def ajustar(m):
+                    valor = m[2]
+                    return m[1] + valor.removeprefix("&") + ".as_str()" + m[3]
+                candidato = re.sub(
+                    r'(\bmatch\s+(?:\(\s*)?)(&?[A-Za-z_]\w*(?:\[\d+\])?)(\s*(?:,|\{(?=\s*")))',
+                    ajustar, candidato)
+            if candidato == codigo:
+                break
+            fallo = diagnostico(candidato)
+            if not fallo:
+                return candidato, ""
+            if fallo.count("error[") >= error.count("error["):
+                break
+            codigo, error = candidato, fallo
+        return codigo, error
+
+
+def buscar_rustc():
+    ruta = shutil.which("rustc")
+    if ruta:
+        return ruta
+    if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+        portable = Path(os.environ["LOCALAPPDATA"], "ZeraiME", "rust-portable", "bin", "rustc.exe")
+        if portable.is_file():
+            return str(portable)
+
+
+def reparar_rust(fuente, rustc, prompt, generar, remoto, traza):
+    """Recompila cada cambio. Descarta ciclos y conserva la mejor versión."""
+    mejor, error = comprobar_rust(fuente, rustc)
+    vistos = {fuente, mejor}
+    def cantidad(texto):
+        return len(re.findall(r"(?m)^error(?:\[|:)", texto))
+    intento = 0
+    estancado = 0
+    diagnosticos = set()
+    while error and estancado < 3:
+        comprobar()
+        intento += 1
+        diagnosticos.add(tuple(re.findall(r"(?m)^error.*", error)))
+        if traza:
+            traza({"tipo": "aviso", "texto": f"Corrigiendo y verificando Rust · intento {intento}"})
+        instruccion = (prompt + "\nDevuelve el archivo corregido completo. Conserva sus funciones. "
+                       "Resuelve el primer error de rustc antes de los demás. "
+                       "Si los tipos no coinciden, simplifica el match y separa el parseo.")
+        material = "Diagnóstico rustc:\n" + error[:1800] + "\nCódigo:\n" + mejor
+        if estancado == 1:
+            instruccion += " La solución anterior no funcionó. Reescribe la sección defectuosa con tipos explícitos."
+        elif estancado:
+            instruccion += " Cambia de estrategia. Reimplementa el programa desde cero usando solo std."
+            material = error[:1000]
+        candidato = bloque(generar(instruccion, material, remoto), "rs")
+        if not candidato or candidato in vistos:
+            estancado += 1
+            continue
+        vistos.add(candidato)
+        candidato, nuevo = comprobar_rust(candidato, rustc)
+        if not nuevo:
+            return candidato, ""
+        firma = tuple(re.findall(r"(?m)^error.*", nuevo))
+        if cantidad(nuevo) > cantidad(error) or firma in diagnosticos:
+            estancado += 1
+            continue
+        estancado = 0 if cantidad(nuevo) < cantidad(error) else estancado + 1
+        mejor, error = candidato, nuevo
+    if error:
+        mejor, error = reparar_por_lineas(mejor, error, rustc, generar, remoto, traza)
+    return mejor, error
+
+
+def reparar_por_lineas(codigo, error, rustc, generar, remoto, traza):
+    """El agente de código edita únicamente la sentencia marcada, sin regenerar todo."""
+    firmas = set()
+    while error:
+        comprobar()
+        marca = re.search(r"--> main\.rs:(\d+):\d+", error)
+        if not marca:
+            break
+        i = int(marca[1]) - 1
+        lineas = codigo.splitlines()
+        if not 0 <= i < len(lineas):
+            break
+        firma = (i, error.splitlines()[0])
+        if firma in firmas:
+            break
+        firmas.add(firma)
+        if traza:
+            traza({"tipo": "aviso", "texto": f"Revisando Rust en la línea {i+1}"})
+        contexto = "\n".join(f"{n+1}: {lineas[n]}" for n in range(max(0,i-16), min(len(lineas), i+10)))
+        orden = (f"Corrige solo la línea {i+1} de Rust. Responde con un bloque rust que "
+                 "contenga únicamente la línea corregida, sin numeración. Mantén el comportamiento.")
+        parche = bloque(generar(orden, error[:1700] + "\n" + contexto, remoto), "rs").strip()
+        if not parche or "\n" in parche or parche == lineas[i].strip():
+            break
+        lineas[i] = re.match(r"\s*", lineas[i])[0] + parche
+        candidato, fallo = comprobar_rust("\n".join(lineas) + "\n", rustc)
+        if fallo and fallo.count("error[") > error.count("error["):
+            break
+        codigo, error = candidato, fallo
+    return codigo, error
+
+
+def bloque(respuesta, ext):
+    bloques = re.findall(r"^ *\x60{3}([\w+-]*)[^\n]*\n(.*?)^ *\x60{3}[ \t]*$", respuesta, re.M | re.S)
+    for etiqueta, contenido in bloques:
+        if etiqueta.lower() in ("", ext, LENGUAJE[ext]) and contenido.strip():
+            return contenido.strip() + "\n"
+    return ""
+
+
+def intentar(texto, config, permiso, generar, traza):
+    s = normalizar(texto)
+    objetivo = re.findall(r"(?<![\w./\\-])([\w-]+\.(?:rs|html|go|py|js))\b", texto, re.I)
+    if len(objetivo) != 1 or not re.search(r"\b(un solo archivo|un unico archivo|archivo independiente)\b", s):
+        return None
+    nombre = objetivo[0]
+    ext = nombre.rsplit(".", 1)[1].lower()
+    root = Path(actual().workspace)
+    ruta = root / nombre
+    if ruta.exists() or ruta.is_symlink():
+        return None
+    material = ""
+    remoto = bool(config.get("_revision_api"))
+    adaptar = ext == "html" and re.search(r"\b(anadele|agregale|misma|mismo|dale|mejora)\b", s)
+    if remoto or adaptar:
+        # Solo compartir los archivos de código de esta sesión que el usuario aprueba.
+        previos = cache_proyecto.cargar_mensajes_sesion(actual().session_id)
+        for m in reversed(previos):
+            if m.get("rol") != "ia" or m.get("canal") != "tecnico":
+                continue
+            for previo in re.findall(r"Guardé ([\w-]+\.(?:rs|py|go|js|html))\b", m.get("texto", "")):
+                fuente = root / previo
+                if fuente.is_file() and not fuente.is_symlink() and fuente.stat().st_size < 24000:
+                    if (remoto or config.get("modo_motor") == "API") and (
+                            not permiso or not permiso("compartir código con API", {"archivo": str(fuente)})):
+                        return "No se compartió el archivo con la API."
+                    material = fuente.read_text(encoding="utf8")
+                    break
+            if material:
+                break
+        if remoto and not material:
+            return "No encontré una entrega previa de esta sesión para adaptar. Selecciona el archivo de origen."
+    if not permiso or not permiso("crear archivo", {"ruta": str(ruta)}):
+        return "Creación cancelada."
+    if traza:
+        traza({"tipo": "aviso", "texto": f"Preparando {nombre} con {'API' if remoto or config.get('modo_api_codigo') and config.get('modo_motor') != 'Híbrido' else 'Ollama'}…"})
+    prompt = (texto + "\nResponde únicamente con un bloque Markdown de " + LENGUAJE[ext] +
+              " que contenga el archivo completo, sin pasos de instalación ni explicaciones. "
+              "No incluyas rutas de mi equipo. Sin dependencias externas. Usa solo la biblioteca estándar.")
+    if ext == "rs":
+        prompt += (" Rust edition 2021. Incluye fn main. Usa tipos explícitos cuando haya ambigüedad. "
+                   "Rechaza entradas no numéricas sin panic ni NaN. En patrones de tuplas usa tantos campos como en el match, con _ para campos ignorados. En match sobre argumentos de tipo String usa .as_str() para comparar literales.")
+    colores = []
+    if "fondo de pantalla" in s:
+        from services.image_vision import paleta_fondo
+        colores = paleta_fondo()
+        if colores and ((not remoto and config.get("modo_motor") != "API") or permiso("compartir paleta con API", {"colores": colores})):
+            prompt += " Usa estos colores del fondo de pantalla con texto de alto contraste: " + ", ".join(colores)
+        else:
+            colores = []
+            prompt += " No hay paleta disponible. Usa el estilo alternativo sin afirmar que viste el escritorio."
+    if ext == "html":
+        from services.banco_visual import referencia
+        prompt += "\n" + referencia()
+        prompt += (" HTML autocontenido, sin conexiones externas. Implementa la interacción en JavaScript "
+                   "sin eval ni Function. Sé compacto, máximo 3500 caracteres para el archivo completo. "
+                   "Genera botones con un bucle. Usa una misma función para teclado y botones. "
+                   "Muestra errores de entrada de forma visible y permite recuperarse. "
+                   "No repitas el archivo de referencia ni incluyas explicaciones.")
+    propuesta = generar(prompt, material, remoto)
+    fuente = bloque(propuesta, ext)
+    componente = False
+    if ext == "html":
+        from services.banco_visual import insertar
+        fuente = insertar(fuente, texto, colores)
+        if ("calculadora" in s and "cientific" in s and "sin componentes" not in s
+                and (not all(k in fuente for k in ("keydown", "sin", "sqrt", "Enter", "Escape"))
+                     or re.search(r"\b(?:eval|Function)\s*\(", fuente))):
+            from services.teclado_cientifico import montar
+            fuente = montar(texto, propuesta, colores)
+            componente = True
+    if not fuente:
+        return "La respuesta no contenía un archivo completo. No se escribió contenido parcial."
+    estado = ("Usé el teclado científico del banco local con soporte para botones y teclado."
+              if componente else "Archivo generado sin ejecutar.")
+    rustc = buscar_rustc() if ext == "rs" else None
+    if rustc and "sin terminal" not in s and permiso("comprobar Rust", {"ruta": str(ruta), "compilador": rustc}):
+        try:
+            original = fuente
+            if "calculadora" in s:
+                from services.control_entrega import completar_alias
+                fuente = completar_alias(fuente)
+            fuente, error = reparar_rust(fuente, rustc, prompt, generar, remoto, traza)
+            if error:
+                comprobar()
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf8", suffix=".rs.txt",
+                                                 prefix="ZeraiME-borrador-", delete=False) as archivo:
+                    archivo.write(fuente)
+                return (f"No pude validar {nombre} tras la reparación. Conservé el borrador en "
+                        f"{archivo.name} sin instalarlo en el proyecto.")
+            estado = ("Corregí el código y volví a comprobarlo. " if original != fuente else "")
+            estado += "Compilé el programa con Rust."
+        except (OSError, subprocess.TimeoutExpired):
+            return "No pude completar la comprobación con rustc. No se creó el archivo del proyecto."
+    probar = bool(config.get("_pruebas_entrega") or re.search(r"\b(pruebas|tests|testing)\b", s))
+    if (probar and "calculadora" in s and "cientific" in s and "sin terminal" not in s
+            and "sin pruebas" not in s and ((ext == "rs" and rustc and "Compilé" in estado)
+                                           or (ext == "html" and "sin componentes" not in s))):
+        from services.teclado_cientifico import montar
+        from services.control_entrega import comprobar_entrega
+        fuente, pruebas = comprobar_entrega(
+            root, nombre, fuente, prompt, generar, remoto, permiso, traza, rustc,
+            lambda: montar(texto, propuesta, colores))
+        estado += " " + pruebas
+    comprobar()
+    with ruta.open("x", encoding="utf8") as destino:
+        destino.write(fuente)
+    cache_proyecto.registrar_archivo_sesion(nombre)
+    if traza:
+        traza({"tipo": "archivo", "nombre": nombre, "ruta": str(ruta)})
+    return f"Guardé {nombre} en la carpeta del proyecto. {estado}"

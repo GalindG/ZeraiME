@@ -9,7 +9,7 @@ DEFAULTS = {
     "acciones_estructuradas": True,
     "lote_local": 128,
     "hilos_local": 0,  # Ollama elige los hilos del equipo.
-    "cache_prompts_mb": 0, "consultas_api": 3, "limite_api": 200,
+    "cache_prompts_mb": 0, "consultas_api": 6, "limite_api": 200,
 }
 
 

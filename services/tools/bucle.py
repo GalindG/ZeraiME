@@ -2922,6 +2922,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     esperas_cambio_visual = 0
     ultima_firma_error = None
     archivos_rotos = {}
+    modulos_guardados = set()
     fallos_verif = {}
     fallos_pruebas = {}
     reintentos_llamada = 0
@@ -3709,6 +3710,11 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                         ver = edicion_estatica.revisar(rel_real, _leer_texto_ws(rel_real))
                         if ver:
                             tr.verificacion(*ver, paso)
+                            ruta_guardada = edicion_estatica.normalizar(rel_real)
+                            if not ver[0]:
+                                modulos_guardados.discard(ruta_guardada)
+                            elif nombre == "crear":
+                                modulos_guardados.add(ruta_guardada)
                     else:
                         ver = _verificar_archivo(rel_real, tr, paso)
                     if ver and not ver[0]:
@@ -4166,6 +4172,11 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             break
 
         if solo_edicion and es_construccion:
+            # Con una lista cerrada y módulos completos el siguiente turno suele
+            # reescribir lo entregado. Las ediciones parciales sí necesitan más pasos.
+            if (destinos and destinos <= modulos_guardados and not p.items
+                    and not es_api and escritura_ok_paso):
+                break
             continue
 
         # Un plan heredado completo no demuestra que la petición actual haya

@@ -44,7 +44,7 @@ def completar_generacion(generar, mensajes, debe_detenerse=None, intentos=3, *,
                            "Emite una sola acción pequeña y completa con argumentos válidos.")
         else:
             text = unir_sin_repetir(text, result)
-            instruccion = ("Continúa el texto parcial desde su final sin repetirlo. "
+            instruccion = ("Continúa desde el último carácter del texto parcial sin repetirlo. Si hay un bloque de código abierto, termínalo sin volver a abrirlo. "
                            "Completa solo la siguiente parte." if text.strip() else
                            "El intento anterior terminó sin una salida utilizable. "
                            "Responde directamente a la petición o emite una sola acción pequeña y completa.")

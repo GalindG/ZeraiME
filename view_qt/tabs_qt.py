@@ -1092,10 +1092,12 @@ class PanelChat(_PanelBase):
         hb = QHBoxLayout()
         hb.setSpacing(3)
         self.combo_modo = QComboBox()
-        self.combo_modo.addItems(["Chat", "Código"])
-        self.combo_modo.setFixedWidth(65)
+        self.combo_modo.addItems(["Chat", "Código", "Híbrido"])
+        self.combo_modo.setToolTip("Híbrido elige Chat o Código según la petición.")
+        self.combo_modo.setFixedWidth(87)
         self.chk_api = QComboBox()
         self.chk_api.addItems(["Local", "API", "Híbrido"])
+        self.chk_api.setToolTip("Motor de inferencia. Híbrido combina Ollama y API.")
         self.chk_api.setFixedWidth(83)
         self.combo_submodo = QComboBox()
         self.combo_submodo.addItems(["Simple", "Constructor"])
@@ -1277,6 +1279,8 @@ class PanelChat(_PanelBase):
         self._actualizar_submodo()
 
     def modo_actual(self):
+        if self.combo_modo.currentText() == "Híbrido":
+            return "auto"
         if self.combo_modo.currentText() != "Código":
             return "chat"
         return "constructor" if self.combo_submodo.currentText() == "Constructor" else "simple"
@@ -1416,7 +1420,9 @@ class PanelChat(_PanelBase):
         except Exception:
             mensajes = []
         for m in mensajes:
-            if m.get("rol") == "usuario":
+            if m.get("tipo") == "cambio_modo":
+                self.separador_modo(m.get("texto", ""))
+            elif m.get("rol") == "usuario":
                 self.append_user(m.get("texto", ""))
             elif m.get("rol") == "ia" or m.get("tipo") == "resultado_pdf":
                 self.append_ia(m.get("texto", ""))
@@ -1520,7 +1526,7 @@ class PanelChat(_PanelBase):
         self._ultimo_user = texto
         if texto:
             self.append_user(texto)
-        self.enviar.emit(texto, self.modo_actual() != "chat", adj, self.modo_actual())
+        self.enviar.emit(texto, self.modo_actual() in ("simple", "constructor"), adj, self.modo_actual())
 
     def stream_delta(self, t):
         self.lbl_stream.setText("Zerai: " + t[-220:])
@@ -1625,6 +1631,11 @@ class PanelChat(_PanelBase):
             else:
                 out.append(inline(p))
         return "".join(out)
+
+    def separador_modo(self, texto):
+        from html import escape
+        self.historial.append(
+            f'<p align="center" style="margin:8px 0; font-size:10pt;">— {escape(texto)} —</p>')
 
     def append_user(self, texto):
         self.historial.append(

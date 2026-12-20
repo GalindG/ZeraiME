@@ -67,7 +67,25 @@ def _json_subprocess(cmd, cwd, timeout=90):
 def _revisar_archivo(path, root, mode, problemas, pasos, capturas):
     ext = path.suffix.lower()
     rel = str(path.relative_to(root)).replace("\\", "/")
-    if ext == ".py":
+    checks = {
+        ".rs": ["rustc", "--edition=2021", "--crate-type=lib", "--emit=metadata",
+                "--crate-name=revision", "--out-dir=/tmp", str(path)],
+        ".go": ["gofmt", "-e", "-l", str(path)],
+        ".c": ["gcc", "-fsyntax-only", str(path)],
+        ".cpp": ["g++", "-std=c++20", "-fsyntax-only", str(path)],
+        ".java": ["javac", "-proc:none", "-d", "/tmp", str(path)],
+        ".php": ["php", "-l", str(path)],
+        ".rb": ["ruby", "-c", str(path)],
+        ".lua": ["luac5.4", "-p", str(path)],
+    }
+    if ext in checks:
+        if ext == ".rs" and (root / "Cargo.toml").is_file():
+            return
+        ok, detalle = _ejecutar(checks[ext], cwd=root)
+        pasos.append({"nombre": f"{checks[ext][0]} {rel}", "ok": ok, "detalle": detalle[:600]})
+        if not ok:
+            problemas.append(f"{rel}: {detalle[:400]}")
+    elif ext == ".py":
         ok, detalle = _ejecutar([sys.executable, "-m", "py_compile", str(path)], cwd=root)
         pasos.append({"nombre": f"Python {rel}", "ok": ok, "detalle": detalle[:600]})
         if not ok:
@@ -184,6 +202,26 @@ def main():
 
     archivos = _archivos(root, [Path(p).resolve() for p in ns.files])
     problemas, pasos, capturas = [], [], []
+    for manifest, check, test in [
+        ("Cargo.toml", ["cargo", "check"], ["cargo", "test"]),
+        ("go.mod", ["go", "vet", "./..."], ["go", "test", "./..."]),
+    ]:
+        if (root / manifest).is_file():
+            cmd = test if ns.mode == "complete" else check
+            if manifest == "Cargo.toml":
+                cmd.extend(["--offline", "--target-dir", "/tmp/target"])
+                if not (root / "Cargo.lock").is_file():
+                    import shutil
+                    copy = Path("/tmp/rust-project")
+                    shutil.copytree(root, copy, symlinks=True, ignore=shutil.ignore_patterns(".git", "target", "node_modules", "cache"))
+                else:
+                    copy = root
+            else:
+                copy = root
+            ok, detalle = _ejecutar(cmd, cwd=copy, timeout=90)
+            pasos.append({"nombre": " ".join(cmd[:2]), "ok": ok, "detalle": detalle[:1000]})
+            if not ok:
+                problemas.append(f"{manifest}: {detalle[:500]}")
     for path in archivos:
         try:
             _revisar_archivo(path, root, ns.mode, problemas, pasos, capturas)

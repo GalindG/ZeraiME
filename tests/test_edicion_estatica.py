@@ -36,9 +36,9 @@ class EdicionEstaticaTests(TestCase):
     def test_no_invoca_comandos_ni_gate_incluso_si_lo_pide_el_modelo(self):
         with tempfile.TemporaryDirectory() as td, patch("utils.workspace.ruta_base", return_value=td):
             ctx = RunContext.crear(cache_proyecto.nueva_sesion(), td, {})
-            turns = iter(["[TOOL: crear | archivo: dato.py | contenido: n = 1]",
-                          "[TOOL: crear | archivo: extra.txt | contenido: texto]",
-                          "[TOOL: ejecutar | comando: python dato.py]", "Listo"])
+            turns = iter(["[TOOL: crear | archivo: extra.txt | contenido: texto]",
+                          "[TOOL: ejecutar | comando: python dato.py]",
+                          "[TOOL: crear | archivo: dato.py | contenido: n = 1]", "Listo"])
             with usar(ctx), patch("services.tools.ejecutar.ejecutar_sync") as ejecutar, patch(
                     "services.quality_gate.verificar_tras_escritura") as pre, patch.object(
                     bucle, "_puerta_de_calidad", return_value=[]) as gate:
@@ -52,3 +52,16 @@ class EdicionEstaticaTests(TestCase):
                 self.assertFalse(Path(td, "extra.txt").exists())
                 self.assertIn("pendiente", result["respuesta"])
                 self.assertEqual(session_checkpoint.cargar()["estado"], "pendiente")
+
+    def test_cierra_tras_el_ultimo_modulo_y_no_antes(self):
+        with tempfile.TemporaryDirectory() as td, patch("utils.workspace.ruta_base", return_value=td):
+            ctx = RunContext.crear(cache_proyecto.nueva_sesion(), td, {})
+            turns = iter(["[TOOL: crear | archivo: base.py | contenido: n = 1]",
+                          "[TOOL: crear | archivo: app.py | contenido: import base]"])
+            with usar(ctx):
+                result = bucle.ejecutar_tarea([], lambda _: next(turns, "Fin"),
+                    objetivo="Crea base.py y app.py sin terminal. Solo modifica los archivos solicitados.",
+                    es_codigo=True, max_pasos=5)
+                self.assertEqual(result["pasos"], 2)
+                self.assertEqual(set(result["archivos"]), {"base.py", "app.py"})
+                self.assertIn("pendiente", result["respuesta"])

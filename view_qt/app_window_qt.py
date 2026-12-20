@@ -7,6 +7,7 @@ Puente con el backend existente mediante señales.
 
 import ctypes
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -391,7 +392,7 @@ class ZeraiApp(QObject):
         opciones.setContentsMargins(0, 0, 0, 0)
         opciones.setSpacing(3)
         self.burbuja_modo = QComboBox()
-        self.burbuja_modo.addItems(["Chat", "Código"])
+        self.burbuja_modo.addItems(["Chat", "Código", "Híbrido"])
         self.burbuja_modo.currentTextChanged.connect(lambda _: self._sync_api_labels())
         self.burbuja_api = M.BotonGel("Local", t["tab"], alto=21)
         self.burbuja_api.clicked.connect(self._alternar_api_burbuja)
@@ -582,7 +583,8 @@ class ZeraiApp(QObject):
         self.burbuja_entrada.clear()
         self._aviso_burbuja("")
         self.cajones["chat"][1].append_user(texto)
-        self._enviar_chat(texto, es_codigo, [], "simple" if es_codigo else "chat")
+        self._enviar_chat(texto, es_codigo, [], "auto" if self.burbuja_modo.currentText() == "Híbrido"
+                          else "simple" if es_codigo else "chat")
         self._plegar_burbuja()
 
     def _burbuja_ampliar(self, *, constructor=False):
@@ -660,7 +662,7 @@ class ZeraiApp(QObject):
         q.addWidget(self.quick_chips)
         hb = QHBoxLayout()
         self.quick_modo = QComboBox()
-        self.quick_modo.addItems(["Chat", "Código"])
+        self.quick_modo.addItems(["Chat", "Código", "Híbrido"])
         self.quick_modo.setFixedWidth(68)
         self.quick_modo.currentTextChanged.connect(self._quick_modo)
         self.quick_submodo = QComboBox()
@@ -901,7 +903,7 @@ class ZeraiApp(QObject):
         self.cajones["chat"][1].append_user(texto)
         self.quick_estado.setText("Generando")
         self.quick_estado.show()
-        self._enviar_chat(texto, es_codigo, adj, modo)
+        self._enviar_chat(texto, es_codigo, adj, "auto" if self.quick_modo.currentText() == "Híbrido" else modo)
 
     def _quick_adjuntar(self):
         rutas, _ = QFileDialog.getOpenFileNames(self.quick, "Adjuntar archivos", "",
@@ -2030,7 +2032,7 @@ class ZeraiApp(QObject):
         es_codigo = self.quick_modo.currentText() == "Código"
         modo = ("constructor" if self.quick_submodo.currentText() == "Constructor"
                 else "simple") if es_codigo else "chat"
-        self._enviar_chat(texto, es_codigo, [], modo)
+        self._enviar_chat(texto, es_codigo, [], "auto" if self.quick_modo.currentText() == "Híbrido" else modo)
 
     def _ir_inicio(self):
         scr = self.avatar.screen().availableGeometry()
@@ -2489,10 +2491,37 @@ class ZeraiApp(QObject):
         sid = chat.combo_sesiones.currentData() or sesion_activa_id() or nueva_sesion()
         cfg = dict(self.config)
         modo = modo or ("constructor" if es_codigo else "chat")
+        from services.chat_rapido import ruta
+        auto = modo == "auto"
+        anterior = getattr(self, "_ultimo_destino", None)
+        previo = anterior[1] if anterior and anterior[0] == sid else ""
+        if auto or (modo == "chat" and not cfg.get("roleplay_activo")):
+            modo = ruta(texto, previo, auto)
+            es_codigo = modo != "chat"
+            if es_codigo:
+                cfg["roleplay_activo"] = False
+        if auto and cfg.get("modo_motor") == "Híbrido" and modo == "constructor":
+            from services.chat_rapido import normalizar
+            if re.search(r"\b(diseno|estilo|interfaz|paleta|css)\b", normalizar(texto)):
+                cfg["_revision_api"] = True
         api = bool(self.config.get("modo_api_codigo" if modo != "chat" else "modo_api_chat"))
         if modo == "constructor" and not api and not self._constructor_local_activo():
             self._avisar_constructor_local()
             modo, es_codigo = "simple", True
+        motor = cfg.get("modo_motor") or ("API" if api else "Local")
+        if motor == "Híbrido":
+            motor = "API" if (modo == "simple" or cfg.get("_revision_api")) else "Local"
+            if modo == "chat" and re.search(r"\b(investiga|compara|contrasta|analiza)\b", texto, re.I):
+                motor = "API"
+        destino = (sid, modo, motor)
+        if (auto or es_codigo or anterior) and destino != anterior:
+            etiqueta = "Código" if es_codigo else "Chat"
+            evento = f"Se cambió a modo {etiqueta} · {motor}"
+            chat.separador_modo(evento)
+            cfg["_cambio_modo"] = evento
+        cfg["_motor_turno"] = motor
+        self._ultimo_destino = destino
+        self._ultimo_texto_usuario = texto
         self._buf = ""
         self._run_id = getattr(self, "_run_id", 0) + 1
         rid = self._run_id
@@ -2556,9 +2585,12 @@ class ZeraiApp(QObject):
         adjunto = ""
         documentos = acepta(texto, adjuntos) or (edicion_portada(texto) and
                       any(Path(r).suffix.casefold() == ".pdf" for r in adjuntos))
-        if adjuntos and (cfg.get("roleplay_activo") or not documentos):
+        imagen_directa = (modo == "chat" and len(adjuntos or []) == 1 and not documentos
+                          and Path(adjuntos[0]).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"))
+        if adjuntos and not imagen_directa and (cfg.get("roleplay_activo") or not documentos):
             adjunto = self._preparar_adjuntos(adjuntos, "codigo" if es_codigo else "chat")
         cfg["_interaccion"] = modo
+        cfg["_imagen_directa"] = imagen_directa
         cfg["_objetivo_actual"] = texto
         cfg["_adjuntos_descripcion"] = adjunto
         cfg["_adjuntos_imagenes"] = [
@@ -2588,25 +2620,51 @@ class ZeraiApp(QObject):
                   observar(self.puente.resultado_pdf.emit)):
                 cache_proyecto.agregar_mensaje_sesion(
                     sid, "usuario", texto or "[Adjuntos enviados]", "usuario", canal)
+                if cfg.get("_cambio_modo"):
+                    cache_proyecto.agregar_mensaje_sesion(
+                        sid, "sistema", cfg["_cambio_modo"], "cambio_modo", canal,
+                        meta={"modo": modo, "motor": cfg["_motor_turno"]})
+                def registrar_traza(ev):
+                    if ev.get("tipo") == "cambio_modo":
+                        motor_actual = ev["motor"]
+                        if motor_actual == cfg.get("_motor_turno"):
+                            return
+                        cfg["_motor_turno"] = motor_actual
+                        etiqueta = "Código" if es_codigo else "Chat"
+                        ev = dict(ev, destino=(sid, modo, motor_actual),
+                                  texto=f"Se cambió a modo {etiqueta} · {motor_actual}")
+                        cache_proyecto.agregar_mensaje_sesion(
+                            sid, "sistema", ev["texto"], "cambio_modo", canal,
+                            meta={"modo": modo, "motor": motor_actual})
+                    self.puente.traza.emit(ev)
+
                 resp = ai_agent.invocar_ia(
                     texto, texto_adjunto=adjunto, modo_codigo=es_codigo,
                     on_token=vivo(lambda t: self.puente.token.emit(t)),
                     on_reasoning_cb=vivo(lambda t: self.puente.razonamiento.emit(t)),
-                    traza_cb=vivo(lambda ev: self.puente.traza.emit(ev)),
+                    traza_cb=vivo(registrar_traza),
                     permiso_cb=lambda n, d: self._permiso(n, d),
                     adjuntos=adjuntos)
-                cache_proyecto.agregar_mensaje_sesion(sid, "ia", resp or "", "ia", canal)
+                cache_proyecto.agregar_mensaje_sesion(sid, "ia", resp or "", "ia", canal,
+                    meta={"modo": modo, "motor": cfg.get("_motor_turno")})
             if rid == self._run_id:
                 self.puente.respuesta.emit(resp or "")
         except Exception as exc:
+            from services.api_client import PresupuestoAgotado
+            pausa = isinstance(exc, PresupuestoAgotado)
+            mensaje = ("Tarea en pausa por el presupuesto de este turno. La solicitud queda en la sesión. "
+                       "Puedes continuar en otro turno." if pausa else f"Error: {exc}")
             try:
                 with usar(run):
                     cache_proyecto.agregar_mensaje_sesion(
-                        sid, "ia", f"Error: {exc}", "ia", canal)
+                        sid, "ia", mensaje, "ia", canal)
+                    if pausa:
+                        from services.session_checkpoint import actualizar
+                        actualizar(estado="pendiente", solicitud=texto)
             except Exception:
                 pass
             if rid == self._run_id:
-                self.puente.respuesta.emit(f"Error: {exc}")
+                self.puente.respuesta.emit(mensaje)
 
     def _on_resultado_pdf(self, sid, texto):
         from services.tools.cache_proyecto import sesion_activa_id
@@ -2627,6 +2685,10 @@ class ZeraiApp(QObject):
             pass
 
     def _on_traza(self, ev):
+        if ev.get("tipo") == "cambio_modo" and "destino" in ev:
+            self._ultimo_destino = ev["destino"]
+            self.cajones["chat"][1].separador_modo(ev["texto"])
+            return
         if ev.get("tipo") == "gesto":
             self.avatar.gesto(ev.get("nombre"))
             return
@@ -2894,11 +2956,12 @@ class ZeraiApp(QObject):
             pass
 
     def _on_respuesta(self, texto):
+        animacion = None
         try:
             from services.ai_agent import extraer_gestos
+            from services.chat_rapido import gesto
             texto, gestos = extraer_gestos(texto)
-            for gesto in gestos[:1]:
-                self.avatar.gesto(gesto)
+            animacion = gestos[0] if gestos else gesto(texto, getattr(self, "_ultimo_texto_usuario", ""))
         except Exception:
             pass
         self.cajones["chat"][1].stream_fin(texto)
@@ -2926,7 +2989,9 @@ class ZeraiApp(QObject):
             pass
         self._hablar_respuesta(texto)
         try:
-            if not cargar_configuracion().get("voz_activada", True):
+            if animacion:
+                self.avatar.gesto(animacion)
+            elif not cargar_configuracion().get("voz_activada", True):
                 self.avatar.gesto("reposo")
         except Exception:
             pass

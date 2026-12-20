@@ -1068,6 +1068,12 @@ def _h_capturar_pagina(p):
 
 def _h_capturar_pantalla(p):
     """Captura de la PANTALLA completa (para apps fuera del navegador)."""
+    from services.run_context import actual
+    from model.runtime_settings import obtener_ajustes
+    from services.image_vision import _api_vision_activa
+    run = actual()
+    if run and not (obtener_ajustes(run.config).get("vision_local") or _api_vision_activa()):
+        return "Visión desactivada. No se tomó ninguna captura."
     from services.tools import verificador_visual as vv
     pregunta = str(p.get("pregunta") or p.get("consulta") or "").strip()
     ruta = vv.capturar_pantalla_real()

@@ -24,7 +24,7 @@ ZeraiME es un asistente de escritorio con chat y un agente de programación. Tra
 
 Abre **Personalización → Modelos y recursos** y elige los modelos, el contexto y los límites. En el chat selecciona el motor y elige **Constructor** para modificar un proyecto. En modo local, habilita antes **Activar el constructor local**. Selecciona una carpeta dedicada y revisa las solicitudes de autorización.
 
-En híbrido, el constructor empieza con herramientas locales y puede consultar la API al reconocer una tarea compleja o lecturas repetidas sin progreso. Deja al menos dos pasos locales entre esas consultas. El límite inicial es de tres peticiones por tarea híbrida y 200 por tarea API. Cada reintento HTTP de generación consume presupuesto. El límite se mide en peticiones, no en dinero. Una solicitud remota puede incluir fragmentos de código y resultados de herramientas.
+En híbrido, el constructor empieza con herramientas locales y puede consultar la API al reconocer una tarea compleja o lecturas repetidas sin progreso. Deja al menos dos pasos locales entre esas consultas. El límite inicial es de seis peticiones por tarea híbrida y 200 por tarea API. Cada reintento HTTP de generación consume presupuesto. El límite se mide en peticiones, no en dinero. Una solicitud remota puede incluir fragmentos de código y resultados de herramientas.
 
 La inferencia local permite trabajar sin conexión después de preparar los modelos y recursos. Las descargas iniciales, las búsquedas web y los conectores de red requieren conexión. Desactiva las herramientas externas cuando quieras mantener el trabajo en el equipo.
 
@@ -33,6 +33,15 @@ Consulta los [resultados y límites de las pruebas](docs/validacion-multiplatafo
 ## ZeraiME en acción
 
 ### Chat y agente de programación
+
+El selector **Chat / Código / Híbrido** controla la conversación. En **Híbrido**, pide un programa y después escribe «añádele un diseño». El segundo turno conserva el contexto de programación. Al preguntar la hora vuelves a Chat. Los avisos centrados indican el modo y el motor de cada transición y se guardan con el identificador `cambio_modo`. El selector **Local / API / Híbrido** controla dónde se ejecutan los modelos.
+
+Chat responde directamente a preguntas sobre la hora, el clima y la ubicación aproximada. La hora procede del equipo. El clima, la ubicación y la investigación pueden consultar servicios de internet incluso con inferencia local. Las búsquedas de Chat guardan resúmenes por perfil y fecha. Pide información actual para renovar una consulta. Las descripciones de imágenes quedan en la carpeta temporal `ZeraiME/vision`.
+
+Para ver una conversación automatizada en el cliente Qt, ejecuta `python run/flujo_visible.py`. Crea una carpeta temporal nueva, abre el proyecto y el libro de Excel y guarda `turnos.json` y `chat.txt`. Usa `--imagen` para analizar una imagen del repositorio con Moondream ya instalado, `--api` para enviar el código generado al proveedor configurado y `--abrir` para abrir Notepad en Windows y la página oficial de Rust. Con `--captura` y visión local activada se analiza una captura real del escritorio. En combinación con `--api` se comparte también la paleta de colores del fondo, sin adjuntar la imagen. La comprobación de la calculadora web requiere Playwright con Edge en Windows o Chromium en Linux. El resultado queda en `prueba-web.txt`. Con `--sin-api` se simula una desconexión antes de enviar una petición al proveedor. El modo por defecto crea el diseño localmente. El recorrido deja la ventana abierta. Los registros pueden incluir tu ubicación aproximada. Revísalos antes de compartirlos.
+
+[Comparación local reproducible con OpenCode](docs/comparativa-local.md)
+
 
 El tema Aero Violet muestra la conversación junto a las etapas y la actividad del agente.
 
@@ -142,11 +151,17 @@ Asigna un perfil por rol y selecciona el modo API. No se exige conexión a una w
 
 El cliente conserva motivo de finalización, consumo, razonamiento y llamadas nativas. Un corte `length` o una desconexión conserva el parcial; solo se ejecutan argumentos completos. Los errores transitorios tienen un máximo de tres intentos con espera cancelable. Tras agotar el presupuesto se muestra el error y se guarda la recuperación.
 
+### Banco de diseño local y pruebas de la calculadora
+
+Ejecuta `python run/galeria_visual.py` y abre `galeria.html`. El banco combina seis paletas, tres materiales y tres formas. Al crear un HTML autónomo el modelo puede elegir controles locales. Para una calculadora científica, si la propuesta no soporta teclado o usa evaluación dinámica de código, ZeraiME puede incorporar el teclado científico del banco. La interfaz HTML es autónoma e independiente del ejecutable Rust.
+
+El recorrido pide una carpeta `tests/`. El modelo propone expresiones aritméticas y Python contrasta los resultados esperados. ZeraiME agrega casos de regresión y guarda cada intento. Para ejecutar la batería de Rust se necesita `wasmtime` y la biblioteca estándar de Rust para `wasm32-wasip1`. La compilación nativa se realiza aparte. La ejecución WebAssembly tiene límites de memoria y de instrucciones y no recibe carpetas ni conexiones de red. Las comprobaciones de botones y teclado usan Playwright. Desde el proyecto generado se repite la batería con `python tests/probar_calculadora.py`.
+
 ## Comprobaciones con Docker
 
 Con Docker en ejecución y el modo Local o Híbrido seleccionado, el verificador intenta descargar `ghcr.io/galindg/zeraime-quality:src-<huella>` en la primera revisión. La etiqueta depende de los archivos de la imagen. Si la descarga falla, intenta compilar el Dockerfile incluido. Si no puede iniciar el contenedor, comunica que usará verificaciones parciales del equipo.
 
-El contenedor recibe el proyecto en modo de solo lectura, sin red, con dos CPU y 2 GiB de memoria. La revisión completa detecta pruebas Python y Node, proyectos TypeScript y páginas web. Las dependencias de cada proyecto deben estar disponibles. El aislamiento de esta imagen solo cubre la verificación en Docker. Los comandos de terminal del agente se ejecutan en el equipo.
+El contenedor recibe el proyecto en modo de solo lectura, sin red, con dos CPU y 2 GiB de memoria. La revisión completa detecta pruebas Python y Node, proyectos TypeScript y páginas web. También incluye Rust y Cargo, Go, PHP, Ruby, Lua, C, C++ y Java. Las dependencias de cada proyecto deben estar disponibles. El aislamiento de esta imagen solo cubre la verificación en Docker. Los comandos de terminal del agente se ejecutan en el equipo.
 
 ## Herramientas y proyectos
 

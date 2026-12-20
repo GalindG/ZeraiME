@@ -71,11 +71,71 @@ def contenido_multimodal(texto: str, imagenes, max_imagenes: int = 4):
     return partes if len(partes) > 1 else str(texto or "")
 
 
+def modelo_visual():
+    from model.runtime_settings import obtener_ajustes
+    return obtener_ajustes().get("modelo_vision") or MODELO_VISION
+
+
+def paleta_fondo():
+    """Lee el fondo local cuando está disponible. Solo devuelve colores RGB."""
+    from model.runtime_settings import obtener_ajustes
+    if not obtener_ajustes().get("vision_local"):
+        return []
+    from pathlib import Path
+    try:
+        if os.name == "nt":
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop") as clave:
+                ruta = Path(winreg.QueryValueEx(clave, "WallPaper")[0])
+        else:
+            import subprocess
+            from urllib.parse import urlparse, unquote
+            uri = subprocess.check_output(
+                ["gsettings", "get", "org.gnome.desktop.background", "picture-uri"],
+                timeout=2, text=True, stderr=subprocess.DEVNULL).strip().strip("'")
+            parsed = urlparse(uri)
+            if parsed.scheme != "file" or parsed.netloc:
+                return []
+            ruta = Path(unquote(parsed.path))
+        if str(ruta).startswith(("//", "\\\\")) or not ruta.is_file():
+            return []
+        with Image.open(ruta) as imagen:
+            imagen.thumbnail((128, 128))
+            colores = imagen.convert("RGB").quantize(8).convert("RGB").getcolors()
+            return ["#%02x%02x%02x" % rgb for _, rgb in sorted(colores, reverse=True)[:6]]
+    except (OSError, ValueError, Image.DecompressionBombError, TimeoutError):
+        return []
+    except Exception:
+        return []
+
+
+def guardar_resumen(ruta, texto):
+    if not texto or not texto.strip():
+        return texto
+    from pathlib import Path
+    import tempfile
+    from services.run_context import actual
+    from utils.atomic_store import escribir_json
+    import hashlib
+    try:
+        origen = Path(ruta)
+        huella = hashlib.sha256(origen.read_bytes()).hexdigest()
+        carpeta = Path(tempfile.gettempdir()) / "ZeraiME" / "vision"
+        carpeta.mkdir(mode=0o700, parents=True, exist_ok=True)
+        sesion = actual().session_id if actual() else ""
+        clave = hashlib.sha256((sesion + huella).encode()).hexdigest()
+        escribir_json(carpeta / (clave + ".json"), dict(sesion=sesion, sha256=huella,
+                      imagen=origen.name, resumen=texto, fecha=time.time()))
+    except OSError:
+        pass
+    return texto
+
+
 def _forzar_descarga_modelo_vision():
     try:
         requests.post(
             _endpoint("generate"),
-            json={"model": MODELO_VISION, "keep_alive": 0},
+            json={"model": modelo_visual(), "keep_alive": 0},
             timeout=5,
         )
     except Exception:
@@ -90,12 +150,12 @@ def _modelo_vision_existe() -> bool:
     except Exception:
         return False
 
-    nombre_base = MODELO_VISION.split(":")[0]
+    nombre_base = modelo_visual().split(":")[0]
     return any(m.get("name", "").split(":")[0] == nombre_base for m in modelos)
 
 
 def _descargar_modelo_vision(callback_progreso=None) -> None:
-    payload = {"model": MODELO_VISION, "stream": True}
+    payload = {"model": modelo_visual(), "stream": True}
     ultimo_porcentaje_impreso = -1
 
     with requests.post(_endpoint("pull"), json=payload, stream=True,
@@ -119,7 +179,7 @@ def _descargar_modelo_vision(callback_progreso=None) -> None:
 
             if porcentaje != ultimo_porcentaje_impreso:
                 ultimo_porcentaje_impreso = porcentaje
-                print(f"[VISION] Descargando '{MODELO_VISION}': {estado}"
+                print(f"[VISION] Descargando '{modelo_visual()}': {estado}"
                       f"{f' ({porcentaje}%)' if porcentaje is not None else ''}")
 
             if callback_progreso:
@@ -133,16 +193,16 @@ def _asegurar_modelo_vision_descargado(callback_progreso=None) -> None:
     if _modelo_vision_existe():
         return
 
-    print(f"[SISTEMA] El modelo de vision '{MODELO_VISION}' no esta descargado. "
+    print(f"[SISTEMA] El modelo de vision '{modelo_visual()}' no esta descargado. "
           f"Descargando (puede tardar varios minutos la primera vez)...")
     if callback_progreso:
         try:
-            callback_progreso(None, f"Descargando modelo de vision '{MODELO_VISION}'...")
+            callback_progreso(None, f"Descargando modelo de vision '{modelo_visual()}'...")
         except Exception:
             pass
 
     _descargar_modelo_vision(callback_progreso=callback_progreso)
-    print(f"[SISTEMA] Modelo de vision '{MODELO_VISION}' listo.")
+    print(f"[SISTEMA] Modelo de vision '{modelo_visual()}' listo.")
 
 OLLAMA_PS_URL = "http://localhost:11434/api/ps"
 TIMEOUT_ESPERA_VRAM_SEGUNDOS = 15.0
@@ -208,7 +268,7 @@ def analizar_imagen(ruta_imagen: str,
         comprobar()
         imagen_b64 = _codificar_imagen_base64(ruta_imagen, tamano_maximo)
         settings = obtener_ajustes()
-        kwargs = dict(model=MODELO_VISION, base_url=settings['ollama_url'],
+        kwargs = dict(model=modelo_visual(), base_url=settings.get("url_vision") or settings['ollama_url'],
             num_ctx=1024, num_predict=300, keep_alive=0, temperature=0,
             num_gpu=0 if settings['solo_cpu'] else None,
             client_kwargs={'timeout': TIMEOUT_SEGUNDOS})
@@ -308,7 +368,7 @@ def analizar_imagen_elegida(ruta, pregunta, perfil):
         texto = analizar_imagen(ruta, prompt=prompt, tamano_maximo=TAMANO_MAXIMO_IMAGEN)
     if not texto.strip():
         raise ValueError("El modelo de visión no devolvió una respuesta.")
-    return texto
+    return guardar_resumen(ruta, texto)
 
 
 
@@ -326,15 +386,15 @@ def analizar_con_pregunta(ruta_imagen: str, pregunta: str,
                                      tamano_maximo=tamano_maximo,
                                      max_tokens=800)
         if texto:
-            return texto
+            return guardar_resumen(ruta_imagen, texto)
         # En Modo API no bloquear la verificación con 400s de Ollama local.
         return ""
     try:
         from model.runtime_settings import obtener_ajustes
         if not obtener_ajustes()['vision_local'] or not _modelo_vision_existe():
             return ''
-        return analizar_imagen(ruta_imagen, prompt=pregunta,
-                               tamano_maximo=tamano_maximo)
+        return guardar_resumen(ruta_imagen, analizar_imagen(
+            ruta_imagen, prompt=pregunta, tamano_maximo=tamano_maximo))
     except Exception as e:
         print(f"[VISION] análisis local no disponible: {e}")
         return ""
@@ -360,9 +420,9 @@ def generar_descripcion_visual(ruta_imagen: str, callback_progreso=None,
                 return '**[Análisis visual no disponible: configura un proveedor con visión o activa un modelo local ya descargado en Recursos del agente.]**' 
         except Exception as e:
             return (
-                f"**[No se pudo analizar la imagen: el modelo de vision '{MODELO_VISION}' no "
+                f"**[No se pudo analizar la imagen: el modelo de vision '{modelo_visual()}' no "
                 f"estaba descargado y la descarga automatica fallo (revisa tu conexion a "
-                f"internet). Tambien puedes correr 'ollama pull {MODELO_VISION}' manualmente. "
+                f"internet). Tambien puedes correr 'ollama pull {modelo_visual()}' manualmente. "
                 f"(Detalle: {e})]**"
             )
 
@@ -399,4 +459,5 @@ if __name__ == "__main__":
 
 def _endpoint(name):
     from model.runtime_settings import obtener_ajustes
-    return obtener_ajustes()['ollama_url'] + '/api/' + name
+    cfg = obtener_ajustes()
+    return (cfg.get("url_vision") or cfg['ollama_url']).rstrip("/") + '/api/' + name

@@ -24,6 +24,10 @@ class ErrorAPI(Exception):
         self.reintentable = status_code is None or status_code == 429 or status_code >= 500
 
 
+class PresupuestoAgotado(ErrorAPI):
+    """Límite elegido en el perfil, independiente de la cuota del proveedor."""
+
+
 class ErrorContexto(ErrorAPI):
     """La entrada superó la ventana del proveedor; requiere compactar."""
     def __init__(self, message, status_code=400):
@@ -148,7 +152,7 @@ class ClienteAPIOnline:
         from services.run_context import actual
         run = actual()
         if run and not run.reservar_api():
-            raise ErrorAPI("Este modo o el límite de la tarea impide otra petición API.", 403)
+            raise PresupuestoAgotado("Se alcanzó el presupuesto configurado para este turno.", 403)
         return self._sesion.post(*args, **kwargs)
 
     def _solicitar(self, cuerpo, *, stream=False):

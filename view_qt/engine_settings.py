@@ -59,10 +59,20 @@ class Recursos(QDialog):
         self.kv.setToolTip("Activa Flash Attention y caché Q8 en un servidor nuevo. "
                            "El resultado depende de la GPU y el modelo.")
         form.addRow(self.kv)
+        self.vision = QCheckBox("Permitir visión local")
+        self.vision.setChecked(bool(cfg.get("vision_local")))
+        form.addRow(self.vision)
+        visual = QComboBox()
+        visual.setEditable(True)
+        from services.image_vision import MODELO_VISION
+        visual.addItems([MODELO_VISION, "moondream:latest"])
+        visual.setCurrentText(cfg.get("modelo_vision") or MODELO_VISION)
+        form.addRow("Modelo visual", visual)
+        self.campos["modelo_vision"] = visual
         for key, label, low, high, default in (
                 ("codigo_ctx", "Contexto local", 2048, 65536, 8192),
                 ("codigo_salida", "Salida local", 256, 8192, 2048),
-                ("consultas_api", "Peticiones por tarea híbrida", 0, 20, 3),
+                ("consultas_api", "Peticiones por tarea híbrida", 0, 20, 6),
                 ("limite_api", "Peticiones por tarea API", 0, 2000, 200)):
             spin = QSpinBox()
             spin.setRange(low, high)
@@ -120,6 +130,7 @@ class Recursos(QDialog):
 
     def valores(self):
         valores = {"solo_cpu": self.cpu.isChecked(), "kv_q8": self.kv.isChecked(),
+                   "vision_local": self.vision.isChecked(),
                    "directorio_modelos": self.directorio.text().strip()}
         for key, field in self.campos.items():
             valores[key] = field.value() if isinstance(field, QSpinBox) else field.currentText().strip()

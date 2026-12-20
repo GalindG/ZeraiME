@@ -37,7 +37,7 @@ def main():
             sys.exit(_ejecutar_qt())
 
 
-def _ejecutar_qt():
+def _ejecutar_qt(al_iniciar=None):
     _dpi()
     _identidad_windows()
     try:
@@ -68,6 +68,8 @@ def _ejecutar_qt():
         app.setWindowIcon(QIcon(ICONO_APP))
     app.setQuitOnLastWindowClosed(False)
     zerai = ZeraiApp()
+    if al_iniciar is not None:
+        al_iniciar(zerai)
     iniciar_preparacion()
     return app.exec()
 
