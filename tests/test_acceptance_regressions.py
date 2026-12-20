@@ -8,6 +8,27 @@ from services.run_context import RunContext, usar
 
 
 class AcceptanceRegressions(TestCase):
+    def test_denied_check_preserves_single_file_without_reprompting(self):
+        from services.confirmaciones import confirmaciones
+        from services import session_checkpoint
+        from services.tools import bucle, cache_proyecto as cache
+        with tempfile.TemporaryDirectory() as td, patch('utils.workspace.ruta_base', return_value=td):
+            sid = cache.nueva_sesion()
+            requests = []
+            turns = iter(['[TOOL: crear | archivo: suma.py | contenido: x = 1]',
+                          '[TOOL: ejecutar | comando: python suma.py]'])
+            with usar(RunContext.crear(sid, td, {})), confirmaciones(
+                    lambda action, _: requests.append(action) or False), patch.object(
+                    bucle, '_puerta_de_calidad', return_value=[]) as gate:
+                result = bucle.ejecutar_tarea([], lambda _: next(turns, 'Fin'),
+                    objetivo='Crea suma.py', es_codigo=True, max_pasos=5)
+                self.assertEqual(requests, ['ejecutar'])
+                self.assertEqual(result['motivo_cierre'], 'permiso')
+                self.assertEqual(result['pasos'], 2)
+                self.assertEqual(session_checkpoint.cargar()['estado'], 'pendiente')
+                self.assertEqual(Path(td, 'suma.py').read_text().strip(), 'x = 1')
+                gate.assert_not_called()
+
     def test_desktop_gate_launches_and_captures_even_with_passing_unit_tests(self):
         from services.tools import bucle, traza
         from services.tools.result import ResultadoHerramienta

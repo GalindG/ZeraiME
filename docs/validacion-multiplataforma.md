@@ -20,7 +20,9 @@ Se pidió a cada modelo crear únicamente `suma.py` con una función que sumara 
 
 Los tres modelos generaron la función. Tras revisar los archivos, se comprobaron por separado cero, positivos, negativos y decimales. Las funciones pasaron esos cuatro casos. ZeraiME conservó el estado pendiente porque su propia verificación no se completó. La prueba con Gemma se interrumpió por tiempo al compartir servidor con otra ejecución.
 
-Al principio Qwen repetía la creación y el plan. Tras limitar las herramientas del turno siguiente se observó una creación, una lectura, un intento de ejecución denegado y dos lecturas sin cambios. La verificación pendiente sigue siendo un límite de esa prueba.
+Al principio Qwen repetía la creación y el plan. Tras limitar las herramientas del turno siguiente todavía hubo lecturas sin cambios. Se ajustó el constructor local para que, en una entrega única sin plan, una lectura completa deje paso a la edición, la comprobación o la respuesta. La denegación de un comando de verificación deja la tarea pendiente sin repetir la solicitud de permiso al cierre.
+
+La última ejecución de Qwen 3.5 9B terminó en tres pasos. Creó el archivo, lo leyó y solicitó ejecutar el comando una sola vez. El agente informó de la verificación pendiente y conservó el archivo. Las cuatro comprobaciones externas pasaron. El resultado corresponde a esta tarea pequeña.
 
 Con la misma solicitud, OpenCode 1.19.3 y Gemma 4 12B intentaron escribir en una ruta de Linux fuera del directorio temporal de Windows. La restricción de directorio lo impidió. Esta comparación aislada, con contextos y clientes distintos, no establece superioridad frente a OpenCode o Codex.
 

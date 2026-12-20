@@ -406,7 +406,7 @@ def ejecutar_sync(comando: str, cwd: str | None = None,
     detalles = _detalles_autorizacion(comando, ruta, interprete, riesgo,
                                      {"timeout": timeout, "entorno": entorno or {}})
     if not autorizar("ejecutar", detalles, obligatoria=bool(riesgo.get("critico"))):
-        return {**res, "error": "El usuario no autorizó el comando."}
+        return {**res, "permiso_denegado": True, "error": "El usuario no autorizó el comando."}
     if verificacion == "playwright" and interprete != "python":
         return {**res, "error": "Para verificar Playwright usa el intérprete python y la ruta del script."}
     if interprete != "python":
@@ -644,7 +644,7 @@ def iniciar_segundo_plano(comando: str, cwd: str | None = None,
          "persistente": persistente, "entorno": entorno or {}})
     if not autorizar("ejecutar", detalles,
                      obligatoria=bool(riesgo.get("critico"))):
-        return {"ok": False, "error": "El usuario no autorizó el comando."}
+        return {"ok": False, "permiso_denegado": True, "error": "El usuario no autorizó el comando."}
 
     # --------------------------------------------------- puerto ya ocupado
     if puerto and _puerto_abierto("127.0.0.1", int(puerto)):

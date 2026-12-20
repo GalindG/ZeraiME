@@ -1522,7 +1522,9 @@ class ZeraiApp(QObject):
         dlg = Recursos(self.config, self.personalizar)
         self._ejecutar_dialogo(dlg)
         if dlg.result():
-            self.config.setdefault("agente", {}).update(dlg.valores())
+            if not isinstance(self.config.get("agente"), dict):
+                self.config["agente"] = {}
+            self.config["agente"].update(dlg.valores())
             guardar_configuracion(self.config)
             from services.ai_agent import invalidar_cache_llm
             invalidar_cache_llm()

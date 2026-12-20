@@ -2372,7 +2372,8 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                        permiso_cb, objetivo, traza_cb=None, debe_detenerse=None,
                        revisar_visual_cb=None, on_reasoning_cb=None, requiere_cambios=None,
                        prompt_override=None):
-    from services.tools.bucle import _CONTROL_PROGRESO, _TOOLS_LECTURA, _es_tarea_construccion, ejecutar_tarea
+    from services.tools.bucle import (_CONTROL_PROGRESO, _LECTURA_COMPLETA, _TOOLS_LECTURA,
+                                      _es_tarea_construccion, ejecutar_tarea)
     from services.tools.progreso import herramienta_preferida, herramienta_restringida
     from model.agent_loop_settings import obtener as ajustes_bucle
     from services.tools import asistente_local, protocolo
@@ -2528,6 +2529,9 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
                             str(m.get("content", "")).startswith("ENTREGA ÚNICA GUARDADA:") for m in msgs)
             if entregado:
                 autorizadas = autorizadas & {"leer", "editar", "probar", "ejecutar"}
+                if any(m.get("role") == "system" and m.get("content") == _LECTURA_COMPLETA
+                       for m in msgs[last_action + 1:]):
+                    autorizadas = autorizadas - {"leer"}
             schema = esquema(autorizadas)
             llm_turno = llm.con_formato(schema)
             ultimo_usuario = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=-1)

@@ -11,6 +11,42 @@ from services.run_context import RunContext, usar
 
 
 class MotorPortableTests(TestCase):
+    def test_biblioteca_acepta_latest_sin_confundir_otras_etiquetas(self):
+        with patch.object(ollama_launcher.requests, "get") as get:
+            get.return_value.json.return_value = {"models": [{"name": "local:latest"}]}
+            self.assertEqual(ollama_launcher.verificar_modelos_descargados(
+                modelos=["local", "local:latest", "local:8b"]), ["local:8b"])
+
+    def test_biblioteca_invalida_no_dispara_descargas(self):
+        with patch.object(ollama_launcher.requests, "get") as get, patch.object(
+                ollama_launcher, "asegurar_ollama_activo", return_value=True), patch.object(
+                ollama_launcher, "descargar_modelo") as descargar:
+            for respuesta in ({}, {"models": None}, {"models": [{}]}):
+                get.return_value.json.return_value = respuesta
+                with self.assertRaises(RuntimeError):
+                    ollama_launcher.preparar_modelo_para_turno("local", "http://localhost")
+            descargar.assert_not_called()
+
+    def test_perfil_danado_recupera_contexto_sin_habilitar_gasto(self):
+        import json
+        from model.runtime_settings import obtener_ajustes
+        for agente in [[], None, {"codigo_ctx": None, "codigo_salida": "oops",
+                                "ollama_url": [], "limite_api": True, "consultas_api": "oops"}]:
+            cfg = {"modo_motor": "Híbrido", "agente": agente}
+            ajustes = obtener_ajustes(cfg)
+            self.assertEqual(ajustes["codigo_ctx"], 8192)
+            self.assertEqual(ajustes["codigo_salida"], 2048)
+            self.assertFalse(RutaHibrida(cfg, "refactor").delegar(True))
+            for modo in ("Híbrido", "API"):
+                cfg["modo_motor"] = modo
+                self.assertFalse(RunContext("r", ".", json.dumps(cfg)).reservar_api())
+
+    def test_limites_coinciden_con_los_controles_del_perfil(self):
+        from model.runtime_settings import obtener_ajustes
+        cfg = obtener_ajustes({"agente": {"codigo_ctx": "2048", "codigo_salida": 8192,
+                                         "consultas_api": 300, "limite_api": -1}})
+        self.assertEqual((cfg["codigo_salida"], cfg["consultas_api"], cfg["limite_api"]), (1024, 20, 0))
+
     def test_escala_con_limite_y_espacio_para_trabajo_local(self):
         ruta = RutaHibrida({"modo_motor": "Híbrido", "agente": {"consultas_api": 2}}, "refactor")
         self.assertEqual([ruta.delegar(True) for _ in range(8)],

@@ -1,12 +1,14 @@
 """Decisiones por tarea. Los pasos normales y la verificación siguen en local."""
 import re
 
+from model.runtime_settings import limite_peticiones
+
 
 class RutaHibrida:
     def __init__(self, config, objetivo):
         self.objetivo = objetivo or ""
         self.activa = config.get("modo_motor") == "Híbrido"
-        self.restantes = max(0, min(20, int((config.get("agente") or {}).get("consultas_api", 3))))
+        self.restantes = limite_peticiones(config, True)
         self.compleja = bool(re.search(
             r"arquitectura|migraci[oó]n|refactor|concurren|multiplataforma|multiarchivo|"
             r"base de datos|backend|frontend", objetivo or "", re.I))

@@ -92,17 +92,30 @@ def _iniciar_ollama_en_segundo_plano(ejecutable: str, url_base=None):
         log_file.close()
 
 
+def modelos_instalados(url_base):
+    """Una consulta fallida no equivale a una biblioteca vacía."""
+    try:
+        resp = requests.get(f"{url_base.rstrip('/')}/api/tags", timeout=5, allow_redirects=False)
+        resp.raise_for_status()
+        items = resp.json()["models"]
+        if not isinstance(items, list):
+            raise ValueError("Lista inválida")
+        nombres = {item["name"] for item in items}
+        if not all(isinstance(n, str) and n for n in nombres):
+            raise ValueError("Nombre inválido")
+        return nombres
+    except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+        raise RuntimeError("No se pudo consultar la biblioteca de Ollama. "
+                           "Revisa la conexión antes de volver a intentar.") from exc
+
+
 def verificar_modelos_descargados(
         url_base: str = "http://localhost:11434", modelos=MODELOS_REQUERIDOS) -> list:
-    try:
-        resp = requests.get(f"{url_base}/api/tags", timeout=3)
-        resp.raise_for_status()
-        modelos_instalados = {m["name"] for m in resp.json().get("models", [])}
-    except Exception as e:
-        print(f"[ERROR] No se pudo consultar los modelos instalados en Ollama: {e}")
-        return list(modelos)
+    def etiqueta(nombre):
+        return nombre if ":" in nombre.rsplit("/", 1)[-1] else nombre + ":latest"
 
-    faltantes = [m for m in modelos if m not in modelos_instalados]
+    instalados = {etiqueta(nombre) for nombre in modelos_instalados(url_base)}
+    faltantes = [m for m in modelos if etiqueta(m) not in instalados]
     if faltantes:
         print(f"[SISTEMA] Modelos faltantes en Ollama: {faltantes}")
     else:
@@ -174,8 +187,8 @@ def preparar_modelo_para_turno(nombre, url_base, callback_progreso=None, debe_de
         return
     estado = asegurar_ollama_activo(callback_progreso=callback_progreso, url_base=url_base)
     if estado == "no_instalado":
-        raise RuntimeError("Instala Ollama desde https://ollama.com/download/windows "
-                           "y vuelve a enviar el mensaje, o selecciona el modo API.")
+        raise RuntimeError("No se encontró el ejecutable de Ollama. Revisa la descarga "
+                           "automática o instala Ollama desde https://ollama.com/download.")
     if estado is not True:
         raise RuntimeError("No se pudo conectar con Ollama. Comprueba que esté abierto "
                            "y revisa su URL en los ajustes.")

@@ -28,7 +28,8 @@ class ContextBudgetTests(TestCase):
                 schemas.append({variant["properties"]["herramienta"]["const"]
                                 for variant in self.format["oneOf"]})
                 action = ({'herramienta': 'crear', 'argumentos': {'nombre': 'messages.py', 'contenido': code}, 'respuesta': ''}
-                          if len(calls) == 1 else {'herramienta': 'responder', 'argumentos': {}, 'respuesta': 'Módulo guardado y verificado.'})
+                          if len(calls) == 1 else {'herramienta': 'leer', 'argumentos': {'nombre': 'messages.py'}, 'respuesta': ''}
+                          if len(calls) == 2 else {'herramienta': 'responder', 'argumentos': {}, 'respuesta': 'Módulo guardado y verificado.'})
                 yield AIMessageChunk(content=json.dumps(action), response_metadata={})
                 yield AIMessageChunk(content='', response_metadata={'done_reason': 'stop'})
         kwargs = {'base_url': 'http://local-test', 'model': 'coder', 'num_ctx': 8192, 'num_predict': 512}
@@ -43,8 +44,11 @@ class ContextBudgetTests(TestCase):
                     HumanMessage(content='Crea messages.py con el mensaje solicitado.')], True,
                     lambda _: None, config, None, 'Crea messages.py con el mensaje solicitado.')
             self.assertFalse(run.cancel_event.is_set())
-            self.assertEqual(len(calls), 2)
+            self.assertEqual(len(calls), 3)
             self.assertIn("crear", schemas[0])
+            self.assertIn("leer", schemas[1])
+            self.assertNotIn("leer", schemas[2])
+            self.assertIn("editar", schemas[2])
             self.assertNotIn("crear", schemas[1])
             self.assertIn("editar", schemas[1])
             self.assertIn("responder", schemas[1])

@@ -101,7 +101,9 @@ Los perfiles se almacenan en `$XDG_CONFIG_HOME/ZeraiME` o `~/.config/ZeraiME`. S
 
 ZeraiME reutiliza el servidor o el ejecutable instalado de Ollama. Si falta, busca el paquete oficial de GitHub para el sistema y la arquitectura, comprueba SHA-256 y lo extrae en el directorio de usuario. No necesita la interfaz gráfica de Ollama. Para AMD intenta incluir el complemento ROCm si está disponible. Ollama elige la aceleración según los controladores. Comprueba la carga real con `ollama ps`. Activa **Usar solo CPU** para deshabilitar la descarga de capas a GPU.
 
-En **Modelos y recursos → Carpeta de modelos** puedes seleccionar un directorio que contenga los subdirectorios `blobs` y `manifests`. Este ajuste se aplica al iniciar un servidor propio. Si ya hay un servidor activo, se respeta su configuración.
+En **Modelos y recursos → Ver instalados** puedes consultar el servidor de Ollama activo. Los modelos instalados aparecen primero en ambas listas y se conserva tu selección. Si falla la consulta, ZeraiME evita iniciar una descarga por error.
+
+En **Carpeta de modelos** puedes seleccionar un directorio que contenga los subdirectorios `blobs` y `manifests`. Este ajuste se aplica al iniciar un servidor propio. Si ya hay un servidor activo, se respeta su configuración.
 
 Para comparar modelos ya instalados, ejecuta `python run/benchmark_local.py qwen3.5:9b ministral-3:8b gemma4:12b`. Esta sonda evalúa respuestas JSON breves y velocidad. Usa las pruebas de aceptación para evaluar proyectos completos.
 

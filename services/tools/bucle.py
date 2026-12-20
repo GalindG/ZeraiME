@@ -71,6 +71,7 @@ _TOOLS_LECTURA = ("leer", "listar", "buscar", "localizar", "simbolos",
                   "buscar_archivos", "plan_leer", "entorno",
                   "procesos_agente", "ver", "read", "ls", "dir")
 _CONTROL_PROGRESO = "CONTROL DE PROGRESO:"
+_LECTURA_COMPLETA = "Entrega leída completa. Verifica, edita o responde con lo pendiente."
 _EXT_LANZADORES = {".bat", ".cmd", ".ps1", ".sh"}
 
 # Rescate de código: mínimo para considerar que un bloque es "archivo".
@@ -2676,6 +2677,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     avances_plan_vistos = set()
     vigilancia = None
     aborto_bucle = False
+    pausa_permiso = False
     paso_actual = 0
 
     firma_estado = None
@@ -3361,6 +3363,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         lecturas_paso = 0
         verificaciones_nuevas_paso = 0
         lecturas_efectivas_paso = 0
+        entrega_leida = False
+        entrega_guardada = (not es_api and es_construccion and not p.items
+                            and _entrega_unica(objetivo, archivos_tocados))
         if vigilancia is None and llamadas:
             vigilancia = Vigilancia()
         acciones_guard = []
@@ -3498,6 +3503,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     tr.tool_fin(nombre, False, "Permiso denegado por el usuario",
                                 0.0, paso)
                     resultados.append(f"[{nombre}] Permiso denegado por el usuario.")
+                    if entrega_guardada and nombre == "ejecutar":
+                        pausa_permiso = True
+                        break
                     continue
 
             # Contenido anterior (para diff) antes de ejecutar escrituras.
@@ -3537,6 +3545,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             revision_documental = metadatos.get("verificacion") == "visual_archivo"
             ok = res.ok if hasattr(res, "ok") else _tool_resultado_ok(nombre, res_str)
             tr.tool_fin(nombre, ok, res_str, time.monotonic() - t0, paso)
+            if entrega_guardada and nombre == "ejecutar" and metadatos.get("permiso_denegado"):
+                pausa_permiso = True
+                break
             acciones_guard[-1] = Accion(nombre, intento_guard.argumentos, res_str[:1000],
                                         not ok, escritura_shell)
             if revision_documental:
@@ -3551,6 +3562,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     tr.evento("flujo_escritorio", ok=ok, detalle=res_str[-1800:], paso=paso)
             if ok and nombre == 'leer':
                 ultimo_archivo_leido = params.get('nombre')
+                if (entrega_guardada and metadatos.get("truncado") is False
+                        and ultimo_archivo_leido == archivos_tocados[0]):
+                    entrega_leida = True
             if ok and nombre == "descargar":
                 for recurso in res.artefactos:
                     if recurso not in archivos_tocados:
@@ -3917,6 +3931,12 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     pass
 
         checkpoint.actualizar(plan=p.to_dict(), archivos=archivos_tocados, paso=paso)
+        if pausa_permiso:
+            # No volver a pedir el mismo permiso desde la puerta de calidad.
+            problemas = ["Verificación pendiente porque no se autorizó ejecutar el comando."]
+            ultima_respuesta = (f"Guardé {archivos_tocados[0]}. " + problemas[0]
+                                + " Puedes retomar la tarea cuando quieras.")
+            break
 
         # Si el modelo NARRÓ su intención ("voy a revisar...") y este paso solo
         # hizo LECTURAS (no tocó ningún archivo), se le exige pasar a la acción.
@@ -4062,6 +4082,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             scratch.append({"role": "assistant", "content": texto_scratch})
             scratch.append({"role": "tool", "content": "\n".join(resultados) or "(sin resultados)"})
 
+        if entrega_leida and not escritura_ok_paso:
+            scratch.append({"role": "system", "content": _LECTURA_COMPLETA})
         avance_disco = vigilancia.avanzar() if vigilancia is not None else False
         avanzados = {(it["id"], it["estado"]) for it in p.items
                      if estados_antes.get(it["id"]) in ("pendiente", "en_progreso")
@@ -4242,7 +4264,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     # Puerta de calidad también al salir por timeout/agotamiento/estancamiento:
     # las correcciones mecánicas (ensamblar, canvas, referencias) no gastan
     # generación y pueden convertir un proyecto roto en uno funcional.
-    if aborto_bucle:
+    if aborto_bucle or pausa_permiso:
         convergido = False
     elif fallo_generacion:
         recuperada = _recuperar_tarea_documento(objetivo, emitir, debe_detenerse)
@@ -4303,7 +4325,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                                                      problemas, ultima_respuesta)
 
     # Aprobación final también si el bucle salió por agotamiento/timeout.
-    if (not aborto_bucle and es_construccion and archivos_tocados
+    if (not aborto_bucle and not pausa_permiso and es_construccion and archivos_tocados
             and not _cumple(debe_detenerse)
             and rechazos_visuales < MAX_RECHAZOS_VISUALES
             and VISUAL_APROBACION_ACTIVA and revisar_visual_cb is not None):
@@ -4332,5 +4354,5 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     return {"respuesta": protocolo.limpiar_bloques(ultima_respuesta),
             "pasos": paso_actual, "plan": p, "eventos": tr.eventos,
             "agotado": not convergido, "archivos": archivos_tocados,
-            "motivo_cierre": "bucle" if aborto_bucle else ""}
+            "motivo_cierre": "permiso" if pausa_permiso else "bucle" if aborto_bucle else ""}
 

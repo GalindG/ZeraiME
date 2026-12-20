@@ -11,6 +11,7 @@ from model.runtime_settings import obtener_ajustes
 
 class Recursos(QDialog):
     gpu = Signal(str)
+    biblioteca = Signal(list, str)
 
     def __init__(self, config, parent=None):
         super().__init__(parent)
@@ -32,10 +33,14 @@ class Recursos(QDialog):
             combo.setCurrentText(cfg.get("modelo_" + role) or default)
             form.addRow("Chat local" if role == "chat" else "Código local", combo)
             self.campos["modelo_" + role] = combo
-        aviso = QLabel("Ollama descarga el modelo al usarlo por primera vez. "
-                       "El contexto y la salida se miden en tokens.")
-        aviso.setWordWrap(True)
-        form.addRow(aviso)
+        self._url = cfg["ollama_url"]
+        self.consultar = QPushButton("Ver instalados")
+        self.consultar.setToolTip("Consulta el servidor activo de Ollama sin iniciar descargas.")
+        self.consultar.clicked.connect(self._consultar)
+        self.biblioteca.connect(self._mostrar_modelos)
+        self.aviso = QLabel("Los modelos que falten se descargarán al usarlos.")
+        self.aviso.setWordWrap(True)
+        form.addRow(self.consultar, self.aviso)
         self.directorio = QLineEdit(cfg.get("directorio_modelos", ""))
         self.directorio.setPlaceholderText("Carpeta predeterminada de Ollama")
         self.directorio.setToolTip("Solo se aplica al iniciar un nuevo servidor desde ZeraiME.")
@@ -69,6 +74,36 @@ class Recursos(QDialog):
 
     def _limitar_salida(self, contexto):
         self.campos["codigo_salida"].setMaximum(min(8192, contexto // 2))
+
+    def _consultar(self):
+        self.consultar.setEnabled(False)
+        self.aviso.setText("Consultando Ollama…")
+        threading.Thread(target=self._buscar_modelos, daemon=True).start()
+
+    def _buscar_modelos(self):
+        from services.ollama_launcher import modelos_instalados
+        try:
+            nombres = sorted(modelos_instalados(self._url))
+            estado = f"Modelos instalados al inicio de las listas ({len(nombres)})."
+        except RuntimeError:
+            nombres, estado = [], "No se pudo consultar Ollama. Comprueba que esté activo."
+        try:
+            self.biblioteca.emit(nombres, estado)
+        except RuntimeError:
+            pass  # El diálogo ya se cerró.
+
+    def _mostrar_modelos(self, nombres, estado):
+        self.consultar.setEnabled(True)
+        self.aviso.setText(estado)
+        if not nombres:
+            return
+        for key in ("modelo_chat", "modelo_codigo"):
+            combo = self.campos[key]
+            seleccion = combo.currentText()
+            opciones = [combo.itemText(i) for i in range(combo.count())]
+            combo.clear()
+            combo.addItems(list(dict.fromkeys(nombres + opciones)))
+            combo.setCurrentText(seleccion)
 
     def _hardware(self):
         from services.ollama_launcher import detectar_gpus

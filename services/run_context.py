@@ -32,11 +32,10 @@ class RunContext:
             return False
         if modo not in ("Híbrido", "API"):
             return True
-        ajustes = cfg.get("agente") or {}
-        limite = (ajustes.get("consultas_api", 3) if modo == "Híbrido"
-                  else ajustes.get("limite_api", 200))
+        from model.runtime_settings import limite_peticiones
+        limite = limite_peticiones(cfg, modo == "Híbrido")
         with self._api_lock:
-            if len(self._api_usadas) >= int(limite):
+            if len(self._api_usadas) >= limite:
                 return False
             self._api_usadas.append(time.monotonic())
         return True
