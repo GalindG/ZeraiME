@@ -64,6 +64,11 @@ def _iniciar_ollama_en_segundo_plano(ejecutable: str, url_base=None):
     env.setdefault("OLLAMA_NUM_PARALLEL", "1")
     env.setdefault("OLLAMA_KEEP_ALIVE", "2m")
     env.setdefault("OLLAMA_NO_CLOUD", "1")
+    if settings.get("kv_q8") is True and not settings.get("solo_cpu"):
+        # No sobrescribir políticas del administrador ni modificar un servidor externo.
+        env.setdefault("OLLAMA_FLASH_ATTENTION", "1")
+        if env["OLLAMA_FLASH_ATTENTION"].lower() in ("1", "true", "on"):
+            env.setdefault("OLLAMA_KV_CACHE_TYPE", "q8_0")
     carpeta = settings.get("directorio_modelos")
     if carpeta and os.path.isabs(carpeta) and os.path.isdir(carpeta):
         env["OLLAMA_MODELS"] = carpeta

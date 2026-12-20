@@ -54,6 +54,11 @@ class Recursos(QDialog):
         self.cpu = QCheckBox("Usar solo CPU")
         self.cpu.setChecked(bool(cfg.get("solo_cpu")))
         form.addRow(self.cpu)
+        self.kv = QCheckBox("Reducir memoria de contexto (Q8)")
+        self.kv.setChecked(cfg.get("kv_q8") is True)
+        self.kv.setToolTip("Activa Flash Attention y caché Q8 en un servidor nuevo. "
+                           "El resultado depende de la GPU y el modelo.")
+        form.addRow(self.kv)
         for key, label, low, high, default in (
                 ("codigo_ctx", "Contexto local", 2048, 65536, 8192),
                 ("codigo_salida", "Salida local", 256, 8192, 2048),
@@ -114,7 +119,8 @@ class Recursos(QDialog):
             pass  # Se cerró el diálogo durante el sondeo.
 
     def valores(self):
-        valores = {"solo_cpu": self.cpu.isChecked(), "directorio_modelos": self.directorio.text().strip()}
+        valores = {"solo_cpu": self.cpu.isChecked(), "kv_q8": self.kv.isChecked(),
+                   "directorio_modelos": self.directorio.text().strip()}
         for key, field in self.campos.items():
             valores[key] = field.value() if isinstance(field, QSpinBox) else field.currentText().strip()
         return valores

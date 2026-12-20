@@ -11,6 +11,24 @@ from services.run_context import RunContext, usar
 
 
 class MotorPortableTests(TestCase):
+    def test_cache_opcional_respeta_cpu_y_entorno_del_servidor(self):
+        from model.runtime_settings import DEFAULTS
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, APPDATA=td), patch.object(
+                ollama_launcher, "detectar_gpus", return_value=[]), patch.object(
+                ollama_launcher.subprocess, "Popen") as iniciar:
+            os.environ.pop("OLLAMA_FLASH_ATTENTION", None)
+            os.environ.pop("OLLAMA_KV_CACHE_TYPE", None)
+            def entorno(**cfg):
+                with patch("model.runtime_settings.obtener_ajustes", return_value={**DEFAULTS, **cfg}):
+                    ollama_launcher._iniciar_ollama_en_segundo_plano("ollama")
+                    return iniciar.call_args.kwargs["env"]
+            self.assertNotIn("OLLAMA_KV_CACHE_TYPE", entorno())
+            self.assertNotIn("OLLAMA_KV_CACHE_TYPE", entorno(kv_q8=True, solo_cpu=True))
+            self.assertEqual(entorno(kv_q8=True)["OLLAMA_KV_CACHE_TYPE"], "q8_0")
+            self.assertNotIn("OLLAMA_KV_CACHE_TYPE", os.environ)
+            os.environ["OLLAMA_FLASH_ATTENTION"] = "0"
+            self.assertNotIn("OLLAMA_KV_CACHE_TYPE", entorno(kv_q8=True))
+
     def test_biblioteca_acepta_latest_sin_confundir_otras_etiquetas(self):
         with patch.object(ollama_launcher.requests, "get") as get:
             get.return_value.json.return_value = {"models": [{"name": "local:latest"}]}
