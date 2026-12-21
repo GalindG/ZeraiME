@@ -6,10 +6,11 @@ from pathlib import Path
 
 import numpy as np
 
-from PySide6.QtCore import QEvent, Qt, Signal, QTimer
-from PySide6.QtGui import QCursor, QPainter, QColor
+from PySide6.QtCore import QEvent, Qt, Signal, QTimer, QSize, QRectF
+from PySide6.QtGui import (QCursor, QPainter, QColor, QPixmap, QIcon,
+                           QPainterPath, QPen, QTextDocument)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit,
-                               QComboBox, QSlider, QTextEdit, QTextBrowser,
+                               QComboBox, QSlider, QTextEdit, QTextBrowser, QFrame,
                                QScrollArea, QFileDialog, QMenu, QApplication,
                                QListWidget, QCheckBox, QMessageBox, QSplitter,
                                QSizePolicy, QInputDialog)
@@ -1063,6 +1064,276 @@ class PanelProgramas(_PanelBase):
         self._refrescar()
 
 
+_COLOR_FONDO_CHAT = "#2a2a2c"
+_COLOR_BURBUJA_IA = "#333333"
+_COLOR_BURBUJA_USUARIO = "#4a4a4a"
+_COLOR_BORDE_AVATAR = "#3d3d3d"
+_COLOR_TEXTO_CHAT = "#f2f2f2"
+_COLOR_SEPARADOR = "#9a9a9a"
+
+
+class AvatarPerfil(QWidget):
+    """Icono de Zerai como foto de perfil circular con borde gris oscuro."""
+
+    def __init__(self, ruta=None, tam=34, color_borde=_COLOR_BORDE_AVATAR, parent=None):
+        super().__init__(parent)
+        self._ruta = ruta
+        self._tam = int(tam)
+        self._color_borde = color_borde
+        self._cache = None
+        self._cache_clave = None
+        self.setFixedSize(self._tam, self._tam)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setStyleSheet("background:transparent;")
+
+    def set_ruta(self, ruta):
+        if ruta == self._ruta:
+            return
+        self._ruta = ruta
+        self._cache = None
+        self.update()
+
+    def _pixmap(self):
+        dpr = max(1.0, float(self.devicePixelRatioF() or 1.0))
+        clave = (str(self._ruta or ""), dpr, self._tam)
+        if self._cache is not None and self._cache_clave == clave:
+            return self._cache
+        px = max(1, int(round(self._tam * dpr)))
+        icono = QIcon(str(self._ruta)) if self._ruta else QIcon()
+        if icono.isNull():
+            from model.avatar_assets import icono_avatar
+            icono = QIcon(str(icono_avatar(None)))
+        imagen = icono.pixmap(QSize(px, px)).toImage()
+        imagen.setDevicePixelRatio(1.0)
+        fuente = QPixmap.fromImage(imagen)
+        destino = QPixmap(px, px)
+        destino.setDevicePixelRatio(dpr)
+        destino.fill(Qt.transparent)
+        p = QPainter(destino)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        margen = 1.0
+        circulo = QRectF(margen, margen, self._tam - margen * 2, self._tam - margen * 2)
+        clip = QPainterPath()
+        clip.addEllipse(circulo)
+        p.setClipPath(clip)
+        if not fuente.isNull():
+            lado = min(fuente.width(), fuente.height())
+            recorte = QRectF((fuente.width() - lado) / 2.0,
+                             (fuente.height() - lado) / 2.0, lado, lado)
+            p.drawPixmap(circulo, fuente, recorte)
+        p.setClipping(False)
+        anillo = 2.0
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(self._color_borde), anillo))
+        p.drawEllipse(circulo.adjusted(anillo / 2, anillo / 2,
+                                       -anillo / 2, -anillo / 2))
+        p.end()
+        self._cache = destino
+        self._cache_clave = clave
+        return destino
+
+    def paintEvent(self, _evento):
+        p = QPainter(self)
+        p.drawPixmap(0, 0, self._pixmap())
+        p.end()
+
+
+class BurbujaChat(QWidget):
+    """Burbuja redondeada con colita; el texto conserva el formato actual."""
+
+    def __init__(self, html, autor="ia", parent=None):
+        super().__init__(parent)
+        self._autor = autor
+        self._html = html
+        self._tail = 7
+        self._pad_h = 10
+        self._pad_v = 7
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setStyleSheet("background:transparent;")
+        self._margen_izq = self._pad_h + (self._tail if autor == "ia" else 0)
+        self._margen_der = self._pad_h + (self._tail if autor != "ia" else 0)
+        self._texto = QLabel(self)
+        self._texto.setTextFormat(Qt.RichText)
+        self._texto.setWordWrap(True)
+        self._texto.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._texto.setStyleSheet(
+            f"background:transparent;color:{_COLOR_TEXTO_CHAT};border:none;"
+            "padding:0px;margin:0px;")
+        self._texto.setMargin(0)
+        self._texto.setText(html)
+        self._texto.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self._doc = QTextDocument()
+        self._doc.setDocumentMargin(0)
+        self._doc.setHtml(html)
+        self._plano = self._doc.toPlainText()
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(self._margen_izq, self._pad_v,
+                                        self._margen_der, self._pad_v)
+        self._layout.setSpacing(0)
+        self._layout.addWidget(self._texto)
+        self.ajustar(280)
+
+    def ajustar(self, ancho_max):
+        ancho_max = max(120, int(ancho_max) - self._margen_izq - self._margen_der)
+        self._texto.ensurePolished()
+        doc = self._doc
+        doc.setDefaultFont(self._texto.font())
+        doc.setTextWidth(-1)
+        ideal = int(doc.idealWidth() + 0.999) + 2
+        ancho = max(40, min(ancho_max, ideal))
+        doc.setTextWidth(ancho)
+        alto = max(14, int(doc.size().height() + 0.999))
+        self._texto.setFixedSize(ancho, alto)
+        self.setFixedSize(ancho + self._margen_izq + self._margen_der,
+                          alto + self._pad_v * 2)
+        self.update()
+
+    def texto_plano(self):
+        return self._plano
+
+    def paintEvent(self, _evento):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        color = QColor(_COLOR_BURBUJA_IA if self._autor == "ia" else _COLOR_BURBUJA_USUARIO)
+        w, h = self.width(), self.height()
+        tail = self._tail
+        radio = 12.0
+        if self._autor == "ia":
+            cuerpo = QRectF(tail, 0, w - tail, h)
+        else:
+            cuerpo = QRectF(0, 0, w - tail, h)
+        ruta = QPainterPath()
+        ruta.addRoundedRect(cuerpo, radio, radio)
+        y_cola = min(18.0, max(8.0, h / 2.0))
+        dy = min(6.0, max(2.0, h * 0.3))
+        cola = QPainterPath()
+        if self._autor == "ia":
+            cola.moveTo(tail, y_cola - dy)
+            cola.lineTo(0, y_cola)
+            cola.lineTo(tail, y_cola + dy)
+        else:
+            cola.moveTo(w - tail, y_cola - dy)
+            cola.lineTo(w, y_cola)
+            cola.lineTo(w - tail, y_cola + dy)
+        cola.closeSubpath()
+        ruta = ruta.united(cola)
+        p.setBrush(color)
+        p.drawPath(ruta)
+        p.end()
+
+
+class HistorialChat(QScrollArea):
+    """Historial de mensajes en burbujas; conserva la interfaz del QTextBrowser."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._ruta_icono = None
+        self._avatares = []
+        self._burbujas = []
+        self._textos = []
+        self._ultimo_ancho = 0
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setStyleSheet("QScrollArea{background:transparent;border:none;}")
+        self.viewport().setAutoFillBackground(False)
+        self._contenedor = QWidget()
+        self._contenedor.setObjectName("historialChat")
+        self._contenedor.setAttribute(Qt.WA_StyledBackground, True)
+        self._contenedor.setStyleSheet(
+            f"QWidget#historialChat{{background:{_COLOR_FONDO_CHAT};border-radius:8px;}}")
+        self._layout = QVBoxLayout(self._contenedor)
+        self._layout.setContentsMargins(8, 8, 8, 8)
+        self._layout.setSpacing(6)
+        self._layout.addStretch(1)
+        self.setWidget(self._contenedor)
+
+    def _ancho_burbuja(self):
+        return max(180, int(self.viewport().width() * 0.72))
+
+    def _insertar(self, fila):
+        self._layout.insertWidget(max(0, self._layout.count() - 1), fila)
+
+    def _ir_al_final(self):
+        barra = self.verticalScrollBar()
+        barra.setValue(barra.maximum())
+
+    def agregar_mensaje(self, html, autor, prefijo):
+        fila = QWidget()
+        fila.setStyleSheet("background:transparent;")
+        hl = QHBoxLayout(fila)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(6)
+        burbuja = BurbujaChat(html, autor=autor)
+        burbuja.ajustar(self._ancho_burbuja())
+        if autor == "ia":
+            avatar = AvatarPerfil(self._ruta_icono)
+            self._avatares.append(avatar)
+            hl.addWidget(avatar, 0, Qt.AlignTop)
+            hl.addWidget(burbuja, 0, Qt.AlignTop)
+            hl.addStretch(1)
+        else:
+            hl.addStretch(1)
+            hl.addWidget(burbuja, 0, Qt.AlignTop | Qt.AlignRight)
+        self._burbujas.append(burbuja)
+        self._textos.append(f"{prefijo}{burbuja.texto_plano()}")
+        self._insertar(fila)
+        QTimer.singleShot(0, self._ir_al_final)
+
+    def agregar_separador(self, texto):
+        fila = QWidget()
+        fila.setStyleSheet("background:transparent;")
+        hl = QHBoxLayout(fila)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(0)
+        etiqueta = QLabel(f"— {texto} —")
+        etiqueta.setAlignment(Qt.AlignCenter)
+        etiqueta.setWordWrap(True)
+        etiqueta.setStyleSheet(
+            f"color:{_COLOR_SEPARADOR};font-size:10px;background:transparent;"
+            "border:none;padding:4px 2px;")
+        hl.addWidget(etiqueta, 1)
+        self._textos.append(f"— {texto} —")
+        self._insertar(fila)
+
+    def set_icono_avatar(self, ruta):
+        ruta = Path(ruta) if ruta else None
+        self._ruta_icono = ruta
+        for avatar in self._avatares:
+            try:
+                avatar.set_ruta(ruta)
+            except RuntimeError:
+                pass
+
+    def resizeEvent(self, evento):
+        super().resizeEvent(evento)
+        ancho = self.viewport().width()
+        if ancho != self._ultimo_ancho and self._burbujas:
+            self._ultimo_ancho = ancho
+            maximo = self._ancho_burbuja()
+            for burbuja in self._burbujas:
+                try:
+                    burbuja.ajustar(maximo)
+                except RuntimeError:
+                    pass
+
+    def clear(self):
+        self._avatares = []
+        self._burbujas = []
+        self._textos = []
+        while self._layout.count() > 1:
+            item = self._layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+
+    def toPlainText(self):
+        return "\n\n".join(self._textos)
+
+
 class PanelChat(_PanelBase):
     enviar = Signal(str, bool, object, str)   # texto, es_codigo, [adjuntos], modo
     voz_actualizada = Signal(bool, str)
@@ -1173,8 +1444,7 @@ class PanelChat(_PanelBase):
 
         self._split = QSplitter(Qt.Horizontal)
         self._split.setChildrenCollapsible(False)
-        self.historial = QTextBrowser()
-        self.historial.setOpenExternalLinks(False)
+        self.historial = HistorialChat()
         self._split.addWidget(self.historial)
         self.panel_agente = PanelAgenteQt(nombre)
         self.panel_agente.detener.connect(self.detener.emit)
@@ -1637,16 +1907,16 @@ class PanelChat(_PanelBase):
         return "".join(out)
 
     def separador_modo(self, texto):
-        from html import escape
-        self.historial.append(
-            f'<p align="center" style="margin:8px 0; font-size:10pt;">— {escape(texto)} —</p>')
+        self.historial.agregar_separador(texto)
 
     def append_user(self, texto):
-        self.historial.append(
-            f"<div style='background:rgba(120,180,255,60);border-radius:10px;"
-            f"padding:6px;margin:3px 40px 3px 4px;'><b>Tú:</b> {self._md(texto)}</div>")
+        self.historial.agregar_mensaje(
+            self._md(texto), "usuario", "Tú: ")
 
     def append_ia(self, texto):
-        self.historial.append(
-            f"<div style='background:rgba(255,255,255,40);border-radius:10px;"
-            f"padding:6px;margin:3px 4px 3px 40px;'><b>Zerai:</b> {self._md(texto)}</div>")
+        self.historial.agregar_mensaje(
+            self._md(texto), "ia", "Zerai: ")
+
+    def set_icono_avatar(self, ruta):
+        if hasattr(self, "historial") and hasattr(self.historial, "set_icono_avatar"):
+            self.historial.set_icono_avatar(ruta)

@@ -13,7 +13,7 @@ from PySide6.QtGui import QGuiApplication, QPixmap, QImage, QCursor, QRegion
 from PySide6.QtWidgets import QWidget, QLabel, QVBoxLayout, QPushButton
 
 from model.avatar_assets import INCLUIDO, MAX_CUADROS, cargar_cuadros, datos_avatar, es_copia_anterior
-from model.config_manager import cargar_configuracion
+from model.config_manager import cargar_configuracion, guardar_configuracion
 from utils.paths_utils import carpeta_datos
 
 RAIZ_AVATARES = INCLUIDO.parent
@@ -49,7 +49,7 @@ class Globo(QWidget):
         self.lbl.setWordWrap(True)
         self.lbl.setMaximumWidth(300)
         self.lbl.setStyleSheet(
-            "background:rgba(30,60,90,210);color:#fff;border-radius:10px;"
+            "background:rgba(48,48,48,225);color:#fff;border-radius:10px;"
             "padding:5px 24px 5px 7px;font-size:11px;")
         self.cerrar = QPushButton("\u00d7", self)
         self.cerrar.setFixedSize(18, 18)

@@ -2934,6 +2934,8 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
     from services.local_model import ClienteLocal
     if por_api and isinstance(llm, ClienteLocal):
         raise ValueError("No se pudo iniciar el proveedor API configurado.")
+    if codigo and config.get("_resumen_o_entrega") and isinstance(llm, ClienteLocal):
+        llm = llm.para_entrega()
     if por_api and config.get("_resumen_o_entrega") and isinstance(llm, ClienteAPIOnline):
         from services.api_client import es_deepseek_flash
         if es_deepseek_flash(llm.base_url, llm.modelo):

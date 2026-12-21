@@ -293,7 +293,7 @@ def intentar(texto, config, permiso, generar, traza):
     aviso = ""
     from services import banco_texto
     if ext == "html":
-        from services.banco_visual import insertar
+        from services.banco_visual import insertar, vidrio_nativo
         fuente = reparar_html(fuente, generar, remoto, traza)
         if banco_texto.contrato_editor(s):
             fallos = banco_texto.defectos_editor(fuente) + acciones_vacias(fuente)
@@ -302,7 +302,7 @@ def intentar(texto, config, permiso, generar, traza):
                 if traza:
                     traza({"tipo":"aviso", "texto":aviso})
                 fuente = banco_texto.editor(texto, propuesta, colores)
-        fuente = insertar(fuente, texto, colores)
+        fuente = vidrio_nativo(insertar(fuente, texto, colores), texto)
         if ("calculadora" in s and "cientific" in s and "sin componentes" not in s
                 and (not all(k in fuente for k in ("keydown", "sin", "sqrt", "Enter", "Escape"))
                      or re.search(r"\b(?:eval|Function)\s*\(", fuente))):
@@ -346,6 +346,20 @@ def intentar(texto, config, permiso, generar, traza):
         except (OSError, subprocess.TimeoutExpired):
             return "No pude completar la comprobación con rustc. No se creó el archivo del proyecto."
     probar = bool(config.get("_pruebas_entrega") or re.search(r"\b(pruebas|tests|testing)\b", s))
+    if (ext=="html" and not componente and "sin pruebas" not in s and "sin ejecutar" not in s
+            and "sin terminal" not in s and "calculadora" not in s and not banco_texto.contrato_editor(s)
+            and re.search(r"<script\b",fuente,re.I) and config.get("modo_motor")=="Local"
+            and permiso("probar interfaz web",{"ruta":str(ruta),"pruebas":str(root/"tests"),
+                "accion":"Probar botones en navegador aislado sin red y corregir JavaScript con Ollama"})):
+        from services.pruebas_web import revisar
+        try:
+            from playwright.sync_api import Error as ErrorNavegador
+            try:
+                fuente, estado = revisar(root,fuente,texto,generar,remoto,traza,"visible" in s)
+            except ErrorNavegador as exc:
+                estado = "No se completó la prueba del navegador. "+str(exc).splitlines()[0]
+        except (ImportError,OSError,ValueError) as exc:
+            estado = "No se completaron las pruebas web. "+str(exc).splitlines()[0]
     if (puerto and "Compilé" in estado and "sin pruebas" not in s and
             fuente == banco_texto.servidor(puerto) and (root/"index.html").is_file()
             and permiso("probar editor local", {"ruta":str(ruta), "puerto":puerto,

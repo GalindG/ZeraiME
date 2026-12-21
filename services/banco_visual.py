@@ -150,3 +150,25 @@ def insertar(html, pedido, colores=()):
     if re.search(r"</head\s*>",html,re.I):
         return re.sub(r"</head\s*>",bloque+"</head>",html,count=1,flags=re.I)
     return re.sub(r"^(\s*(?:<!doctype html>)?)",r"\1"+bloque,html,count=1,flags=re.I)
+
+
+def vidrio_nativo(html, pedido):
+    """Tema CSS para controles nativos si el modelo omitió las clases del banco."""
+    if ("--esquema:" in html or not re.search(r"\b(vidrio|glassy|aero|cristal)\b",normalizar(pedido))
+            or not re.search(r"\b(?:css del banco|banco (?:local|visual))\b",normalizar(pedido))):
+        return html
+    estilo = ":root{"+variables(tema(pedido,html))+"}"+"""
+body{background:radial-gradient(ellipse at 20% 0%,color-mix(in srgb,var(--ac2) 48%,#0b0a19),transparent 65%),
+radial-gradient(ellipse at 92% 95%,color-mix(in srgb,var(--ac) 30%,#0b0a19),transparent 54%),#090917!important;
+color:var(--texto)!important;min-height:100svh;font-family:system-ui!important}
+body>:is(main,section,div):only-of-type{background:var(--panel)!important;border:1px solid var(--borde);
+border-radius:24px!important;box-shadow:inset 0 1px 1px #fff4,0 24px 64px #0006!important;backdrop-filter:var(--blur)}
+button,input:not([type=checkbox],[type=radio]),select,textarea{box-sizing:border-box;max-width:100%;
+background:var(--campo)!important;color:var(--texto)!important;border:1px solid var(--borde)!important;
+border-radius:var(--radio)!important;min-height:40px}
+button{background:linear-gradient(155deg,var(--ac),var(--ac2))!important;color:#121020!important;
+box-shadow:var(--brillo);cursor:pointer}
+button:hover{filter:brightness(1.12)}
+:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+"""
+    return re.sub(r"</head\s*>",lambda m:"<style>"+estilo+"</style>"+m[0],html,count=1,flags=re.I)

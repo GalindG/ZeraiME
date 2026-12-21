@@ -320,6 +320,7 @@ class ZeraiApp(QObject):
         self._construir_actividad_avatar()
         self._construir_personalizar()
         self._aplicar_roleplay_ui()
+        self._actualizar_icono_avatar()
 
         self.overlay.show()
         self.maestro.show()
@@ -2091,6 +2092,12 @@ class ZeraiApp(QObject):
         if carpeta is not None and Path(carpeta).name == "ZeraiMiniVariada":
             preferido = (self.config or {}).get("icono_variante")
         ruta = icono_avatar(carpeta, preferido)
+        chat = self.cajones.get("chat") if hasattr(self, "cajones") else None
+        if chat is not None:
+            try:
+                chat[1].set_icono_avatar(ruta)
+            except Exception:
+                pass
         if ruta == getattr(self, "_ruta_icono_avatar", None):
             return
         icono = QIcon(str(ruta))

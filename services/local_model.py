@@ -54,6 +54,13 @@ class ClienteLocal:
             kwargs['reasoning'] = False
         return type(self)(self.factory(**kwargs), self.factory, kwargs, self.other_model)
 
+    def para_entrega(self):
+        """Reserva la salida para el archivo, sin mutar el cliente compartido con el chat."""
+        if "qwen3.5" not in self.kwargs["model"].lower():
+            return self
+        kwargs = {**self.kwargs, "reasoning": False}
+        return type(self)(self.factory(**kwargs), self.factory, kwargs, self.other_model)
+
     def opciones_peticion(self):
         # ChatOllama no expone todas las opciones de Ollama como campos.
         # Pasarlas explícitamente evita que Pydantic ignore num_batch.
