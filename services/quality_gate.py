@@ -164,6 +164,10 @@ def _ejecutar_contenedor(root, files, mode, timeout=90):
         "-v", f"{root}:/workspace:ro", "-w", "/workspace",
         IMAGEN, "--root", "/workspace", "--mode", mode,
     ]
+    # Los directorios privados (0700) en Linux conservan el UID del anfitrión.
+    # Si se lanza como root, conservar el usuario sin privilegios de la imagen.
+    if sys.platform.startswith("linux") and os.getuid() != 0:
+        args[1:1] = ["--user", f"{os.getuid()}:{os.getgid()}"]
     if files:
         args += ["--files", *["/workspace/" + f for f in files]]
     r = docker_control.ejecutar_docker(args, timeout=timeout)
