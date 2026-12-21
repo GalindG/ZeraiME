@@ -157,6 +157,14 @@ Ejecuta `python run/galeria_visual.py` y abre `galeria.html`. El banco combina 1
 
 El recorrido pide una carpeta `tests/`. El modelo propone expresiones aritméticas y Python contrasta los resultados esperados. ZeraiME agrega casos de regresión y guarda cada intento. Para ejecutar la batería de Rust se necesita `wasmtime` y la biblioteca estándar de Rust para `wasm32-wasip1`. La compilación nativa se realiza aparte. La ejecución WebAssembly tiene límites de memoria y de instrucciones y no recibe carpetas ni conexiones de red. Las comprobaciones de botones y teclado usan Playwright. Desde el proyecto generado se repite la batería con `python tests/probar_calculadora.py`.
 
+### Creación y edición de páginas
+
+Para una página HTML autónoma puedes indicar el nombre del archivo. Si lo omites, ZeraiME usa `index.html` y avisa si ya existe. El [banco de lenguajes](services/banco_lenguajes.py) aporta indicaciones según el pedido. Para documentos informativos, el modelo redacta el contenido y el [banco visual](services/documento_web.py) aporta estilos adaptables. Si ya tienes tu propio diseño puedes pedir «conserva mi CSS» o «sin banco».
+
+Para cambiar solo el estilo, indica el nombre de la página del proyecto y el aspecto que buscas. ZeraiME sustituye la capa de estilos generada, compara el texto antes de escribir y conserva el archivo anterior si detecta pérdida de contenido. El cambio de tema no verifica la exactitud de los datos. El envío de un HTML a la papelera requiere un nombre explícito y permiso.
+
+En Local, las entregas HTML con JavaScript pueden probarse en un navegador aislado con Playwright. El recorrido busca controles visibles y registra excepciones y acciones sin cambios observables. Para verificar resultados concretos admite un plan opcional en `tests/interacciones.json`. Cada caso es una lista de pasos con una comprobación final. Las acciones disponibles son `fill`, `select`, `click` y `reload`. Las comprobaciones son `text`, `value` y `count`. Los informes se guardan en `tests/resultado-web-*.json`. La exploración tiene límites de profundidad y de controles. Un cambio visible por sí solo no demuestra que el cálculo sea correcto.
+
 ### Ejemplo de bloc de notas Aero azul
 
 Con el cliente cerrado, `python run/bloc_visible.py` abre el chat Qt y encarga al modelo local primero el editor y luego el servidor de Rust. Usa Híbrido de Chat/Código, motor Local y constructor activo. El recorrido selecciona una carpeta nueva del escritorio y guarda los mensajes, tiempos y uso de API en `cache/recorrido.json`.

@@ -8,6 +8,7 @@ se apoya en este mismo registro.
 
 from dataclasses import dataclass, field
 import json
+import re
 import functools
 import threading
 
@@ -42,9 +43,16 @@ class Tool:
                 if value is None:
                     continue
                 tipo = meta.get('tipo', 'string')
+                if tipo == "range" and isinstance(value, str):
+                    match = re.fullmatch(r"\s*(\d{1,9})\s*-\s*(\d{1,9})\s*", value)
+                    if not match:
+                        return ResultadoHerramienta(False, f"ERROR: tipo inválido para {name}. Usa inicio-fin numérico, sin expresiones regulares. Lee el archivo actualizado.", "invalido")
+                    value = tuple(map(int,match.groups()))
+                    params = {**params, name:value}
                 valid = ((isinstance(value, str) or name in ('acciones', 'entorno', 'items')) if tipo == 'string'
                          else isinstance(value, bool) if tipo == 'boolean'
-                         else isinstance(value, (tuple, list)) and len(value) == 2 if tipo == 'range'
+                         else isinstance(value, (tuple, list)) and len(value) == 2
+                         and all(type(n) is int for n in value) and 1 <= value[0] <= value[1] if tipo == 'range'
                          else isinstance(value, (int, float)))
                 if not valid:
                     return ResultadoHerramienta(False, f'ERROR: tipo inválido para {name}', 'invalido')

@@ -1011,6 +1011,9 @@ def _rescatar_codigo(texto: str, objetivo: str, tr, paso: int,
     guardados.
     """
     guardados = []
+    from services.documento_web import volcado
+    if volcado(texto or ""):
+        return guardados
     if not carpeta_activa:
         try:
             sesion_rescate = cache_proyecto.cargar_sesion() or {}
@@ -1041,6 +1044,8 @@ def _rescatar_codigo(texto: str, objetivo: str, tr, paso: int,
             bloques = [(lang_proxy, limpio)]
     bloques.sort(key=lambda b: len(b[1]), reverse=True)
     for lenguaje, codigo in bloques[:_MAX_RESCATES_POR_PASO]:
+        if volcado(codigo):
+            continue
         lineas_codigo = set(codigo.splitlines())
         duplicado = any(
             len(lineas_codigo & set(g.splitlines())) >=
@@ -2673,6 +2678,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     if isinstance(gestor_contexto, GestorContexto):
         gestor_contexto.traza = tr
     guard = LoopGuard(ajustes_bucle())
+    destinos_por_contenido = {}
+    errores_edicion = set()
+    rechazos_sin_avance = 0
     evidencias_plan = EvidenciasPlan()
     avances_plan_vistos = set()
     vigilancia = None
@@ -3171,7 +3179,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                 continue
             # ÚLTIMA RED: construcción sin archivos y sin tools → rescata el
             # código completo (cercas cerradas) que haya escrito en la respuesta.
-            if not solo_edicion and es_construccion and not archivos_tocados:
+            if not solo_edicion and es_construccion and not archivos_tocados and not errores_edicion:
                 rescatados = _rescatar_codigo(texto, objetivo, tr, paso,
                                               contenidos_guardados,
                                               incluir_incompletos=False,
@@ -3376,6 +3384,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         if vigilancia is None and llamadas:
             vigilancia = Vigilancia()
         acciones_guard = []
+        repeticion_bloqueada = False
         for ll in llamadas:
             ll['_result_start'] = len(resultados)
             if _cumple(debe_detenerse):
@@ -3410,8 +3419,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     continue
             # El handler de crear puede necesitar el objetivo real para
             # reparar/sugerir nombres de archivo con contexto.
-            if nombre in ("crear", "agregar"):
-                params.setdefault("_objetivo", objetivo)
+            if nombre in ("crear", "agregar", "editar"):
+                params["_objetivo"] = objetivo
             if nombre in ("crear", "editar") and (ll.get("id") or ll.get("nombre") in
                                                     ("escribir_archivo", "editar_archivo")):
                 params["_literal"] = True
@@ -3537,6 +3546,28 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                               or params.get("origen"))
             antes = (_leer_texto_ws(nombre_archivo)
                      if nombre in ("crear", "editar", "agregar") else "")
+            if nombre in ("crear","editar") and nombre_archivo:
+                firma_edicion = (nombre_archivo, str(params.get("lineas")), str(params.get("anterior")),
+                                 None if params.get("lineas") else str(params.get("nuevo")), hash(antes or ""))
+                if nombre == "editar" and firma_edicion in errores_edicion:
+                    motivo = f"Edición ya rechazada. El documento actual tiene {len((antes or '').splitlines())} líneas. Lee el tramo y usa anterior/nuevo exactos."
+                    repeticion_bloqueada = True
+                    resultados.append("[editar] ERROR: "+motivo)
+                    tr.tool_fin(nombre,False,motivo,0.0,paso)
+                    continue
+                if nombre == "crear":
+                    contenido_actual = str(params.get("contenido") or "").strip()
+                    huella = hashlib.sha256(contenido_actual.encode()).digest()
+                    previo, revision = destinos_por_contenido.get(huella, (None,None))
+                    if (previo and len(contenido_actual)>100 and
+                            (previo==nombre_archivo or (nombre_archivo not in objetivo and
+                             not re.search(r"\b(copia|duplica|copias|duplicate)\b",objetivo,re.I))) and
+                            hashlib.sha256(_leer_texto_ws(previo).encode()).digest()==revision):
+                        motivo = f"Ya se guardó {previo}. No repitas la escritura ni inventes otro nombre. Verifica y finaliza."
+                        repeticion_bloqueada = True
+                        resultados.append("[crear] "+motivo)
+                        tr.tool_fin(nombre,False,motivo,0.0,paso)
+                        continue
 
             tool = registro.obtener(nombre)
             t0 = time.monotonic()
@@ -3572,6 +3603,13 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             if entrega_guardada and nombre == "ejecutar" and metadatos.get("permiso_denegado"):
                 pausa_permiso = True
                 break
+            if (nombre_archivo and nombre == "editar" and not ok and (not params.get("lineas") or
+                    any(x in res_str.lower() for x in ("rango", "tipo inválido", "inicio-fin")))):
+                errores_edicion.add(firma_edicion)
+            if nombre_archivo and nombre == "crear" and ok and contenido_actual:
+                escrito = _leer_texto_ws(nombre_archivo)
+                if escrito:
+                    destinos_por_contenido[huella] = (nombre_archivo, hashlib.sha256(escrito.encode()).digest())
             acciones_guard[-1] = Accion(nombre, intento_guard.argumentos, res_str[:1000],
                                         not ok, escritura_shell)
             if revision_documental:
@@ -3991,7 +4029,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         # guardó nada, Python guarda por su cuenta el código que el modelo
         # escribió en la respuesta (el usuario SIEMPRE recibe sus archivos).
         rescatados = []
-        if not solo_edicion and es_construccion and not escritura_ok_paso:
+        if (not solo_edicion and es_construccion and not escritura_ok_paso and not errores_edicion
+                and not any(a.nombre in ("crear","editar","agregar","aplicar_patch") for a in acciones_guard)):
             rescatados = _rescatar_codigo(texto, objetivo, tr, paso,
                                           contenidos_guardados,
                                           carpeta_activa=carpeta_activa)
@@ -4125,7 +4164,20 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                      and it["estado"] != estados_antes[it["id"]]}
         avance_plan = bool(avanzados - avances_plan_vistos)
         avances_plan_vistos.update(avanzados)
-        avance_guard = avance_disco or avance_plan
+        if avance_disco:
+            rechazos_sin_avance = 0
+        elif repeticion_bloqueada:
+            rechazos_sin_avance += 1
+            if rechazos_sin_avance >= 2:
+                tr.evento("loop_guard", nivel=3, paso=paso, herramienta="escritura",
+                          motivo="Escritura repetida sin cambios en disco")
+                ultima_respuesta = ("Conservé la última versión guardada. La edición propuesta no se pudo validar."
+                                    if errores_edicion else _respuesta_cierre(archivos_tocados, ""))
+                aborto_bucle = bool(errores_edicion)
+                break
+            scratch.append({"role":"system", "content":
+                "No repitas esa escritura. Lee el archivo y usa una sustitución exacta. Si ya se guardó, verifica y finaliza."})
+        avance_guard = avance_disco or (avance_plan and not rechazos_sin_avance)
         decision = guard.observar(paso, acciones_guard, avance_guard, es_construccion)
         if decision:
             tr.evento("loop_guard", nivel=decision.nivel, paso=paso,

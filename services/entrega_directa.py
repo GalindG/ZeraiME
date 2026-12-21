@@ -217,10 +217,20 @@ def reparar_html(fuente, generar, remoto, traza):
 
 
 def intentar(texto, config, permiso, generar, traza):
+    from services import documento_web as web
     s = normalizar(texto)
+    if actual() and re.search(r"\b(?:html?|diseno|estilo|apariencia|redisena|bonit[oa])\b",s):
+        resuelto = web.resolver(texto,Path(actual().workspace),permiso,traza)
+        if resuelto is not None:
+            return resuelto
     objetivo = re.findall(r"(?<![\w./\\-])([\w-]+\.(?:rs|html|go|py|js))\b", texto, re.I)
     if not re.search(r"\b(un solo archivo|un unico archivo|archivo independiente)\b", s):
-        return None
+        if not web.peticion_web(s) or len(set(objetivo))>1 or re.search(r"[/\\]|\.(?!html\b)[a-z]+\b",texto,re.I):
+            return None
+        if not objetivo:
+            objetivo = ["index.html"]
+            if (Path(actual().workspace)/objetivo[0]).exists():
+                return "Ya existe index.html. Indica si quieres editarlo o elige un nombre para la nueva página."
     # Una referencia como «sirve index.html» no es una segunda salida.
     explicitos = re.findall(
         r"\b(?:un (?:solo|[uú]nico) archivo|archivo independiente)(?: llamado| de nombre)?"
@@ -280,8 +290,18 @@ def intentar(texto, config, permiso, generar, traza):
             prompt += " No hay paleta disponible. Usa el estilo alternativo sin afirmar que viste el escritorio."
     if ext == "html":
         from services.banco_visual import referencia
-        prompt += "\n" + referencia(texto)
-        prompt += (" HTML sin dependencias remotas. Solo conecta con servicios pedidos por el usuario. Implementa la interacción en JavaScript "
+        informacion=web.informativo(s)
+        if informacion:
+            prompt += (" Es una página informativa estática. El banco local se encarga del estilo. "
+                       "Escribe HTML semántico completo, con título, main, h1 y secciones con h2. "
+                       "Sin CSS, sin formularios, sin botones, sin JavaScript. Solo contenido relevante y preciso. "
+                       "Evita inventar datos. Si se pide un gráfico usa SVG integrado.")
+        else:
+            prompt += "\n" + referencia(texto)
+        prompt += (" No uses imágenes o recursos inexistentes. Si faltan recursos usa SVG integrado o CSS."
+                   " Entrega contenido sustancial en el idioma pedido sin marcadores de relleno.")
+        if not informacion:
+            prompt += (" HTML sin dependencias remotas. Solo conecta con servicios pedidos por el usuario. Implementa la interacción en JavaScript "
                    "sin eval ni Function. Sé compacto y termina el documento. "
                    "Implementa todas las acciones, sin comentarios TODO ni funciones vacías. "
                    "Usa una misma función para teclado y botones con la misma acción. "
@@ -293,7 +313,21 @@ def intentar(texto, config, permiso, generar, traza):
     aviso = ""
     from services import banco_texto
     if ext == "html":
-        from services.banco_visual import insertar, vidrio_nativo
+        for _ in range(2):
+            try:
+                web.validar_entrega(fuente,informacion)
+                break
+            except ValueError as exc:
+                comprobar()
+                if traza:
+                    traza({"tipo":"aviso","texto":f"Revisando el documento antes de escribir. {exc}"})
+                fuente = bloque(generar(prompt+"\nCorrige este problema: "+str(exc),fuente[:4500],remoto),ext)
+        try:
+            web.validar_entrega(fuente,informacion)
+        except ValueError:
+            fuente = ""
+        if not re.search(r"<html\b",fuente,re.I):
+            fuente = ""
         fuente = reparar_html(fuente, generar, remoto, traza)
         if banco_texto.contrato_editor(s):
             fallos = banco_texto.defectos_editor(fuente) + acciones_vacias(fuente)
@@ -302,7 +336,11 @@ def intentar(texto, config, permiso, generar, traza):
                 if traza:
                     traza({"tipo":"aviso", "texto":aviso})
                 fuente = banco_texto.editor(texto, propuesta, colores)
-        fuente = vidrio_nativo(insertar(fuente, texto, colores), texto)
+        if material or colores:
+            from services.banco_visual import insertar
+            fuente = insertar(fuente,texto,colores)
+        else:
+            fuente = web.aplicar(fuente,texto,root=root)
         if ("calculadora" in s and "cientific" in s and "sin componentes" not in s
                 and (not all(k in fuente for k in ("keydown", "sin", "sqrt", "Enter", "Escape"))
                      or re.search(r"\b(?:eval|Function)\s*\(", fuente))):

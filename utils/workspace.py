@@ -168,6 +168,23 @@ def leer_archivo_ws(nombre: str, max_caracteres: int = MAX_CARACTERES_LECTURA) -
     }
 
 
+def _revisar_html(ruta, texto, previo=None):
+    if not ruta.lower().endswith((".html", ".htm")):
+        return texto
+    from services.documento_web import validar, ESTILO, normalizar
+    from services.run_context import actual
+    from services.banco_visual import insertar
+    contexto = actual()
+    objetivo = contexto.config.get("_objetivo_actual", "") if contexto else ""
+    if previo is None and os.path.isfile(ruta):
+        with open(ruta, encoding="utf8") as f:
+            previo = f.read()
+    validar(texto,previo or "",bool(ESTILO.search(normalizar(objetivo))))
+    if "/*z-kit*/" in texto:
+        return insertar(texto,objetivo)
+    return texto
+
+
 def crear_archivo_ws(nombre: str, contenido: str, sobrescribir: bool = False) -> dict:
     """Crea (o guarda) un archivo dentro de la carpeta de trabajo.
 
@@ -192,9 +209,10 @@ def crear_archivo_ws(nombre: str, contenido: str, sobrescribir: bool = False) ->
 
     texto = contenido if contenido is not None else ""
     try:
+        texto = _revisar_html(ruta,texto)
         crudo = texto.encode("utf-8")
         escribir_texto(ruta, texto)
-    except (OSError, UnicodeError) as e:
+    except (OSError, ValueError) as e:
         return {"ok": False, "error": f"No pude guardar el archivo: {e}"}
     bytes_escritos = len(crudo)
 
@@ -306,8 +324,9 @@ def editar_archivo_ws(nombre: str, anterior: str, nuevo: str,
                           f"da más contexto para que sea único.")}
     try:
         actualizado = original.replace(anterior, nuevo)
+        actualizado = _revisar_html(ruta,actualizado,original)
         escribir_texto(ruta, actualizado)
-    except OSError as e:
+    except (OSError,ValueError) as e:
         return {"ok": False, "error": f"No pude escribir el archivo: {e}"}
     print(f"[WORKSPACE] Editado {relativa(ruta, base)} "
           f"({conteo} reemplazo(s) exacto(s))")

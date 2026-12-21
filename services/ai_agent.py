@@ -2861,8 +2861,11 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
             instruccion += " Responde en el chat. Ofrece fragmentos listos para copiar."
         else:
             instruccion += (" Trabaja en el proyecto seleccionado y comprueba los cambios antes de cerrar."
-                            " Para tareas de un solo archivo, usa la herramienta crear en tu primer turno"
-                            " con el archivo completo y funcional; no te limites a describir el código.")
+                            " Para archivos nuevos usa crear una sola vez por destino. Si ya existe, lee y edita"
+                            " el original. No inventes copias. Tras un error de edición vuelve a leer el archivo."
+                            " Nunca guardes llamadas a herramientas como contenido.")
+        from services.banco_lenguajes import referencia as guia_codigo
+        instruccion += "\n" + guia_codigo(config.get("_objetivo_actual") or mensaje, max_chars=950)
     else:
         instruccion = (
             f"Eres {config.get('nombre_ia') or 'ZeraiME'}. Hablas con "
@@ -3133,7 +3136,8 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
             return _invocar_modo_explicito(
                 "simple", pregunta, material, cfg, on_token, permiso_cb,
                 traza_cb, debe_detenerse, revisar_visual_cb, on_reasoning_cb,
-                permitir_tools=False, usar_historial=False, salida_override=4800 if remoto else 2200)
+                permitir_tools=False, usar_historial=False, salida_override=4800 if remoto else
+                min(8192, max(2200, obtener_ajustes(cfg)["codigo_ctx"] // 2)))
         from services import proyecto_compuesto
         entrega = proyecto_compuesto.intentar(mensaje_usuario, config, permiso_cb, generar_archivo, traza_cb)
         if entrega is None:

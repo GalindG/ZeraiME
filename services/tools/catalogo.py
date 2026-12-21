@@ -18,9 +18,10 @@ def _ok(datos: dict) -> str:
                      datos.get("error", "Operación fallida."))
     ruta = datos.get("rel") or datos.get("ruta") or ""
     nota = " (sobrescrito)" if datos.get("sobrescrito") else ""
-    detalle = [f"{clave}: {datos[clave]}" for clave in (
-        "ruta", "bytes", "lineas", "sha256", "lineas_anadidas", "lineas_quitadas"
-    ) if clave in datos]
+    # Bytes y hash se conservan en datos. El modelo solo necesita la extensión real.
+    detalle = [f"ruta: {datos['ruta']}"] if datos.get("ruta") else []
+    if datos.get("lineas"):
+        detalle.append(f"El archivo tiene {datos['lineas']} líneas. Lee antes de editar.")
     pie = "\n[" + " · ".join(detalle) + "]" if detalle else ""
     return TextoArchivo(f"OK {ruta}{nota}".strip() + pie, datos)
 
@@ -336,9 +337,17 @@ def _h_crear(p):
         sobrescribir = sobrescribir.strip().lower() not in ("false", "no", "0", "")
     else:
         sobrescribir = True if sobrescribir is None else bool(sobrescribir)
-    if nombre.lower().endswith((".html", ".htm")) and not p.get("_literal"):
-        from services.banco_visual import insertar
-        contenido = insertar(contenido, objetivo)
+    if nombre.lower().endswith((".html", ".htm")):
+        from services.documento_web import validar, aplicar
+        try:
+            validar(contenido)
+        except ValueError as exc:
+            return f"ERROR: {exc}"
+        if objetivo and not p.get("_literal"):
+            contenido = aplicar(contenido, objetivo)
+        elif not p.get("_literal") or "/*z-kit*/" in contenido:
+            from services.banco_visual import insertar
+            contenido = insertar(contenido, objetivo)
     if nombre.lower().endswith(".pdf"):
         res = crear_pdf_ws(nombre, "", contenido)
     else:
@@ -405,7 +414,7 @@ def _editar_aproximado(nombre: str, anterior: str, nuevo: str):
 def _editar_por_lineas(nombre: str, rango, nuevo: str):
     """Reemplaza un rango de líneas [ini, fin] (1-based, inclusivo)."""
     from utils.workspace import crear_archivo_ws, leer_archivo_ws
-    if isinstance(rango, tuple) and len(rango) == 2:
+    if isinstance(rango, (tuple,list)) and len(rango) == 2:
         ini, fin = rango
     else:
         try:
@@ -425,7 +434,7 @@ def _editar_por_lineas(nombre: str, rango, nuevo: str):
         return "ERROR: rango de líneas invÃ¡lido."
     if ini < 1 or ini > len(todas) or fin < ini or fin > len(todas):
         return (f"ERROR: rango {ini}-{fin} fuera del archivo "
-                f"(tiene {len(todas)} líneas).")
+                f"(tiene {len(todas)} líneas). Vuelve a leerlo antes de editar. No repitas el rango obsoleto.")
     resultado = todas[:ini - 1] + str(nuevo).splitlines() + todas[fin:]
     texto = "\n".join(resultado)
     if texto_original.endswith("\n"):

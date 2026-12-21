@@ -94,6 +94,10 @@ def conversacion(texto, mensaje):
 
 def ruta(texto, anterior="", automatico=False):
     s = normalizar(texto)
+    if (re.search(r"\b(?:html?|css|js|py|rs|java|go)\b",s) or anterior=="constructor") and re.search(
+            r"\b(dale|ponle|edita|redisena|mejora|mejoralo|cambia|cambiale|aplica|hazlo|borralo|eliminalo|borra|elimina|aplicale)\b",s
+            ) and not re.search(r"\b(excel|xlsx|ordena|organiza|abre|navegador)\b",s):
+        return "constructor"
     if ((anterior in ("simple", "constructor") or re.search(r"\b(codigos?|proyecto|programa|rust|html)\b", s))
             and re.search(r"\b(archivos|carpeta|proyecto|escritorio)\b", s)
             and re.search(r"\b(crea|creame|guarda|genera|generame|pon|haz|hazme|exporta|mueve|copia)\b", s)
