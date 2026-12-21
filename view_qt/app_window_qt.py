@@ -2970,8 +2970,9 @@ class ZeraiApp(QObject):
         except Exception:
             pass
         visible = re.sub(r"```.*?```", "", texto or "", flags=re.S)
-        visible = re.sub(r"[`*_#>]", "", visible).strip()
-        if len(visible) < 2:
+        from services.voice.voice_output import _limpiar_para_voz
+        visible = _limpiar_para_voz(visible)
+        if not visible:
             return
         try:
             from services.voice.voice_output import hablar
@@ -2986,7 +2987,10 @@ class ZeraiApp(QObject):
             from services.ai_agent import extraer_gestos
             from services.chat_rapido import gesto
             texto, gestos = extraer_gestos(texto)
-            animacion = gestos[0] if gestos else gesto(texto, getattr(self, "_ultimo_texto_usuario", ""))
+            from services.expresiones import detectar
+            disponibles = (getattr(self.avatar, "_datos", None) or {}).get("acciones", {})
+            animacion = gestos[0] if gestos else (
+                detectar(texto, disponibles) or gesto(texto, getattr(self, "_ultimo_texto_usuario", "")))
         except Exception:
             pass
         self.cajones["chat"][1].stream_fin(texto)
@@ -3016,6 +3020,13 @@ class ZeraiApp(QObject):
         try:
             if animacion:
                 self.avatar.gesto(animacion)
+                if animacion == "pensando":
+                    turno = getattr(self, "_run_id", None)
+                    def terminar_gesto():
+                        if (turno == getattr(self, "_run_id", None)
+                                and getattr(self.avatar, "_gesto", "") == "pensando"):
+                            self.avatar.gesto("reposo")
+                    QTimer.singleShot(1500, terminar_gesto)
             elif not cargar_configuracion().get("voz_activada", True):
                 self.avatar.gesto("reposo")
         except Exception:

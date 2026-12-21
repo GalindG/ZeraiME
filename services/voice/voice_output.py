@@ -121,7 +121,8 @@ _PATRON_MARKDOWN = re.compile(r"[*_#`>]")
 
 def _limpiar_para_voz(texto: str) -> str:
     texto = _PATRON_CODIGO.sub(" Te dejé un bloque de código en pantalla. ", texto)
-    texto = _PATRON_MARKDOWN.sub("", texto)
+    from services.expresiones import para_voz
+    texto = _PATRON_MARKDOWN.sub("", para_voz(texto))
     return texto.strip()
 
 
