@@ -159,7 +159,11 @@ El recorrido pide una carpeta `tests/`. El modelo propone expresiones aritmétic
 
 ### Ejemplo de bloc de notas Aero azul
 
-Con el cliente cerrado, `python run/bloc_visible.py` abre el chat Qt y encarga al modelo local primero el editor y luego el servidor de Rust. El recorrido selecciona una carpeta nueva del escritorio, guarda los mensajes en `cache/recorrido.json` y no ejecuta el código que genera el modelo.
+Con el cliente cerrado, `python run/bloc_visible.py` abre el chat Qt y encarga al modelo local primero el editor y luego el servidor de Rust. Usa Híbrido de Chat/Código, motor Local y constructor activo. El recorrido selecciona una carpeta nueva del escritorio y guarda los mensajes, tiempos y uso de API en `cache/recorrido.json`.
+
+ZeraiME intenta completar manejadores vacíos y continuar archivos Rust truncados. Si el editor TXT o el servidor de estadísticas quedan incompletos, puede reconstruirlos con [componentes locales](services/componentes). La sesión indica cuándo intervino el banco. Es una recuperación específica para estas funciones. Añade «sin componentes» al pedido para desactivarla.
+
+La demostración autoriza la compilación y la prueba visual de los componentes revisados en el puerto 18762. Requiere Rust, Playwright para Python y Edge en Windows o Chromium de Playwright en Linux. Solo se ejecuta el par que coincide con el banco. La prueba comprueba el manejo de archivos, los controles y las estadísticas con Unicode, guarda el informe y una captura en `tests/` y detiene el servidor temporal. Para volver a abrir el resultado, inicia el ejecutable desde la carpeta del proyecto junto a `index.html` y visita [el editor de la demostración](http://127.0.0.1:18762/).
 
 El [ejemplo revisado](examples/bloc_aero) incluye las correcciones manuales de la prueba. Para reproducirlo desde la raíz del repositorio, ejecuta `python examples/bloc_aero/preparar.py MiBloc` con Rust instalado. Inicia `MiBloc/BlocAero.exe` en Windows o `./MiBloc/BlocAero` en Linux. Abre [el editor local](http://127.0.0.1:18761/) y ejecuta `python MiBloc/tests/prueba_visual.py --visible` con Playwright. El servidor procesa las estadísticas en memoria. Guardar descarga una copia TXT. También puedes abrir `index.html` directamente para usar el editor con estadísticas calculadas en el navegador.
 

@@ -1,14 +1,13 @@
 """Prepara una copia del ejemplo revisado en una carpeta nueva."""
 from pathlib import Path
 import argparse
-import shutil
 import subprocess
 import sys
 import os
 
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE.parents[1]))
-from services.banco_visual import insertar
+from services.banco_texto import editor, servidor, prueba
 from services.entrega_directa import buscar_rustc
 
 
@@ -18,9 +17,9 @@ def preparar(destino):
         raise RuntimeError("Se requiere rustc para compilar el servidor.")
     destino.mkdir(parents=True, exist_ok=False)
     (destino/"tests").mkdir()
-    shutil.copyfile(BASE/"main.rs",destino/"main.rs")
-    shutil.copyfile(BASE/"prueba_visual.py",destino/"tests/prueba_visual.py")
-    html = insertar((BASE/"plantilla.html").read_text(encoding="utf8"),"Aero azul suave")
+    (destino/"main.rs").write_text(servidor(18761, incrustar=True), encoding="utf8")
+    (destino/"tests/prueba_visual.py").write_text(prueba(18761), encoding="utf8")
+    html = editor("Aero azul suave")
     (destino/"index.html").write_text(html,encoding="utf8")
     env = os.environ.copy()
     rust = Path(compilador).resolve().parent

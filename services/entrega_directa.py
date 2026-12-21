@@ -105,7 +105,14 @@ def reparar_rust(fuente, rustc, prompt, generar, remoto, traza):
         elif estancado:
             instruccion += " Cambia de estrategia. Reimplementa el programa desde cero usando solo std."
             material = error[:1000]
+        continuar = not estancado and "unclosed delimiter" in error
+        if continuar:
+            instruccion = ("El archivo se cortó. Devuelve solo la continuación en un bloque rust. "
+                           "Empieza en la línea siguiente a la última, cierra los bloques abiertos "
+                           "y añade las funciones que falten. No repitas el prefijo.\n" + prompt.split("Responde únicamente")[0])
         candidato = bloque(generar(instruccion, material, remoto), "rs")
+        if continuar and candidato and "fn main(" not in candidato:
+            candidato = mejor.rstrip() + "\n" + candidato
         if not candidato or candidato in vistos:
             estancado += 1
             continue
@@ -201,7 +208,12 @@ def reparar_html(fuente, generar, remoto, traza):
 
     if not acciones_vacias(fuente):
         return fuente
-    return re.sub(r"(<script\s*>)(.*?)(</script\s*>)", corregir, fuente, flags=re.I|re.S)
+    for _ in range(3):
+        anterior = fuente
+        fuente = re.sub(r"(<script\s*>)(.*?)(</script\s*>)", corregir, fuente, flags=re.I|re.S)
+        if anterior == fuente or not acciones_vacias(fuente):
+            break
+    return fuente
 
 
 def intentar(texto, config, permiso, generar, traza):
@@ -278,15 +290,29 @@ def intentar(texto, config, permiso, generar, traza):
     propuesta = generar(prompt, material, remoto)
     fuente = bloque(propuesta, ext)
     componente = False
+    aviso = ""
+    from services import banco_texto
     if ext == "html":
         from services.banco_visual import insertar
-        fuente = insertar(reparar_html(fuente, generar, remoto, traza), texto, colores)
+        fuente = reparar_html(fuente, generar, remoto, traza)
+        if banco_texto.contrato_editor(s):
+            fallos = banco_texto.defectos_editor(fuente) + acciones_vacias(fuente)
+            if fallos:
+                aviso = "Reemplacé los controles incompletos con el editor del banco local. Faltaba verificar " + ", ".join(fallos[:5]) + "."
+                if traza:
+                    traza({"tipo":"aviso", "texto":aviso})
+                fuente = banco_texto.editor(texto, propuesta, colores)
+        fuente = insertar(fuente, texto, colores)
         if ("calculadora" in s and "cientific" in s and "sin componentes" not in s
                 and (not all(k in fuente for k in ("keydown", "sin", "sqrt", "Enter", "Escape"))
                      or re.search(r"\b(?:eval|Function)\s*\(", fuente))):
             from services.teclado_cientifico import montar
             fuente = montar(texto, propuesta, colores)
             componente = True
+    puerto = banco_texto.puerto_stats(texto) if ext == "rs" else None
+    if not fuente and puerto:
+        fuente = banco_texto.servidor(puerto)
+        aviso = "El modelo no completó el archivo. Reconstruí el servidor HTTP con el banco local."
     if not fuente:
         return "La respuesta no contenía un archivo completo. No se escribió contenido parcial."
     estado = ("Usé el teclado científico del banco local con soporte para botones y teclado."
@@ -301,6 +327,13 @@ def intentar(texto, config, permiso, generar, traza):
                 from services.control_entrega import completar_alias
                 fuente = completar_alias(fuente)
             fuente, error = reparar_rust(fuente, rustc, prompt, generar, remoto, traza)
+            if puerto and (error or not all(x in fuente for x in (
+                    "read_exact", "BufReader", "Content-Length", "split_whitespace", ".chars()",
+                    ".lines()", "std::fs::read", "/stats", "index.html", f"127.0.0.1:{puerto}"))):
+                aviso = "Reconstruí el servidor HTTP con el banco local para cumplir el contrato de /stats."
+                if traza:
+                    traza({"tipo":"aviso", "texto":aviso})
+                fuente, error = comprobar_rust(banco_texto.servidor(puerto), rustc)
             if error:
                 comprobar()
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf8", suffix=".rs.txt",
@@ -313,6 +346,24 @@ def intentar(texto, config, permiso, generar, traza):
         except (OSError, subprocess.TimeoutExpired):
             return "No pude completar la comprobación con rustc. No se creó el archivo del proyecto."
     probar = bool(config.get("_pruebas_entrega") or re.search(r"\b(pruebas|tests|testing)\b", s))
+    if (puerto and "Compilé" in estado and "sin pruebas" not in s and
+            fuente == banco_texto.servidor(puerto) and (root/"index.html").is_file()
+            and permiso("probar editor local", {"ruta":str(ruta), "puerto":puerto,
+                        "salidas":"tests/ y BlocAero", "accion":"Ejecutar servidor del banco y Playwright"})):
+        try:
+            if traza:
+                traza({"tipo":"aviso","texto":"Probando el editor con Rust y navegador local…"})
+            informe = banco_texto.verificar(root, fuente, puerto, rustc, "visible" in s)
+            if informe:
+                estado += " " + informe
+                for archivo in ("prueba_visual.py","prueba_visual.png","resultado.txt"):
+                    cache_proyecto.registrar_archivo_sesion("tests/"+archivo)
+            else:
+                estado += " Omití la prueba automática porque el editor no coincide con el componente revisado o ya existe la carpeta tests."
+        except (OSError, subprocess.SubprocessError) as exc:
+            estado += " No se completó la prueba visual."
+            if traza:
+                traza({"tipo":"aviso","texto":str(getattr(exc, "stderr", "") or exc)[-500:]})
     if (probar and "calculadora" in s and "cientific" in s and "sin terminal" not in s
             and "sin pruebas" not in s and ((ext == "rs" and rustc and "Compilé" in estado)
                                            or (ext == "html" and "sin componentes" not in s))):
@@ -329,9 +380,9 @@ def intentar(texto, config, permiso, generar, traza):
     with ruta.open("x", encoding="utf8") as destino:
         destino.write(fuente)
     cache_proyecto.registrar_archivo_sesion(nombre)
-    if "Pasaron " in estado:
+    if "Pasaron " in estado and "calculadora" in s:
         for adicional in ("tests/casos.json", "tests/probar_calculadora.py"):
             cache_proyecto.registrar_archivo_sesion(adicional)
     if traza:
         traza({"tipo": "archivo", "nombre": nombre, "ruta": str(ruta)})
-    return f"Guardé {nombre} en la carpeta del proyecto. {estado}"
+    return f"Guardé {nombre} en la carpeta del proyecto. {aviso} {estado}".replace(".  ", ". ")

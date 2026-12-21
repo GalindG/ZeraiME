@@ -21,11 +21,12 @@ ENCARGOS = [
      "Debajo del editor muestra las estadísticas que entrega el servidor Rust. Al escribir haz fetch POST "
      "a /stats con el texto plano UTF-8 como body, devuelve JSON con words, chars y lines. Todo funcional."),
     ("main.rs", "Crea el servidor Rust para el bloc de notas en un solo archivo main.rs. Usa solo std. "
-     "Escucha en 127.0.0.1:18761. Para GET / sirve el archivo fijo index.html del directorio actual, leído al "
+     "Escucha en 127.0.0.1:18762. Para GET / sirve el archivo fijo index.html del directorio actual, leído al "
      "ejecutar con std::fs::read, no include_str. Para POST /stats lee cabeceras con BufReader hasta la línea vacía "
      "y lee el cuerpo exacto con read_exact y Content-Length limitado a 2 MiB. Devuelve JSON con campos numéricos "
      "words, chars y lines. Usa split_whitespace, chars y lines sobre el texto UTF-8. No guardes el texto. "
-     "Otros destinos 404. Envía Content-Length y Connection: close. Que un cliente erróneo no cierre el servidor.")
+     "Otros destinos 404. Envía Content-Length y Connection: close. Que un cliente erróneo no cierre el servidor. "
+     "Ejecuta la prueba visual visible del editor.")
 ]
 
 
@@ -55,7 +56,7 @@ class Demostracion(QObject):
         if not self.esperando:
             return self.original(nombre,datos)
         destino = self.base / ENCARGOS[len(self.turnos)][0]
-        return (nombre in ("crear archivo","comprobar Rust") and
+        return (nombre in ("crear archivo","comprobar Rust","probar editor local") and
                 Path(datos.get("ruta","")).resolve()==destino)
 
     def enviar(self):
