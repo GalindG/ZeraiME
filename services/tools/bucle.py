@@ -1762,6 +1762,7 @@ def _puerta_de_calidad(archivos: list, tr, paso, generar=None,
                 _regenerar_archivo_completo(name, 'El archivo es un borrador vacío, sin implementación.',
                     objetivo, generar_alterno, buscar_html_referencia(name), tr, paso,
                     {**(presupuesto or {}), 'max_candidatos': 1}, debe_detenerse, generar=generar)
+    verificado_docker = False
     if QUALITY_GATE_ACTIVO and not _cumple(debe_detenerse):
         try:
             from services import quality_gate as _quality_gate
@@ -1769,6 +1770,9 @@ def _puerta_de_calidad(archivos: list, tr, paso, generar=None,
             datos_cal = _quality_gate.gate_completo(
                 _ruta_base(), archivos, tr, paso)
             problemas = list(datos_cal.get("problemas") or [])
+            verificado_docker = bool(datos_cal.get("docker"))
+            if verificado_docker and datos_cal.get("ok") and not datos_cal.get("ejecucion_docker"):
+                tr.aviso("Solo se pudo verificar compilación o análisis estático. No hay prueba funcional compatible.", paso)
         except Exception as exc:
             tr.aviso(f"[calidad] Gate completo no disponible: {exc}", paso)
             problemas = []
@@ -1791,7 +1795,8 @@ def _puerta_de_calidad(archivos: list, tr, paso, generar=None,
     if not problemas:
         # Verificación REAL del proyecto: build, tests y smoke run con la
         # receta detectada. Si no hay evidencia, no se entrega.
-        problemas += _verificacion_ejecutable(archivos, tr, paso)
+        if not verificado_docker:
+            problemas += _verificacion_ejecutable(archivos, tr, paso)
         if not problemas and VISUAL_GATE_ACTIVO:
             # Interacción real con la UI web (Playwright): botones, campos,
             # errores de consola y recursos que no cargan.
@@ -2093,6 +2098,11 @@ def _verificacion_ejecutable(archivos: list, tr, paso) -> list:
     ui = datos.get("ui")
 
     # 1) Tests si existen (web, desktop, CLI o librería).
+    if receta.get("runtime") == "rustc":
+        salida = pruebas.probar_rust_independiente(datos)
+        ok = salida.startswith("OK")
+        tr.verificacion(ok, salida[:300], paso)
+        return [] if ok else [salida]
     if receta.get("probar"):
         salida = pruebas._h_probar({"cwd": raiz or "."})
         ok = bool(salida) and salida.startswith("OK")
@@ -2420,10 +2430,25 @@ def _cierre_con_problemas(archivos: list, problemas: list,
     errores. Nunca se entrega un 'Listo' falso."""
     nombres = ", ".join(str(a) for a in archivos[:8])
     base = f'Trabajo guardado en {nombres}.' if nombres else 'No se confirmaron cambios de archivos.'
-    detalle = "\n".join(f"- {p}" for p in problemas[:4])
-    return (base + " La tarea sigue pendiente. "
-            "AVISO IMPORTANTE: la verificación detecta estos problemas:\n"
-            + detalle + "\nEl checkpoint conserva los pendientes.")
+    def resumen(problema):
+        # El diagnóstico completo permanece en la traza para la reparación.
+        texto = str(problema)
+        if "#< CLIXML" in texto:
+            texto = texto.split("#< CLIXML", 1)[0].rstrip()
+        if texto.startswith("Los tests fallaron"):
+            comando = re.search(r"(?m)^comando: (.+)", texto)
+            orden = comando[1].strip() if comando else "las pruebas"
+            if "could not find `Cargo.toml`" in texto:
+                return "Falta Cargo.toml en la carpeta del proyecto."
+            if "is not recognized" in texto or "no se reconoce" in texto:
+                return f"No encontré el ejecutable para {orden}."
+            causa = next((linea.strip() for linea in texto.splitlines()
+                          if re.match(r"(?i)^\s*(error\b|failed\s|fail:|assertionerror|thread .+ panicked)", linea)), "")
+            return f"No se pudo completar {orden}." + (" " + causa[:220] if causa else "")
+        return texto[:320]
+
+    detalle = "\n".join(f"- {resumen(p)}" for p in problemas[:4])
+    return base + " AVISO IMPORTANTE. Quedó pendiente verificar lo siguiente.\n" + detalle
 
 
 # Frases del sistema que el modelo pequeño a veces REPITE como respuesta final
@@ -2749,15 +2774,30 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             else:
                 gestor_contexto.registrar_usage(uso)
 
+    from services.generation import ArgumentosInvalidos, formato_herramientas
+    errores_argumentos = 0
+    correccion_argumentos = []
+
     def generar_medido(msgs, origen="verificacion"):
         t_gen = time.monotonic()
         msgs, restriccion = contexto_generacion(msgs) if origen == "bucle" else (msgs, ("", ""))
+        modo = "normal"
+        if origen == "bucle" and es_api and errores_argumentos:
+            modo = "completo" if errores_argumentos == 1 else "bloques"
+        if origen == "bucle" and correccion_argumentos:
+            # La reparación es transitoria. No inyectar el mismo aviso en cada turno
+            # ni obligar al modelo a repetir la herramienta que acaba de fallar.
+            msgs = [*msgs, *correccion_argumentos]
+            correccion_argumentos.clear()
+            restriccion = (restriccion[0], "")
         token = _restriccion.set(restriccion)
+        formato = formato_herramientas.set(modo)
         try:
             resultado = generar(msgs)
             registrar_generacion(resultado, origen)
             return resultado
         finally:
+            formato_herramientas.reset(formato)
             _restriccion.reset(token)
             _registrar_generacion(presupuesto, time.monotonic() - t_gen)
 
@@ -2789,6 +2829,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         scratch.append({"role": "system", "content": recovery})
 
     peticion_actual = str(objetivo or "").split("Petición actual:\n", 1)[-1]
+    from services.politica_pruebas import archivo_pruebas, solicitaron_pruebas
+    permite_tests = solicitaron_pruebas(peticion_actual)
     destinos = (edicion_estatica.destinos_explicitos(peticion_actual, _archivos_en_paso(peticion_actual))
                 if solo_edicion else set())
     es_construccion = (bool(es_codigo) if es_codigo is not None
@@ -3108,7 +3150,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         # RESPUESTA CORTADA a mitad de un bloque [TOOL]: Python pide la
         # continuación exacta y la fusiona (hasta 4 veces). Sin esto, el
         # modelo reescribe todo una y otra vez y el proyecto nunca nace.
-        while (_hay_llamada_incompleta(texto) and continuaciones_truncado < 4
+        while (not getattr(texto, "tool_calls", None) and _hay_llamada_incompleta(texto) and continuaciones_truncado < 4
                 and not _cumple(debe_detenerse)):
             continuaciones_truncado += 1
             tr.aviso(f"La respuesta del modelo llegó cortada a mitad de una "
@@ -3143,8 +3185,19 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         try:
             llamadas = texto.llamadas() if nativas else protocolo.extraer_llamadas(texto)
         except ValueError as exc:
-            tr.aviso(str(exc), paso)
-            scratch.append({"role": "system", "content": str(exc) + ". No se ejecutó nada; reemite la llamada completa."})
+            errores_argumentos += 1
+            tr.pensamiento(str(exc), paso)
+            if errores_argumentos >= 3:
+                ultima_respuesta = "No pude validar la operación solicitada. Descarté las instrucciones dañadas."
+                fallo_generacion = True
+                break
+            accion = ("Emite una sola llamada válida y breve. Usa rutas relativas con /, sin barras inversas. Escapa comillas y saltos de línea."
+                      if errores_argumentos == 1 else
+                      "Usa una sola herramienta en formato [TOOL: nombre | parametro: valor] según el catálogo.")
+            if isinstance(exc, ArgumentosInvalidos) and errores_argumentos == 1:
+                correccion_argumentos.append({"role":"assistant","content":
+                    "Datos de mi operación rechazada, sin ejecutar: " + exc.evidencia()})
+            correccion_argumentos.append({"role": "system", "content": str(exc) + ". No se ejecutó nada. " + accion})
             continue
         if not llamadas:
             # Llamada INTENTADA pero incompleta (el modelo la cortó o no la
@@ -3410,6 +3463,12 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     + _TOOLS_CON_PROYECTO + ("instalar",)):
                 params = _aplicar_carpeta_activa(
                     nombre, params, carpeta_activa)
+            if (not permite_tests and nombre in ("crear", "agregar", "mkdir")
+                    and archivo_pruebas(params.get("nombre") or "")):
+                motivo = "La verificación es automática. Continúa con el programa sin crear archivos de prueba."
+                resultados.append(f"[{nombre}] {motivo}")
+                tr.tool_fin(nombre, False, motivo, 0.0, paso)
+                continue
             if destinos and nombre in ("crear", "editar", "agregar", "mkdir"):
                 destino = edicion_estatica.normalizar(str(params.get("nombre") or ""))
                 if destino not in destinos:
@@ -4123,6 +4182,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                          or lecturas_efectivas_paso > 0)
         if hubo_progreso:
             ultimo_paso_con_progreso = paso
+            errores_argumentos = 0
         sin_progreso = paso - ultimo_paso_con_progreso
 
         if reensamblados_paso:

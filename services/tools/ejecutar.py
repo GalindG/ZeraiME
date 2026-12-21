@@ -198,13 +198,13 @@ def _argv(comando: str, interprete="powershell"):
                 comando = "& " + comando
             # Propaga el código de salida real del proceso nativo (sin esto,
             # PowerShell devuelve 1 para cualquier fallo y se pierde el detalle).
-            guion = ("$ErrorActionPreference = 'Stop'\n$global:LASTEXITCODE = 0\n"
+            guion = ("$ProgressPreference = 'SilentlyContinue'\n$ErrorActionPreference = 'Stop'\n$global:LASTEXITCODE = 0\n"
                      "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
                      "$OutputEncoding = [Console]::OutputEncoding\ntry {\n" + comando
                      + "\n$zerai_ok = $?\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
-                     + "if (-not $zerai_ok) { exit 1 }\nexit 0\n} catch {\nWrite-Error $_ -ErrorAction Continue\nexit 1\n}")
+                     + "if (-not $zerai_ok) { exit 1 }\nexit 0\n} catch {\n[Console]::Error.WriteLine($_.Exception.Message)\nexit 1\n}")
             return [powershell, "-NoProfile", "-NonInteractive",
-                    "-ExecutionPolicy", "Bypass", "-EncodedCommand",
+                    "-ExecutionPolicy", "Bypass", "-OutputFormat", "Text", "-EncodedCommand",
                     base64.b64encode(guion.encode("utf-16le")).decode("ascii")]
         return _argv(comando, "cmd")
     shell = shutil.which("bash") or "/bin/sh"
@@ -213,6 +213,9 @@ def _argv(comando: str, interprete="powershell"):
 
 def _entorno_base(extra: dict | None = None) -> dict:
     env = os.environ.copy()
+    cargo = Path.home() / ".cargo" / "bin"
+    if (cargo / ("cargo.exe" if os.name == "nt" else "cargo")).is_file():
+        env["PATH"] = os.pathsep.join((env.get("PATH", os.defpath), str(cargo)))
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
     env.setdefault("PYTHONUNBUFFERED", "1")
@@ -480,6 +483,8 @@ def _formatear_resultado(res: dict, limite: int = MAX_SALIDA) -> str:
         partes.append("STDOUT:\n" + salida.rstrip())
     if errores.strip():
         partes.append("STDERR:\n" + errores.rstrip())
+    if res.get("exit") and re.search(r"(?i)\|\s*select-object\s+-first\b", str(res.get("comando", ""))):
+        partes.append("El filtro puede interrumpir el proceso. Repite la prueba sin la tubería ni redirecciones. La salida se recorta automáticamente.")
     if not salida.strip() and not errores.strip():
         partes.append("(sin salida)")
     if res.get("timed_out"):
@@ -494,6 +499,8 @@ def _bool(valor) -> bool:
 
 
 def _entero(valor, defecto: int, minimo: int, maximo: int) -> int:
+    if isinstance(valor, str) and re.fullmatch(r"\d+s", valor):
+        valor = valor[:-1]
     try:
         return max(minimo, min(int(valor), maximo))
     except (TypeError, ValueError):

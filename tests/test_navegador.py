@@ -36,10 +36,9 @@ class NavegadorTests(TestCase):
         cls.mod = importar("services.tools.navegador", cls)
         try:
             from playwright.sync_api import sync_playwright
-            pw = sync_playwright().start()
-            browser = pw.chromium.launch(headless=True)
-            browser.close()
-            pw.stop()
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(headless=True)
+                browser.close()
         except Exception as e:
             raise SkipTest(f"Playwright/Chromium no disponible: {e}")
 

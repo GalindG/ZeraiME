@@ -151,6 +151,14 @@ Asigna un perfil por rol y selecciona el modo API. No se exige conexión a una w
 
 El cliente conserva motivo de finalización, consumo, razonamiento y llamadas nativas. Un corte `length` o una desconexión conserva el parcial; solo se ejecutan argumentos completos. Los errores transitorios tienen un máximo de tres intentos con espera cancelable. Tras agotar el presupuesto se muestra el error y se guarda la recuperación.
 
+### Pruebas de programas Rust de consola
+
+Con el motor Local, pide «Repara en un solo archivo programa.rs el programa de Rust y ejecuta las pruebas». El archivo debe estar en la raíz del proyecto, pesar menos de 24 000 bytes e incluir pruebas con `#[test]`. La verificación usa `rustc`, el destino `wasm32-wasip1` y el paquete Python `wasmtime`. El compilador se ejecuta en el equipo. El programa de prueba se ejecuta en WASI sin acceso a carpetas ni a la red, con límites de instrucciones y memoria.
+
+Puedes añadir un caso de aceptación independiente en `tests/entrada_salida.json`. Usa dos cadenas UTF-8 en un JSON de hasta 8 KiB. Por ejemplo, para comprobar un conversor a mayúsculas, guarda `{"entrada":"árbol\nsol\n","salida":"ÁRBOL\nSOL\n"}`. Se envía toda la entrada al mismo proceso y se comparan las líneas de salida en orden.
+
+Si falla una prueba, el agente puede pedir hasta dos correcciones al modelo. Para reparar un archivo existente, solo reemplaza el original si la nueva versión pasa las comprobaciones y el archivo no ha cambiado mientras se ejecutaban. Al crear un programa nuevo puede guardar la primera versión compilable e indicar que las pruebas fallaron.
+
 ### Banco de diseño local y pruebas de la calculadora
 
 Ejecuta `python run/galeria_visual.py` y abre `galeria.html`. El banco combina 18 paletas, seis materiales y cuatro formas. Incluye selectores de opciones, interruptores, casillas, grupos de radio, deslizadores, barras de progreso y paneles desplegables. Al crear un HTML autónomo el modelo puede elegir controles locales. Para una calculadora científica, si la propuesta no soporta teclado o usa evaluación dinámica de código, ZeraiME puede incorporar el teclado científico del banco. La interfaz HTML es autónoma e independiente del ejecutable Rust.
@@ -176,6 +184,30 @@ La demostración autoriza la compilación y la prueba visual de los componentes 
 El [ejemplo revisado](examples/bloc_aero) incluye las correcciones manuales de la prueba. Para reproducirlo desde la raíz del repositorio, ejecuta `python examples/bloc_aero/preparar.py MiBloc` con Rust instalado. Inicia `MiBloc/BlocAero.exe` en Windows o `./MiBloc/BlocAero` en Linux. Abre [el editor local](http://127.0.0.1:18761/) y ejecuta `python MiBloc/tests/prueba_visual.py --visible` con Playwright. El servidor procesa las estadísticas en memoria. Guardar descarga una copia TXT. También puedes abrir `index.html` directamente para usar el editor con estadísticas calculadas en el navegador.
 
 ## Comprobaciones con Docker
+
+El agente escribe pruebas nuevas cuando las pides. Por defecto ZeraiME usa los analizadores, las pruebas existentes y las comprobaciones del navegador. El motor API sigue usando herramientas ligeras sin arrancar Docker.
+
+| Qué se revisa | Qué puede detectar |
+| --- | --- |
+| Python | Ruff, pytest y doctest. Hypothesis explora funciones y métodos con anotaciones simples y muestra ejemplos que producen excepciones o retornos incompatibles. Una entrada generada puede estar fuera del dominio válido. |
+| Rust y Go | Pruebas de Cargo sin red, pruebas de archivos Rust independientes, Go test y vet. |
+| C y C++ | Compilación, Cppcheck y, en las ejecuciones con entradas, AddressSanitizer y UndefinedBehaviorSanitizer. |
+| JavaScript, TypeScript y HTML | Node, TypeScript, Biome, DOM y Chromium con Playwright. |
+| Otros | Java, PHP, Lua, Ruby y ShellCheck. |
+
+Para probar un programa de consola de un solo archivo en la raíz, guarda en `tests/<nombre sin extensión>.io.json` un objeto como `{"entrada":"7\n","salida":"14\n"}` o una lista de hasta 16 objetos. Si solo hay un candidato, también sirve `tests/entrada_salida.json`. El verificador compara la salida completa por líneas. Sin una expectativa conocida, una compilación correcta no demuestra que el resultado sea el esperado.
+
+### Llevar la imagen a otro equipo
+
+Desde la raíz del repositorio, con Docker en modo contenedores Linux y Python 3.12, ejecuta estos comandos. La construcción inicial requiere conexión.
+
+```sh
+python run/imagen_zerai.py --construir
+python run/probar_imagen.py
+python run/imagen_zerai.py --exportar ZeraiME.tar.gz
+```
+
+Copia el archivo y su `.sha256` junto con la misma versión del proyecto a otro equipo de la misma arquitectura. Ejecuta `python run/imagen_zerai.py --importar ZeraiME.tar.gz` y luego `python run/probar_imagen.py`. La importación comprueba la suma y la versión. Usa solo imágenes de confianza. Para otra arquitectura, vuelve a construir en el destino.
 
 Con Docker en ejecución y el modo Local o Híbrido seleccionado, el verificador intenta descargar `ghcr.io/galindg/zeraime-quality:src-<huella>` en la primera revisión. La etiqueta depende de los archivos de la imagen. Si la descarga falla, intenta compilar el Dockerfile incluido. Si no puede iniciar el contenedor, comunica que usará verificaciones parciales del equipo.
 

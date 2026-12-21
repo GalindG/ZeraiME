@@ -3,19 +3,29 @@ services:
     build: ./docker/quality-gate
     image: zeraime-quality:latest
     volumes:
-      - ${ZERAI_PROJECT:-.}:/workspace
+      - ${ZERAI_PROJECT:-.}:/workspace:ro
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 256
+    cpus: 2
+    tmpfs:
+      - /tmp:rw,exec,nosuid,nodev,size=768m
     working_dir: /workspace
     entrypoint: ["python3", "/opt/quality/runner.py"]
     command: ["--root", "/workspace", "--mode", "fast"]
     mem_limit: 2g
 
   vnu:
+    profiles: [extras]
     image: ghcr.io/validator/validator:latest
     ports:
-      - "8890:8888"
+      - "127.0.0.1:8890:8888"
 
   semgrep:
+    profiles: [extras]
     image: semgrep/semgrep
     volumes:
-      - ${ZERAI_PROJECT:-.}:/src
+      - ${ZERAI_PROJECT:-.}:/src:ro
     command: ["semgrep", "scan", "--config", "auto", "/src"]

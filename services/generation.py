@@ -2,6 +2,26 @@
 from __future__ import annotations
 
 import json
+import re
+from contextvars import ContextVar
+
+# Por ejecución, sin cambiar el proveedor ni las demás conversaciones.
+formato_herramientas = ContextVar("formato_herramientas", default="normal")
+
+
+class ArgumentosInvalidos(ValueError):
+    """Conserva el fragmento para reintentar, sin imprimir los datos del usuario."""
+    def __init__(self, nombre, datos, error):
+        self.nombre = nombre if isinstance(nombre, str) and re.fullmatch(r"[\w.-]{1,64}", nombre) else "?"
+        self.datos = datos
+        self.pos = error.pos
+        super().__init__(f"Argumentos JSON inválidos en {self.nombre} (posición {error.pos} de {len(datos)}, {error.msg})")
+
+    def evidencia(self):
+        # Solo como datos de conversación. Nunca se extraen acciones de este mensaje.
+        inicio = max(0, self.pos - 350)
+        return json.dumps({"herramienta": self.nombre, "inicio": inicio,
+                           "fragmento": self.datos[inicio:self.pos + 350]}, ensure_ascii=False)
 
 
 class ResultadoGeneracion(str):
@@ -35,15 +55,19 @@ class ResultadoGeneracion(str):
         if self.incompleto:
             return []
         llamadas = []
+        ids = set()
         for call in self.tool_calls:
             function = call.get("function") or {}
             args = function.get("arguments", "{}")
             try:
                 args = json.loads(args) if isinstance(args, str) else args
-            except (ValueError, TypeError) as exc:
-                raise ValueError("Argumentos JSON incompletos de herramienta") from exc
+            except json.JSONDecodeError as exc:
+                raise ArgumentosInvalidos(function.get("name"), args, exc) from exc
             if not isinstance(args, dict) or not function.get("name") or not call.get("id"):
                 raise ValueError("Llamada nativa sin nombre, identificador o argumentos válidos")
+            if not isinstance(call["id"],str) or call["id"] in ids:
+                raise ValueError("Identificador de herramienta inválido o duplicado")
+            ids.add(call["id"])
             llamadas.append({"nombre": function["name"], "params": args, "id": call["id"]})
         return llamadas
 

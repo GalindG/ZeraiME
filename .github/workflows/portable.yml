@@ -41,12 +41,14 @@ jobs:
           image=ghcr.io/galindg/zeraime-quality:src-$sha
           echo "IMAGE=$image" >> "$GITHUB_ENV"
           docker build --label "zeraime.source_sha=$sha" -t "$image" docker/quality-gate
+          docker tag "$image" zeraime-quality:latest
+          python run/probar_imagen.py
           mkdir -p "$RUNNER_TEMP/fixture"
           echo 'def test_suma(): assert 2 + 2 == 4' > "$RUNNER_TEMP/fixture/test_suma.py"
           echo 'pub fn suma(a: i32, b: i32) -> i32 { a + b }' > "$RUNNER_TEMP/fixture/suma.rs"
           printf 'module example.org/fixture\n\ngo 1.21\n' > "$RUNNER_TEMP/fixture/go.mod"
           printf 'package fixture\n\nfunc Suma(a, b int) int { return a + b }\n' > "$RUNNER_TEMP/fixture/suma.go"
-          docker run --rm --network none --cap-drop ALL --read-only --tmpfs /tmp:rw,size=768m -v "$RUNNER_TEMP/fixture:/workspace:ro" -w /workspace "$image" --mode complete
+          docker run --rm --network none --cap-drop ALL --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,size=768m -v "$RUNNER_TEMP/fixture:/workspace:ro" -w /workspace "$image" --mode complete
       - if: github.event_name == 'push' && github.repository == 'GalindG/ZeraiME'
         name: Publicar imagen por huella de los archivos
         env:

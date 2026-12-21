@@ -21,6 +21,7 @@ function emitir(datos) {
   const problemas = [];
   const capturas = [];
   const navegador = await chromium.launch({
+    executablePath: "/usr/bin/chromium",
     headless: true,
     args: ["--no-sandbox", "--disable-dev-shm-usage"],
   });
@@ -34,12 +35,12 @@ function emitir(datos) {
     await pagina.goto("file://" + path.resolve(archivo).replace(/\\/g, "/"),
       { waitUntil: "load", timeout: 30000 });
     await pagina.waitForTimeout(400);
-    const carpeta = "/workspace/cache/calidad";
+    const carpeta = "/tmp/calidad";
     fs.mkdirSync(carpeta, { recursive: true });
     const nombre = path.basename(archivo).replace(/\.[^.]+$/, "");
     const captura = path.join(carpeta, `${nombre}_${Date.now()}.png`);
     await pagina.screenshot({ path: captura, fullPage: true });
-    capturas.push(captura);
+    capturas.push({ nombre: path.basename(captura), bytes: fs.statSync(captura).size });
     const selector = [
       "button", "a", "input", "select", "textarea", "[onclick]",
       "[role='button']", ".cell", ".tile", ".square", "[id^='cell']",

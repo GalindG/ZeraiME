@@ -214,6 +214,14 @@ class ClienteAPIOnline:
     def stream(self, mensajes, on_token, debe_detenerse=None, on_reasoning=None, *,
                parametros_peticion=None):
         """El lector no toca UI ni ejecuta herramientas; puede cancelarse sin bytes."""
+        from services.generation import formato_herramientas
+        if formato_herramientas.get() == "completo" and not (debe_detenerse and debe_detenerse()):
+            resultado = self.invoke(mensajes, parametros_peticion=parametros_peticion)
+            if debe_detenerse and debe_detenerse():
+                return ResultadoGeneracion(estado="cancelado")
+            if on_token and resultado:
+                on_token(str(resultado))
+            return resultado
         events = queue.Queue()
         cancelled = threading.Event()
         responses = []
@@ -230,7 +238,7 @@ class ClienteAPIOnline:
                 if response.status_code >= 400:
                     raise self._error_http(response)
                 pending = []
-                for line in response.iter_lines(decode_unicode=True):
+                for line in response.iter_lines(decode_unicode=False):
                     if cancelled.is_set():
                         break
                     line = line.decode("utf-8") if isinstance(line, bytes) else line
@@ -238,6 +246,8 @@ class ClienteAPIOnline:
                         continue
                     payload = line[5:].strip()
                     if payload == "[DONE]":
+                        if pending:
+                            raise ValueError("Evento de streaming incompleto")
                         events.put(("done", None)); break
                     pending.append(payload)
                     try:
@@ -297,10 +307,36 @@ class ClienteAPIOnline:
                 if on_token:
                     on_token(delta["content"])
             for call in delta.get("tool_calls") or []:
-                entry = calls.setdefault(call.get("index", 0), {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
-                entry["id"] = call.get("id") or entry["id"]
+                ident = call.get("id")
+                indice = call.get("index")
+                if indice is None:
+                    # Algunos proveedores solo identifican llamadas paralelas por id.
+                    if ident:
+                        indice = next((i for i, c in calls.items() if c["id"] == ident),
+                                      max(calls, default=-1) + 1)
+                    elif len(calls) == 1:
+                        indice = next(iter(calls))
+                if type(indice) is not int or indice < 0:
+                    state, error = "invalido", "Fragmento de herramienta sin destino inequívoco"
+                    continue
+                entry = calls.setdefault(indice, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                if ident and entry["id"] and ident != entry["id"]:
+                    state, error = "invalido", "Identificadores de herramienta incompatibles"
+                    continue
+                entry["id"] = ident or entry["id"]
+                fragmento = call.get("function") or {}
                 for key in ("name", "arguments"):
-                    entry["function"][key] += (call.get("function") or {}).get(key) or ""
+                    parte = fragmento.get(key)
+                    if parte is None:
+                        continue
+                    if key == "arguments" and isinstance(parte, dict):
+                        parte = json.dumps(parte, ensure_ascii=False)
+                    if not isinstance(parte, str):
+                        state, error = "invalido", "Fragmento de herramienta inválido"
+                        continue
+                    if key == "name" and entry["function"][key] == parte:
+                        continue
+                    entry["function"][key] += parte
         return ResultadoGeneracion("".join(text), finish_reason=reason, usage=usage,
             tool_calls=[calls[i] for i in sorted(calls)],
             reasoning_content="".join(reasoning), estado=state, error=error)

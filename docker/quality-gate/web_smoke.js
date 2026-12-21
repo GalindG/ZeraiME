@@ -63,9 +63,10 @@ function emitir(datos) {
     const txt = ((el.className || "") + " " + (el.id || "")).toLowerCase();
     return /cell|tile|square|casilla|board/.test(txt);
   };
+  const estado = () => doc.body.innerHTML + JSON.stringify(Array.from(
+    doc.querySelectorAll("input,textarea,select"), n => [n.value, n.checked]));
   for (const el of candidatos) {
-    const antes = (el.textContent || "") + "|" + (el.className || "") +
-      "|" + (el.getAttribute("aria-pressed") || "");
+    const antes = estado();
     try {
       el.dispatchEvent(new win.MouseEvent("click", {
         bubbles: true, cancelable: true, view: win,
@@ -74,8 +75,7 @@ function emitir(datos) {
       problemas.push("El clic lanzó una excepción: " + String(e.message || e));
     }
     await new Promise((r) => setTimeout(r, 25));
-    const despues = (el.textContent || "") + "|" + (el.className || "") +
-      "|" + (el.getAttribute("aria-pressed") || "");
+    const despues = estado();
     const cambio = antes !== despues;
     if (cambio) cambios += 1;
     if (esCelda(el) && primeraCeldaRespondio === null) primeraCeldaRespondio = cambio;
@@ -91,6 +91,7 @@ function emitir(datos) {
       "La primera celda del tablero no respondió al clic; el juego no es " +
       "interactivo o el listener no está enlazado.");
   }
+  win.close();
   const unicos = [...new Set(problemas)];
   emitir({ ok: unicos.length === 0, problemas: unicos.slice(0, 20), pasos });
 })().catch((e) => emitir({ ok: false, problemas: [String(e && e.stack || e)] }));

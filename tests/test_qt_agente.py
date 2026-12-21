@@ -18,11 +18,12 @@ class QtAgenteTests(TestCase):
         from view_qt.app_window_qt import ZeraiApp
         self.cfg = {"modo_api_codigo": True, "modo_api_chat": True,
                     "ruta_archivos": r"E:\Proyecto", "agente": {}}
-        with patch("view_qt.app_window_qt.cargar_configuracion", return_value=self.cfg), \
-                patch("view_qt.app_window_qt.guardar_configuracion"), \
-                patch("view_qt.tabs_qt.cargar_configuracion", return_value=self.cfg), \
-                patch("view_qt.tabs_qt.guardar_configuracion"), \
-                patch("services.voice.voice_output.suscribirse_a_habla"):
+        # Los botones y las señales del cierre también guardan el perfil.
+        # Mantener los dobles hasta después de tearDown y processEvents.
+        for modulo in ("view_qt.app_window_qt", "view_qt.tabs_qt", "model.config_manager"):
+            self.enterContext(patch(modulo + ".cargar_configuracion", return_value=self.cfg))
+            self.enterContext(patch(modulo + ".guardar_configuracion"))
+        with patch("services.voice.voice_output.suscribirse_a_habla"):
             self.z = ZeraiApp()
         self.z._atajo_timer.stop()
         self.panel = self.z.cajones["chat"][1]

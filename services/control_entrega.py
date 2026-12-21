@@ -36,14 +36,14 @@ def casos(carpeta, generar, remoto):
         "Genera casos de prueba de calculadora como texto de datos. Devuelve 6 líneas distintas "
         "con este formato exacto: 3+9=12. Cambia números y operaciones. Usa solamente números "
         "positivos pequeños, signos + - * / ^. Incluye potencias y un caso extremo. Sin código.",
-        "", remoto)
+        "", remoto) if generar else ""
     datos = pruebas.preparar(propuesta)
     with ruta.open("x", encoding="utf8") as f:
         json.dump(datos, f, ensure_ascii=False, indent=2)
     return datos
 
 
-def comprobar_entrega(root, nombre, fuente, prompt, generar, remoto, permiso, traza, rustc, montar):
+def comprobar_entrega(root, nombre, fuente, prompt, generar, remoto, permiso, traza, rustc, montar, *, generar_casos=True):
     from services.entrega_directa import bloque
     carpeta = root / "tests"
     if carpeta.resolve() != root.resolve() / "tests" or carpeta.is_symlink():
@@ -66,7 +66,7 @@ def comprobar_entrega(root, nombre, fuente, prompt, generar, remoto, permiso, tr
         historial = Path(tempfile.mkdtemp(dir=carpeta, prefix="intentos-"))
         (historial / (nombre + ".original.txt")).write_text(fuente, encoding="utf8")
         aviso("Preparando casos y comprobando los resultados esperados…")
-        datos = casos(carpeta, generar, remoto)
+        datos = casos(carpeta, generar if generar_casos else None, remoto)
         vistos = set()
         estancado = 0
         intento = 0

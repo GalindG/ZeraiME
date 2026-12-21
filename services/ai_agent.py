@@ -2507,7 +2507,10 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
         from services.local_model import ClienteLocal
         guided = agent_turn and isinstance(llm, ClienteLocal) and ajustes['acciones_estructuradas']
         llm_turno = llm
-        if es_api and llm.tools:
+        from services.generation import formato_herramientas
+        if es_api and llm.tools and formato_herramientas.get() == "bloques":
+            llm_turno = llm.con_tools(None)
+        elif es_api and llm.tools:
             cats = set(categorias_iniciales)
             cats.update(config.get("_categorias_extra") or [])
             llm_turno = llm.con_tools(esquemas_nativos(cats))
@@ -2565,7 +2568,8 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
         if gestor_contexto is not None:
             msgs = gestor_contexto.preparar(
                 msgs, tools=llm_turno.tools if es_api else None,  # format es gramática, no texto del prompt
-                objetivo=objetivo_contextual)
+                objetivo=objetivo_contextual,
+                **({"forzar": True} if formato_herramientas.get() == "bloques" else {}))
         else:
             msgs = preparar_contexto(msgs, context, output,
                                      tools=llm_turno.tools if es_api else None,
@@ -2847,10 +2851,8 @@ def _invocar_modo_explicito(modo, mensaje, adjunto, config, on_token, permiso_cb
             "Conserva la sangría y explica las verificaciones realizadas."
         )
         if modo == "constructor":
-            instruccion += (" Para programas nuevos crea pruebas en tests/ salvo que el usuario limite archivos. "
-                            "Ejecuta las pruebas con las herramientas permitidas. Si fallan, contrasta el resultado "
-                            "con los requisitos. Corrige el código o una expectativa demostrablemente equivocada. "
-                            "Repite la batería completa. Nunca elimines ni debilites pruebas para hacerlas pasar.")
+            from services.politica_pruebas import indicacion
+            instruccion += " " + indicacion(mensaje)
         if modo == "constructor" and re.search(r"\b(?:html|css|web|frontend)\b", mensaje, re.I):
             from services.banco_visual import referencia
             instruccion += "\n" + referencia(mensaje)

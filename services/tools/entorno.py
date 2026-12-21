@@ -188,10 +188,17 @@ def _version(ejecutable: str, flag: str) -> str:
         return ""
 
 
+def _buscar_runtime(cand):
+    ruta = shutil.which(cand)
+    if not ruta and cand in ("rustc", "cargo"):
+        ruta = shutil.which(cand, path=os.path.expanduser("~/.cargo/bin"))
+    return ruta
+
+
 def _detectar_runtime(nombre: str, detallado: bool) -> dict:
     candidatos, flag = _RUNTIMES[nombre]
     for cand in candidatos:
-        ruta = shutil.which(cand)
+        ruta = _buscar_runtime(cand)
         if ruta:
             return {"ok": True, "path": ruta,
                     "version": _version(ruta, flag) if detallado else ""}
@@ -470,6 +477,9 @@ def _receta_go(raiz: str, archivos: list[str]) -> dict:
 
 
 def _receta_rust(raiz: str, archivos: list[str]) -> dict:
+    if not _hay(archivos, "Cargo.toml"):
+        return {"instalar": [], "compilar": [], "probar": [], "ejecutar": [],
+                "lint": [], "runtime": "rustc"}
     return {
         "instalar": [],
         "compilar": ["cargo build"],
@@ -538,6 +548,8 @@ def _elegir_receta(raiz: str, archivos: list[str], lenguajes: list[str],
         return _receta_dotnet(raiz, archivos)
     if _hay(archivos, "go.mod") or principal == "go":
         return _receta_go(raiz, archivos)
+    if principal == "rust" and ui == "web" and not _hay(archivos, "Cargo.toml"):
+        return _receta_web(archivos, entrada)
     if _hay(archivos, "Cargo.toml") or principal == "rust":
         return _receta_rust(raiz, archivos)
     if principal in ("c", "cpp") or _hay(
@@ -570,11 +582,11 @@ def _elegir_receta(raiz: str, archivos: list[str], lenguajes: list[str],
             "lint": [], "runtime": ""}
 
 
-def _faltantes(lenguajes: list[str], runtimes: dict) -> list[str]:
+def _faltantes(lenguajes: list[str], runtimes: dict, cargo=True) -> list[str]:
     requeridos = {
         "python": ("python",), "javascript": ("node",), "typescript": ("node",),
         "java": ("java", "javac"), "csharp": ("dotnet",), "go": ("go",),
-        "rust": ("rustc", "cargo"), "php": ("php",), "ruby": ("ruby",),
+        "rust": ("rustc", "cargo") if cargo else ("rustc",), "php": ("php",), "ruby": ("ruby",),
         "c": ("gcc",), "cpp": ("g++", "gcc"), "dart": ("dart",),
     }
     faltan = []
@@ -615,7 +627,7 @@ def detectar(proyecto: str = "", detallado: bool = True) -> dict:
             runtimes[nombre] = _detectar_runtime(nombre, detallado)
     else:
         for nombre, (cands, _flag) in _RUNTIMES.items():
-            runtimes[nombre] = {"ok": any(shutil.which(c) for c in cands),
+            runtimes[nombre] = {"ok": any(_buscar_runtime(c) for c in cands),
                                 "path": "", "version": ""}
 
     principal = lenguajes[0] if lenguajes else ""
@@ -631,7 +643,7 @@ def detectar(proyecto: str = "", detallado: bool = True) -> dict:
     receta = _elegir_receta(raiz, archivos, lenguajes, runtimes, ui, entrada)
     receta.setdefault("ui", ui)
     receta.setdefault("entrada", entrada)
-    faltan = _faltantes(lenguajes, runtimes)
+    faltan = _faltantes(lenguajes, runtimes, _hay(archivos, "Cargo.toml"))
     instalacion = []
     for lang in faltan:
         for cmd in _INSTALACION.get(lang, []):

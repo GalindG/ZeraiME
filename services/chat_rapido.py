@@ -107,7 +107,7 @@ def ruta(texto, anterior="", automatico=False):
             r"\b(script|programa en|codigo para|aplicacion que)\b", s):
         return "chat"
     accion = re.search(r"\b(haz|hazme|crea|creame|escribe|escribeme|genera|generame|construye|programa|"
-                       r"implementa|desarrolla|corrige|arregla|depura|refactoriza|modifica|disena|programame)\b", s)
+                       r"implementa|desarrolla|corrige|repara|arregla|depura|refactoriza|modifica|disena|programame)\b", s)
     tecnica = re.search(r"\b(programa|software|script|aplicacion|app|pagina web|sitio web|calculadora|"
                         r"codigo|funcion|proyecto|backend|frontend|rust|python|golang|html|javascript|typescript|"
                         r"java|css|compilacion|repositorio|pruebas unitarias)\b", s)

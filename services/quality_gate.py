@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 
 from services import docker_control
 
@@ -154,21 +155,28 @@ def _fallback_host(root, files, mode):
 def _ejecutar_contenedor(root, files, mode, timeout=90):
     if not (docker_control.docker_disponible() and imagen_instalada()):
         return None
+    nombre = "zeraime-" + uuid.uuid4().hex
     args = [
-        "run", "--rm", "--network", "none",
+        "run", "--rm", "--name", nombre, "--pull=never", "--network", "none",
         "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=256",
-        "--cpus=2", "--memory=2g", "--read-only", "--tmpfs=/tmp:rw,size=768m",
+        "--cpus=2", "--memory=2g", "--read-only", "--tmpfs=/tmp:rw,exec,nosuid,nodev,size=768m",
+        "--shm-size=128m","--ulimit","fsize=134217728:134217728",
         "-v", f"{root}:/workspace:ro", "-w", "/workspace",
         IMAGEN, "--root", "/workspace", "--mode", mode,
     ]
     if files:
-        args += ["--files", *files]
+        args += ["--files", *["/workspace/" + f for f in files]]
     r = docker_control.ejecutar_docker(args, timeout=timeout)
     if not r:
+        docker_control.ejecutar_docker(["rm","-f",nombre],timeout=10)
         return None
     datos = _parsear((r.stdout or "") + "\n" + (r.stderr or ""))
-    if datos is None:
+    if not isinstance(datos,dict) or not isinstance(datos.get("pasos"),list):
         return None
+    datos["docker"] = True
+    if r.returncode and datos.get("ok"):
+        datos["ok"]=False
+        datos.setdefault("problemas",[]).append(f"El contenedor terminó con código {r.returncode}.")
     return datos
 
 
@@ -207,6 +215,8 @@ def gate(workspace, archivos=None, mode="fast", tr=None, paso=None,
     modo = cfg.get("modo_motor")
     api = modo == "API" or (not modo and cfg.get("modo_api_codigo"))
     disponible = not api and docker_control.docker_disponible()
+    if not disponible and modo in ("Local","Híbrido") and shutil.which("docker") and os.name=="nt":
+        disponible = docker_control.asegurar_docker()
     docker_listo = disponible and imagen_fresca()
     if disponible and not docker_listo and modo in ("Local", "Híbrido"):
         _avisar(tr, "[calidad] Comprobando imagen de ZeraiME en GHCR…", paso)
@@ -219,6 +229,9 @@ def gate(workspace, archivos=None, mode="fast", tr=None, paso=None,
     if docker_listo:
         datos = _ejecutar_contenedor(
             root, files, mode, timeout or (180 if mode == "complete" else 75))
+        if datos is None and mode=="complete":
+            datos = {"ok":False,"modo":mode,"docker":True,"pasos":[],
+                     "problemas":["Docker no devolvió el informe completo. Se omitió ejecutar el proyecto en el equipo."]}
     if datos is None:
         if docker_listo:
             _avisar(tr, "[calidad] Falló el contenedor. Comprobación parcial en el equipo.", paso)

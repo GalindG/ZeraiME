@@ -7,12 +7,13 @@ try { acorn = require("acorn"); } catch (e) {
 const archivo = process.argv[2];
 let code = fs.readFileSync(archivo, "utf8");
 if (/\.html?$/i.test(archivo)) {
-  code = [...code.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)]
-    .map((m) => m[1]).join("\n");
+  code = [...code.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)]
+    .filter(m => !/\btype\s*=/i.test(m[1]) || /\btype\s*=\s*["']?(?:module|(?:text|application)\/javascript)\b/i.test(m[1]))
+    .map((m) => m[2]).join("\n");
 }
 let ast;
 try {
-  ast = acorn.parse(code, { ecmaVersion: "latest", sourceType: "script" });
+  ast = acorn.parse(code, { ecmaVersion: "latest", sourceType: "module" });
 } catch (e) {
   console.log(JSON.stringify({ ok: false, problemas: ["JS parse: " + e.message] }));
   process.exit(0);

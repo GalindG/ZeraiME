@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 
 from services.tools import entorno
 from services.tools.ejecutar import (comando_denegado, ejecutar_sync,
@@ -79,8 +80,10 @@ def resumir_salida(salida: str, exit_code: int | None,
     # El orden importa: cargo/jest/dotnet también dicen "N passed".
     if re.search(r"test result:\s*(ok|FAILED)", texto, re.IGNORECASE):
         datos["marco"] = "cargo"
-        datos["passed"] = _num(r"(\d+)\s+passed")
-        datos["failed"] = _num(r"(\d+)\s+failed")
+        suites = re.findall(r"(?im)^\s*test result:\s*(?:ok|FAILED)\.\s*(\d+) passed; (\d+) failed", texto)
+        datos["passed"] = sum(int(p) for p, _ in suites) if suites else _num(r"(\d+)\s+passed")
+        datos["failed"] = sum(int(f) for _, f in suites) if suites else _num(r"(\d+)\s+failed")
+        datos["ok"] = datos["ok"] and not datos["failed"]
         datos["total"] = datos["passed"] + datos["failed"]
     elif re.search(r"^(Passed!|Failed!)", texto,
                    re.IGNORECASE | re.MULTILINE):
@@ -160,6 +163,43 @@ def _fallo_por_falta_de_runner(salida: str) -> bool:
     ))
 
 
+def probar_rust_independiente(datos):
+    """Prueba un binario Rust de un solo archivo sin inventar un proyecto Cargo."""
+    from pathlib import Path
+
+    from services.confirmaciones import autorizar
+    from services.entrega_directa import buscar_rustc
+    from services.pruebas_rust import contrato, ejecutar
+
+    raiz = Path(datos["raiz"])
+    fuentes = [raiz / n for n in datos["archivos"] if n.endswith(".rs")]
+    if len(fuentes) != 1 or fuentes[0].parent != raiz:
+        return "Falta identificar el archivo de entrada de Rust."
+    ruta = fuentes[0]
+    compilador = buscar_rustc()
+    if not compilador:
+        return "No encontré rustc para probar el archivo independiente."
+    if not autorizar("probar Rust en WASI", {"ruta":str(ruta), "compilador":compilador}):
+        return "No se autorizó la verificación de Rust."
+    try:
+        if ruta.is_symlink() or not ruta.is_file() or ruta.stat().st_size > 300_000:
+            return "No se pudo verificar la fuente Rust."
+        codigo = ruta.read_text(encoding="utf8")
+        caso = contrato(raiz)
+        casos = [None] if "#[test]" in codigo else []
+        if caso:
+            casos.append(caso)
+        if not casos:
+            return "El archivo Rust no incluye pruebas ni hay un caso de entrada y salida."
+        for prueba in casos:
+            ok, detalle = ejecutar(codigo, compilador, prueba)
+            if not ok:
+                return "Falló la verificación de Rust en WASI. " + _redactar(detalle)[:1200]
+        return "OK · Rust en WASI"
+    except (OSError, ValueError, ImportError, subprocess.TimeoutExpired) as exc:
+        return f"No se pudo probar Rust en WASI. {exc}"
+
+
 def _h_probar(p: dict) -> str:
     comando = str(p.get("comando") or p.get("cmd") or "").strip()
     cwd = p.get("cwd") or p.get("proyecto") or "."
@@ -174,6 +214,8 @@ def _h_probar(p: dict) -> str:
         if not datos.get("ok"):
             return f"ERROR: {datos.get('error')}"
         receta = datos.get("receta") or {}
+        if receta.get("runtime") == "rustc":
+            return probar_rust_independiente(datos)
         candidatos = list(receta.get("probar") or [])
         if not candidatos:
             candidatos = list(receta.get("compilar") or [])

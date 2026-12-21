@@ -31,6 +31,29 @@ def completar_patrones(codigo, error):
     return "".join(lineas)
 
 
+def ajustar_claves(codigo, error):
+    """Corrige referencias dobles solo en la columna que rustc señala como clave."""
+    lineas = codigo.splitlines(keepends=True)
+    for bloque_error in error.split("error[E0277]:")[1:]:
+        if "String: Borrow<&str>" not in bloque_error.splitlines()[0]:
+            continue
+        marca = re.search(r"--> main\.rs:(\d+):(\d+)", bloque_error)
+        if not marca:
+            continue
+        fila, col = int(marca[1])-1, int(marca[2])-1
+        if not 0 <= fila < len(lineas):
+            continue
+        linea = lineas[fila]
+        if "Index<&&str>" in bloque_error.split("\nerror",1)[0]:
+            expresion = re.match(r"\w+\[\s*(\w+)\]", linea[col:])
+            if expresion:
+                col += expresion.start(1)
+        if (re.search(r"(?:\.get(?:_mut)?\(|\[)\s*$", linea[:col]) and
+                re.match(r"[a-zA-Z_]\w*\s*[\])]", linea[col:])):
+            lineas[fila] = linea[:col] + "*" + linea[col:]
+    return "".join(lineas)
+
+
 def comprobar_rust(codigo, compilador):
     """Valida con rustc sin ejecutar el programa. Conserva el original si no mejora."""
     with tempfile.TemporaryDirectory(prefix="ZeraiME-rust-") as td:
@@ -52,7 +75,7 @@ def comprobar_rust(codigo, compilador):
             return resultado.stderr[inicio.start():] if inicio else resultado.stderr
         error = diagnostico(codigo)
         for _ in range(4):
-            candidato = completar_patrones(codigo, error)
+            candidato = ajustar_claves(completar_patrones(codigo, error), error)
             if "E0308" in error and "&String" in error and "&str" in error:
                 def ajustar(m):
                     valor = m[2]
@@ -153,6 +176,7 @@ def reparar_por_lineas(codigo, error, rustc, generar, remoto, traza):
         orden = (f"Corrige solo la línea {i+1} de Rust. Responde con un bloque rust que "
                  "contenga únicamente la línea corregida, sin numeración. Mantén el comportamiento.")
         parche = bloque(generar(orden, error[:1700] + "\n" + contexto, remoto), "rs").strip()
+        parche = re.sub(rf"^{i+1}\s*[:|]\s*", "", parche)
         if not parche or "\n" in parche or parche == lineas[i].strip():
             break
         lineas[i] = re.match(r"\s*", lineas[i])[0] + parche
@@ -244,6 +268,33 @@ def intentar(texto, config, permiso, generar, traza):
     ext = nombre.rsplit(".", 1)[1].lower()
     root = Path(actual().workspace)
     ruta = root / nombre
+    if (ext == "rs" and config.get("modo_motor") == "Local" and not config.get("_revision_api")
+            and re.search(r"\b(corrige|repara)\b", s) and re.search(r"\b(pruebas|tests)\b",s)
+            and not re.search(r"\bsin (pruebas|terminal|ejecutar|tests)\b",s)
+            and ruta.is_file() and not ruta.is_symlink() and ruta.stat().st_size < 24000):
+        from services.pruebas_rust import contrato, revisar
+        from utils.atomic_store import escribir_texto
+        rustc = buscar_rustc()
+        if not rustc or not permiso:
+            return None
+        if not permiso("editar archivo", {"ruta":str(ruta)}) or not permiso("probar Rust en WASI", {"ruta":str(ruta),"compilador":rustc}):
+            return "Conservé el archivo sin cambios."
+        try:
+            original = ruta.read_bytes()
+            codigo = original.decode("utf8").replace("\r\n","\n")
+            if "#[test]" not in codigo:
+                return None
+            final, informe = revisar(codigo,rustc,texto,generar,False,traza,contrato(root))
+            if final == codigo:
+                return informe + " No modifiqué el archivo."
+            comprobar()
+            if ruta.is_symlink() or ruta.read_bytes() != original:
+                return "El archivo cambió durante las pruebas. Conservé los cambios externos."
+            escribir_texto(ruta,final)
+            cache_proyecto.registrar_archivo_sesion(nombre)
+            return f"Guardé {nombre}. {informe}"
+        except (ImportError, OSError, ValueError, subprocess.TimeoutExpired):
+            return "No pude completar la revisión de Rust en WASI."
     if ruta.exists() or ruta.is_symlink():
         return None
     material = ""
@@ -276,9 +327,12 @@ def intentar(texto, config, permiso, generar, traza):
     prompt = (texto + "\nResponde únicamente con un bloque Markdown de " + LENGUAJE[ext] +
               " que contenga el archivo completo, sin pasos de instalación ni explicaciones. "
               "No incluyas rutas de mi equipo. Sin dependencias externas. Usa solo la biblioteca estándar.")
+    from services.politica_pruebas import indicacion, solicitaron_pruebas
+    prompt += " " + indicacion(texto)
     if ext == "rs":
         prompt += (" Rust edition 2021. Incluye fn main. Usa tipos explícitos cuando haya ambigüedad. "
-                   "Rechaza entradas no numéricas sin panic ni NaN. En patrones de tuplas usa tantos campos como en el match, con _ para campos ignorados. En match sobre argumentos de tipo String usa .as_str() para comparar literales.")
+                   "Prefiere funciones pequeñas con estado compartido explícito. Respeta exactamente el "
+                   "formato de entrada y salida.")
     colores = []
     if "fondo de pantalla" in s:
         from services.image_vision import paleta_fondo
@@ -383,7 +437,19 @@ def intentar(texto, config, permiso, generar, traza):
             estado += "Compilé el programa con Rust."
         except (OSError, subprocess.TimeoutExpired):
             return "No pude completar la comprobación con rustc. No se creó el archivo del proyecto."
-    probar = bool(config.get("_pruebas_entrega") or re.search(r"\b(pruebas|tests|testing)\b", s))
+    probar = solicitaron_pruebas(texto)
+    if (ext == "rs" and rustc and "Compilé" in estado and not puerto and
+            not ("calculadora" in s and "cientific" in s) and
+            "sin pruebas" not in s and "sin ejecutar" not in s and
+            (probar or "#[test]" in fuente) and
+            permiso("probar Rust en WASI", {"ruta":str(ruta), "compilador":rustc})):
+        from services.pruebas_rust import contrato, revisar as revisar_rust
+        try:
+            caso = contrato(root) if config.get("modo_motor") == "Local" else None
+            fuente, informe = revisar_rust(fuente, rustc, texto, generar, remoto, traza, caso)
+            estado += " " + informe
+        except (ImportError, OSError, ValueError, subprocess.TimeoutExpired):
+            estado += " No se pudieron ejecutar las pruebas unitarias en WASI."
     if (ext=="html" and not componente and "sin pruebas" not in s and "sin ejecutar" not in s
             and "sin terminal" not in s and "calculadora" not in s and not banco_texto.contrato_editor(s)
             and re.search(r"<script\b",fuente,re.I) and config.get("modo_motor")=="Local"
@@ -416,23 +482,35 @@ def intentar(texto, config, permiso, generar, traza):
             estado += " No se completó la prueba visual."
             if traza:
                 traza({"tipo":"aviso","texto":str(getattr(exc, "stderr", "") or exc)[-500:]})
-    if (probar and "calculadora" in s and "cientific" in s and "sin terminal" not in s
+    if ((probar or (ext=="html" and config.get("_pruebas_entrega"))) and "calculadora" in s and "cientific" in s and "sin terminal" not in s
             and "sin pruebas" not in s and ((ext == "rs" and rustc and "Compilé" in estado)
                                            or (ext == "html" and "sin componentes" not in s))):
         from services.teclado_cientifico import montar
         from services.control_entrega import comprobar_entrega
         fuente, pruebas = comprobar_entrega(
             root, nombre, fuente, prompt, generar, remoto, permiso, traza, rustc,
-            lambda: montar(texto, propuesta, colores))
+            lambda: montar(texto, propuesta, colores), generar_casos=probar)
         if pruebas.startswith("Pasaron ") and estado == "Archivo generado sin ejecutar.":
             estado = pruebas
         else:
             estado += " " + pruebas
+    if (ext in ("py","go","js","rs") and not puerto and not remoto
+            and config.get("modo_motor") in ("Local","Híbrido")
+            and not re.search(r"\bsin (terminal|pruebas|tests|ejecutar|docker)\b",s)
+            and "Pasaron " not in estado and permiso("verificar en Docker",{"ruta":str(ruta),"red":False})):
+        from services.revision_aislada import revisar
+        revisada, resultado = revisar(root,nombre,fuente,texto,generar,traza)
+        if resultado:
+            if revisada != fuente or estado == "Archivo generado sin ejecutar.":
+                estado = resultado
+            else:
+                estado += " " + resultado
+            fuente = revisada
     comprobar()
     with ruta.open("x", encoding="utf8") as destino:
         destino.write(fuente)
     cache_proyecto.registrar_archivo_sesion(nombre)
-    if "Pasaron " in estado and "calculadora" in s:
+    if "Pasaron " in estado and "calculadora" in s and "cientific" in s:
         for adicional in ("tests/casos.json", "tests/probar_calculadora.py"):
             cache_proyecto.registrar_archivo_sesion(adicional)
     if traza:

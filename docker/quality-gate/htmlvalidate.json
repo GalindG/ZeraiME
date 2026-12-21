@@ -1,6 +1,7 @@
 {
   "extends": ["html-validate:recommended"],
   "rules": {
+    "doctype-style": "off",
     "no-inline-style": "off",
     "require-sri": "off",
     "wcag/h37": "off"

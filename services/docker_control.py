@@ -31,6 +31,7 @@ def _rutas_docker_desktop():
     candidatos = [
         r"C:\Program Files\Docker\Docker\Docker Desktop.exe",
         os.path.join(os.environ.get("LOCALAPPDATA", ""), "Docker", "Docker Desktop.exe"),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "DockerDesktop", "Docker Desktop.exe"),
         os.path.join(os.environ.get("ProgramFiles", ""), "Docker", "Docker", "Docker Desktop.exe"),
     ]
     return [p for p in candidatos if p and os.path.isfile(p)]
