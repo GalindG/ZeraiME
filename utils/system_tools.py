@@ -272,7 +272,8 @@ def ejecutar_comando_os(accion: str, params: str, mensaje_original: str = "") ->
     if ruta_configurada and os.path.exists(ruta_configurada):
         ruta_segura = ruta_configurada
     else:
-        ruta_segura = os.path.expanduser("~/Downloads")
+        from services.destino_proyecto import carpeta_trabajo
+        ruta_segura = str(carpeta_trabajo(""))
 
     if accion == "buscar_web":
         webbrowser.open(f"https://www.google.com/search?q={params}")

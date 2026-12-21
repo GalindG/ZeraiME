@@ -3453,6 +3453,11 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     str(params.get("lineas") or ""))
                 if firma_lectura == ultima_firma_lectura:
                     lecturas_repetidas += 1
+                    if nombre == "listar" and es_construccion:
+                        motivo = "Carpeta ya listada sin cambios. Usa el listado anterior para crear o verificar los archivos solicitados."
+                        tr.tool_fin(nombre, False, motivo, 0.0, paso)
+                        resultados.append(f"[{nombre}] {motivo}")
+                        continue
                 else:
                     lecturas_repetidas = 0
                     ultima_firma_lectura = firma_lectura
@@ -4148,7 +4153,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             _enfocar_progreso(scratch, p, _lista_proyecto(archivos_tocados, sesion_previa.get("archivos")))
             tr.aviso('Lecturas repetidas sin nueva evidencia; se solicita una acción verificable.', paso)
             lecturas_sin_novedad = 0
-            enfocar_siguiente = es_api
+            enfocar_siguiente = True
             continue
 
         # Narró su intención pero solo leyó: se le exige actuar en el siguiente

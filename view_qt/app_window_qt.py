@@ -393,6 +393,7 @@ class ZeraiApp(QObject):
         opciones.setSpacing(3)
         self.burbuja_modo = QComboBox()
         self.burbuja_modo.addItems(["Chat", "Código", "Híbrido"])
+        self.burbuja_modo.setCurrentText(self.config.get("modo_conversacion", "Híbrido"))
         self.burbuja_modo.currentTextChanged.connect(lambda _: self._sync_api_labels())
         self.burbuja_api = M.BotonGel("Local", t["tab"], alto=21)
         self.burbuja_api.clicked.connect(self._alternar_api_burbuja)
@@ -584,6 +585,7 @@ class ZeraiApp(QObject):
         self._aviso_burbuja("")
         self.cajones["chat"][1].append_user(texto)
         self._enviar_chat(texto, es_codigo, [], "auto" if self.burbuja_modo.currentText() == "Híbrido"
+                          else "constructor" if es_codigo and self._constructor_ui_permitido()
                           else "simple" if es_codigo else "chat")
         self._plegar_burbuja()
 
@@ -663,11 +665,14 @@ class ZeraiApp(QObject):
         hb = QHBoxLayout()
         self.quick_modo = QComboBox()
         self.quick_modo.addItems(["Chat", "Código", "Híbrido"])
-        self.quick_modo.setFixedWidth(68)
+        self.quick_modo.setCurrentText(self.config.get("modo_conversacion", "Híbrido"))
+        self.quick_modo.setFixedWidth(87)
         self.quick_modo.currentTextChanged.connect(self._quick_modo)
         self.quick_submodo = QComboBox()
         self.quick_submodo.addItems(["Simple", "Constructor"])
-        self.quick_submodo.setFixedWidth(90)
+        if self._constructor_local_activo():
+            self.quick_submodo.setCurrentText("Constructor")
+        self.quick_submodo.setFixedWidth(108)
         self.quick_submodo.hide()
         self.quick_submodo.currentTextChanged.connect(self._quick_modo)
         self.quick_api = M.BotonGel("Local", t["tab"])
@@ -2465,7 +2470,7 @@ class ZeraiApp(QObject):
         self._alternar_motor(rol)
 
     def _constructor_local_activo(self):
-        return bool((self.config.get("agente") or {}).get("constructor_local"))
+        return bool((self.config.get("agente") or {}).get("constructor_local", True))
 
     def _proyecto_chat(self, ruta):
         self.config["ruta_archivos"] = ruta
@@ -2508,6 +2513,26 @@ class ZeraiApp(QObject):
         if modo == "constructor" and not api and not self._constructor_local_activo():
             self._avisar_constructor_local()
             modo, es_codigo = "simple", True
+        if modo == "constructor":
+            from services.destino_proyecto import destino_pedido, carpeta_trabajo
+            try:
+                destino_usuario = destino_pedido(texto)
+                if destino_usuario:
+                    from services.tools.cache_proyecto import cargar_sesion_por_id
+                    cfg["_archivos_anteriores"] = (cargar_sesion_por_id(sid) or {}).get("archivos", [])
+                    previa = carpeta_trabajo(cfg.get("ruta_archivos"))
+                    destino_usuario.mkdir(parents=True, exist_ok=True)
+                    if destino_usuario.resolve() != previa:
+                        self._proyecto_chat(str(destino_usuario))
+                        cfg["ruta_archivos"] = str(destino_usuario)
+                        cfg["_anterior_proyecto"] = str(previa)
+                        cfg["_anterior_sid"] = sid
+                        sid = nueva_sesion("", "tecnico")
+                        chat._refrescar_sesiones()
+                    cfg["_destino_explicito"] = True
+            except (OSError, ValueError) as exc:
+                self.puente.respuesta.emit(f"No pude seleccionar la carpeta solicitada. {exc}")
+                return
         motor = cfg.get("modo_motor") or ("API" if api else "Local")
         if motor == "Híbrido":
             motor = "API" if (modo == "simple" or cfg.get("_revision_api")) else "Local"
@@ -2598,9 +2623,9 @@ class ZeraiApp(QObject):
             if str(r).lower().endswith((".png", ".jpg", ".jpeg", ".gif",
                                         ".webp", ".bmp"))
         ]
-        ruta_workspace = cfg.get("ruta_archivos") or ""
-        if not Path(ruta_workspace).is_dir():
-            ruta_workspace = str(Path.home() / "Downloads")
+        from services.destino_proyecto import carpeta_trabajo
+        ruta_workspace = str(carpeta_trabajo(cfg.get("ruta_archivos")))
+        cfg["ruta_archivos"] = ruta_workspace
         run = RunContext.crear(
             sid, ruta_workspace, cfg,
             pregunta_cb=lambda pregunta, opciones=None: self._preguntar(

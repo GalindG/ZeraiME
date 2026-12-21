@@ -3132,7 +3132,10 @@ def invocar_ia(mensaje_usuario: str, texto_adjunto: str = "", modo_codigo: bool 
                 "simple", pregunta, material, cfg, on_token, permiso_cb,
                 traza_cb, debe_detenerse, revisar_visual_cb, on_reasoning_cb,
                 permitir_tools=False, usar_historial=False, salida_override=4800 if remoto else 2200)
-        entrega = intentar(mensaje_usuario, config, permiso_cb, generar_archivo, traza_cb)
+        from services import proyecto_compuesto
+        entrega = proyecto_compuesto.intentar(mensaje_usuario, config, permiso_cb, generar_archivo, traza_cb)
+        if entrega is None:
+            entrega = intentar(mensaje_usuario, config, permiso_cb, generar_archivo, traza_cb)
         if entrega is not None:
             return entrega
     if (config.get("roleplay_activo")

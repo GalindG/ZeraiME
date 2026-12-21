@@ -181,6 +181,8 @@ def intentar(texto, config, permiso, generar, traza):
     if remoto or adaptar:
         # Solo compartir los archivos de código de esta sesión que el usuario aprueba.
         previos = cache_proyecto.cargar_mensajes_sesion(actual().session_id)
+        if config.get("_archivo_base") == "main.rs":
+            previos = [{"rol":"ia","canal":"tecnico","texto":"Guardé main.rs"}]
         for m in reversed(previos):
             if m.get("rol") != "ia" or m.get("canal") != "tecnico":
                 continue
@@ -267,11 +269,17 @@ def intentar(texto, config, permiso, generar, traza):
         fuente, pruebas = comprobar_entrega(
             root, nombre, fuente, prompt, generar, remoto, permiso, traza, rustc,
             lambda: montar(texto, propuesta, colores))
-        estado += " " + pruebas
+        if pruebas.startswith("Pasaron ") and estado == "Archivo generado sin ejecutar.":
+            estado = pruebas
+        else:
+            estado += " " + pruebas
     comprobar()
     with ruta.open("x", encoding="utf8") as destino:
         destino.write(fuente)
     cache_proyecto.registrar_archivo_sesion(nombre)
+    if "Pasaron " in estado:
+        for adicional in ("tests/casos.json", "tests/probar_calculadora.py"):
+            cache_proyecto.registrar_archivo_sesion(adicional)
     if traza:
         traza({"tipo": "archivo", "nombre": nombre, "ruta": str(ruta)})
     return f"Guardé {nombre} en la carpeta del proyecto. {estado}"

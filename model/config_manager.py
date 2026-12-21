@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import os
 
 from utils.paths_utils import get_appdata_dir
@@ -28,7 +29,8 @@ DEFAULT_CONFIG = {
     ),
     "tono_respuesta": "Neutral",
     "programas": {},
-    "ruta_archivos": "Seleccionar Carpeta",
+    "ruta_archivos": str(Path.home() / "ZeraiME" / "Proyectos" / "Mi proyecto"),
+    "modo_conversacion": "Híbrido",
     "mensaje_exito": "Listo, completado.",
     "mensaje_bateria": "Conecta la computadora porfavor!",
     "mensaje_recordatorio": "Recordatorio del sistema.",

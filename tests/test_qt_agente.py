@@ -42,7 +42,9 @@ class QtAgenteTests(TestCase):
 
     def test_panel_visible_and_selector_sincronizado(self):
         self.assertFalse(self.panel.panel_agente.isHidden())
-        self.assertTrue(self.panel.combo_modo.currentText() == "Chat")
+        self.assertEqual(self.panel.combo_modo.currentText(), "Híbrido")
+        self.assertEqual(self.panel.modo_actual(), "auto")
+        self.assertEqual(self.panel.combo_submodo.currentText(), "Constructor")
         self.assertFalse(self.panel.combo_submodo.isEnabled())
         self.panel.combo_modo.setCurrentText("Código")
         self.assertTrue(self.panel.combo_submodo.isEnabled())
@@ -67,8 +69,8 @@ class QtAgenteTests(TestCase):
         x, y = self.z._lado_libre(q)
         self.assertLessEqual(x + self.z.avatar.width(), 400)
 
-    def test_constructor_local_desactivado_por_defecto(self):
-        cfg = {"modo_api_codigo": False, "agente": {}}
+    def test_constructor_local_activo_por_defecto_y_desactivable(self):
+        cfg = {"modo_api_codigo": False, "agente": {"constructor_local": False}}
         with patch("view_qt.tabs_qt.cargar_configuracion", return_value=cfg):
             self.panel.combo_modo.setCurrentText("Código")
             self.panel.chk_api.setCurrentText("Local")
@@ -76,7 +78,7 @@ class QtAgenteTests(TestCase):
             self.panel._actualizar_submodo()
             self.assertEqual(self.panel.combo_submodo.currentText(), "Simple")
             self.assertFalse(self.panel.combo_submodo.model().item(1).isEnabled())
-        cfg2 = {"modo_api_codigo": False, "agente": {"constructor_local": True}}
+        cfg2 = {"modo_api_codigo": False, "agente": {}}
         with patch("view_qt.tabs_qt.cargar_configuracion", return_value=cfg2):
             self.panel._actualizar_submodo()
             self.assertTrue(self.panel.combo_submodo.model().item(1).isEnabled())

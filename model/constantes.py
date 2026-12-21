@@ -4,7 +4,7 @@ import threading
 from pathlib import Path
 
 _DEFAULT_MODELO_CHAT = "hf.co/QuantFactory/Gemma-2-2B-ArliAI-RPMax-v1.1-GGUF:Q4_K_M"
-_DEFAULT_MODELO_CODIGO = "qwen3.5:4b"
+_DEFAULT_MODELO_CODIGO = "qwen2.5-coder:3b"
 
 _DEFAULT_API_KEY = "(pon tu api aqui)"
 _DEFAULT_API_BASE_URL = "https://api.deepseek.com/v1"

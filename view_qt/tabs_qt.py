@@ -1212,8 +1212,12 @@ class PanelChat(_PanelBase):
         for superficie in (self.historial.viewport(), self.entrada):
             superficie.setAcceptDrops(True)
             superficie.installEventFilter(self)
+        self.combo_modo.setCurrentText(cargar_configuracion().get("modo_conversacion", "Híbrido"))
+        if self._constructor_permitido():
+            self.combo_submodo.setCurrentText("Constructor")
         self._actualizar_submodo()
-        ruta = cargar_configuracion().get("ruta_archivos") or ""
+        from services.destino_proyecto import carpeta_trabajo
+        ruta = str(carpeta_trabajo(cargar_configuracion().get("ruta_archivos")))
         if ruta:
             self.set_proyecto(ruta)
 
@@ -1244,7 +1248,7 @@ class PanelChat(_PanelBase):
 
     def _constructor_local_activo(self):
         try:
-            return bool((cargar_configuracion().get("agente") or {}).get("constructor_local"))
+            return bool((cargar_configuracion().get("agente") or {}).get("constructor_local", True))
         except Exception:
             return False
 

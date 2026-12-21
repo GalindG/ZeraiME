@@ -64,12 +64,14 @@ class Recorrido(QObject):
         self.agente = dict(app.config.get("agente") or {})
         if not args.captura:
             self.agente["vision_local"] = False
-        self.agente.update(constructor_local=True, modelo_codigo=args.codigo)
+        if args.codigo:
+            self.agente["modelo_codigo"] = args.codigo
         self.app.config.update(agente=self.agente, roleplay_activo=False, modo_motor="Local",
                                modo_api_chat=False, modo_api_codigo=False)
         self.app._nuevo_chat()
         self.chat.set_proyecto(str(self.archivos))
-        self.chat.combo_modo.setCurrentText("Híbrido")
+        if self.chat.modo_actual() != "auto":
+            raise RuntimeError("El chat debe arrancar en Híbrido para este recorrido.")
         self.app._sync_api_labels()
         self.ventana.showNormal()
         rect = QGuiApplication.primaryScreen().availableGeometry()
@@ -210,7 +212,7 @@ def main():
     parser.add_argument("--imagen", action="store_true", help="Analizar una imagen pública del repositorio con Moondream")
     parser.add_argument("--vision-host", default="http://127.0.0.1:11434")
     parser.add_argument("--timeout", type=int, default=0, help="Tiempo máximo opcional por turno en segundos")
-    parser.add_argument("--codigo", default="qwen2.5-coder:3b")
+    parser.add_argument("--codigo", help="Modelo alternativo solo para esta prueba")
     args = parser.parse_args()
     if args.sin_api:
         from services.api_client import ClienteAPIOnline

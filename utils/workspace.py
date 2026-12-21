@@ -1,7 +1,7 @@
 """Acceso acotado a una carpeta de trabajo (estilo asistente tipo opencode).
 
 Todas las operaciones quedan confinadas a la carpeta configurada en
-``ruta_archivos`` (o ``~/Downloads`` si no hay una válida). Nunca se permiten
+``ruta_archivos`` (o ``~/ZeraiME/Proyectos/Mi proyecto`` si no hay una válida). Nunca se permiten
 rutas absolutas, ``..``, unidades ni rutas UNC: cualquier intento de salir de
 la carpeta se rechaza. No se ejecuta código ni se abren procesos.
 
@@ -34,7 +34,7 @@ EXTENSIONES_DOCUMENTO = (".pdf", ".docx")
 
 
 def ruta_base() -> str:
-    """Carpeta de trabajo absoluta (configurada o ``~/Downloads``)."""
+    """Carpeta de trabajo absoluta (configurada o ``~/ZeraiME/Proyectos/Mi proyecto``)."""
     from services.run_context import actual
     if actual():
         return actual().workspace
@@ -43,9 +43,8 @@ def ruta_base() -> str:
         ruta = (cfg.get("ruta_archivos") or "").strip()
     except Exception:
         ruta = ""
-    if ruta and os.path.isdir(ruta):
-        return os.path.abspath(ruta)
-    return os.path.abspath(os.path.expanduser("~/Downloads"))
+    from services.destino_proyecto import carpeta_trabajo
+    return str(carpeta_trabajo(ruta))
 
 
 def _esta_dentro(base: str, candidato: str) -> bool:

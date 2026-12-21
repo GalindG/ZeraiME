@@ -22,7 +22,7 @@ ZeraiME es un asistente de escritorio con chat y un agente de programación. Tra
 | API | Proveedor compatible con Chat Completions | Archivos, terminal y herramientas del equipo | Trabajar sin cargar modelos locales ni usar Docker para validar código |
 | Híbrido | Chat local, código simple por API y constructor con asistencia remota limitada | Herramientas del equipo y Docker opcional | Reservar consultas remotas para planificación o bloqueos |
 
-Abre **Personalización → Modelos y recursos** y elige los modelos, el contexto y los límites. En el chat selecciona el motor y elige **Constructor** para modificar un proyecto. En modo local, habilita antes **Activar el constructor local**. Selecciona una carpeta dedicada y revisa las solicitudes de autorización.
+Abre **Personalización → Modelos y recursos** y elige los modelos, el contexto y los límites. El chat se inicia en **Híbrido** con el constructor local habilitado y el motor **Local** en instalaciones nuevas. Chat usa Gemma 2 2B RPMax y Código usa Qwen2.5 Coder 3B. Si la carpeta guardada desaparece se usa una carpeta dedicada dentro de tu directorio personal. Selecciona una carpeta dedicada y revisa las solicitudes de autorización.
 
 En híbrido, el constructor empieza con herramientas locales y puede consultar la API al reconocer una tarea compleja o lecturas repetidas sin progreso. Deja al menos dos pasos locales entre esas consultas. El límite inicial es de seis peticiones por tarea híbrida y 200 por tarea API. Cada reintento HTTP de generación consume presupuesto. El límite se mide en peticiones, no en dinero. Una solicitud remota puede incluir fragmentos de código y resultados de herramientas.
 

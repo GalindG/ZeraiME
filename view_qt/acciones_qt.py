@@ -17,9 +17,8 @@ from services.tools import avanzado, conversor, documentos, office_live
 def _base():
     cfg = cargar_configuracion()
     ruta = cfg.get("ruta_archivos") or ""
-    if Path(ruta).is_dir():
-        return Path(ruta)
-    return Path.home() / "Downloads"
+    from services.destino_proyecto import carpeta_trabajo
+    return carpeta_trabajo(ruta)
 
 
 def _tema():
