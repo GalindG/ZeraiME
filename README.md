@@ -153,9 +153,15 @@ El cliente conserva motivo de finalización, consumo, razonamiento y llamadas na
 
 ### Banco de diseño local y pruebas de la calculadora
 
-Ejecuta `python run/galeria_visual.py` y abre `galeria.html`. El banco combina seis paletas, tres materiales y tres formas. Al crear un HTML autónomo el modelo puede elegir controles locales. Para una calculadora científica, si la propuesta no soporta teclado o usa evaluación dinámica de código, ZeraiME puede incorporar el teclado científico del banco. La interfaz HTML es autónoma e independiente del ejecutable Rust.
+Ejecuta `python run/galeria_visual.py` y abre `galeria.html`. El banco combina 18 paletas, seis materiales y cuatro formas. Incluye selectores de opciones, interruptores, casillas, grupos de radio, deslizadores, barras de progreso y paneles desplegables. Al crear un HTML autónomo el modelo puede elegir controles locales. Para una calculadora científica, si la propuesta no soporta teclado o usa evaluación dinámica de código, ZeraiME puede incorporar el teclado científico del banco. La interfaz HTML es autónoma e independiente del ejecutable Rust.
 
 El recorrido pide una carpeta `tests/`. El modelo propone expresiones aritméticas y Python contrasta los resultados esperados. ZeraiME agrega casos de regresión y guarda cada intento. Para ejecutar la batería de Rust se necesita `wasmtime` y la biblioteca estándar de Rust para `wasm32-wasip1`. La compilación nativa se realiza aparte. La ejecución WebAssembly tiene límites de memoria y de instrucciones y no recibe carpetas ni conexiones de red. Las comprobaciones de botones y teclado usan Playwright. Desde el proyecto generado se repite la batería con `python tests/probar_calculadora.py`.
+
+### Ejemplo de bloc de notas Aero azul
+
+Con el cliente cerrado, `python run/bloc_visible.py` abre el chat Qt y encarga al modelo local primero el editor y luego el servidor de Rust. El recorrido selecciona una carpeta nueva del escritorio, guarda los mensajes en `cache/recorrido.json` y no ejecuta el código que genera el modelo.
+
+El [ejemplo revisado](examples/bloc_aero) incluye las correcciones manuales de la prueba. Para reproducirlo desde la raíz del repositorio, ejecuta `python examples/bloc_aero/preparar.py MiBloc` con Rust instalado. Inicia `MiBloc/BlocAero.exe` en Windows o `./MiBloc/BlocAero` en Linux. Abre [el editor local](http://127.0.0.1:18761/) y ejecuta `python MiBloc/tests/prueba_visual.py --visible` con Playwright. El servidor procesa las estadísticas en memoria. Guardar descarga una copia TXT. También puedes abrir `index.html` directamente para usar el editor con estadísticas calculadas en el navegador.
 
 ## Comprobaciones con Docker
 

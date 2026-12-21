@@ -164,12 +164,61 @@ def bloque(respuesta, ext):
     return ""
 
 
+def acciones_vacias(html):
+    """Localiza manejadores vacíos, incluso cuando solo hay comentarios TODO."""
+    eventos = []
+    for js in re.findall(r"<script\b[^>]*>(.*?)</script\s*>", html, re.I | re.S):
+        for match in re.finditer(
+            r"""(?:addEventListener\s*\(\s*['"]([\w:-]+)['"]\s*,|\.(on\w+)\s*=)\s*"""
+            r"""(?:async\s+)?(?:function\s*\w*\s*\([^)]*\)|(?:\([^)]*\)|\w+)\s*=>)"""
+            r"""\s*\{(?:\s|//[^\n]*|/\*.*?\*/)*\}""", js, re.S):
+            receptor = js[max(0,match.start()-60):match.start()].strip().splitlines()
+            eventos.append((receptor[-1] if receptor else "") + (match[1] or match[2]))
+    return eventos
+
+
+def reparar_html(fuente, generar, remoto, traza):
+    # Editar el script conserva el marcado y el CSS. No se ejecuta JS generado aquí.
+    def corregir(m):
+        js = m[2]
+        fallos = acciones_vacias(m[0])
+        if not fallos or len(js)>10000:
+            return m[0]
+        comprobar()
+        if traza:
+            traza({"tipo":"aviso","texto":f"Completando {len(fallos)} controles sin acción…"})
+        orden = ("Devuelve solo un bloque javascript con el script completo. Mantén los IDs y las "
+                 "funciones existentes. Implementa los eventos aún vacíos, sin comentarios de relleno. "
+                 "Sin eval, importaciones ni nuevos servicios de red. Controles: " + ", ".join(fallos[:12]))
+        cuerpo = re.sub(r"<(?:style|script)\b[^>]*>.*?</(?:style|script)>", "", fuente, flags=re.S|re.I)
+        nuevo = bloque(generar(orden, cuerpo[:3800]+"\n"+js, remoto), "js")
+        if (not nuevo or "</script" in nuevo.lower() or
+                nuevo.count("addEventListener") < js.count("addEventListener") or
+                re.search(r"\b(?:eval|Function)\s*\(", nuevo)):
+            return m[0]
+        candidato = m[1]+nuevo+m[3]
+        return candidato if len(acciones_vacias(candidato)) < len(fallos) else m[0]
+
+    if not acciones_vacias(fuente):
+        return fuente
+    return re.sub(r"(<script\s*>)(.*?)(</script\s*>)", corregir, fuente, flags=re.I|re.S)
+
+
 def intentar(texto, config, permiso, generar, traza):
     s = normalizar(texto)
     objetivo = re.findall(r"(?<![\w./\\-])([\w-]+\.(?:rs|html|go|py|js))\b", texto, re.I)
-    if len(objetivo) != 1 or not re.search(r"\b(un solo archivo|un unico archivo|archivo independiente)\b", s):
+    if not re.search(r"\b(un solo archivo|un unico archivo|archivo independiente)\b", s):
         return None
-    nombre = objetivo[0]
+    # Una referencia como «sirve index.html» no es una segunda salida.
+    explicitos = re.findall(
+        r"\b(?:un (?:solo|[uú]nico) archivo|archivo independiente)(?: llamado| de nombre)?"
+        r"\s+[\x60\"'«]?([\w-]+\.(?:rs|html|go|py|js))\b(?![/\\])", texto, re.I)
+    if len(explicitos) == 1:
+        nombre = explicitos[0]
+    elif len(set(objetivo)) == 1:
+        nombre = objetivo[0]
+    else:
+        return None
     ext = nombre.rsplit(".", 1)[1].lower()
     root = Path(actual().workspace)
     ruta = root / nombre
@@ -219,10 +268,11 @@ def intentar(texto, config, permiso, generar, traza):
             prompt += " No hay paleta disponible. Usa el estilo alternativo sin afirmar que viste el escritorio."
     if ext == "html":
         from services.banco_visual import referencia
-        prompt += "\n" + referencia()
-        prompt += (" HTML autocontenido, sin conexiones externas. Implementa la interacción en JavaScript "
-                   "sin eval ni Function. Sé compacto, máximo 3500 caracteres para el archivo completo. "
-                   "Genera botones con un bucle. Usa una misma función para teclado y botones. "
+        prompt += "\n" + referencia(texto)
+        prompt += (" HTML sin dependencias remotas. Solo conecta con servicios pedidos por el usuario. Implementa la interacción en JavaScript "
+                   "sin eval ni Function. Sé compacto y termina el documento. "
+                   "Implementa todas las acciones, sin comentarios TODO ni funciones vacías. "
+                   "Usa una misma función para teclado y botones con la misma acción. "
                    "Muestra errores de entrada de forma visible y permite recuperarse. "
                    "No repitas el archivo de referencia ni incluyas explicaciones.")
     propuesta = generar(prompt, material, remoto)
@@ -230,7 +280,7 @@ def intentar(texto, config, permiso, generar, traza):
     componente = False
     if ext == "html":
         from services.banco_visual import insertar
-        fuente = insertar(fuente, texto, colores)
+        fuente = insertar(reparar_html(fuente, generar, remoto, traza), texto, colores)
         if ("calculadora" in s and "cientific" in s and "sin componentes" not in s
                 and (not all(k in fuente for k in ("keydown", "sin", "sqrt", "Enter", "Escape"))
                      or re.search(r"\b(?:eval|Function)\s*\(", fuente))):
@@ -241,6 +291,8 @@ def intentar(texto, config, permiso, generar, traza):
         return "La respuesta no contenía un archivo completo. No se escribió contenido parcial."
     estado = ("Usé el teclado científico del banco local con soporte para botones y teclado."
               if componente else "Archivo generado sin ejecutar.")
+    if ext == "html" and acciones_vacias(fuente):
+        estado = "La revisión encontró controles sin implementar. Conservé la interfaz para seguir editándola."
     rustc = buscar_rustc() if ext == "rs" else None
     if rustc and "sin terminal" not in s and permiso("comprobar Rust", {"ruta": str(ruta), "compilador": rustc}):
         try:

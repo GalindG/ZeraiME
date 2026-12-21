@@ -7,13 +7,13 @@ VISTA = r"""
 background-image:radial-gradient(ellipse at 25% 0%,color-mix(in srgb,var(--ac2) 23%,transparent),transparent 56%),
 radial-gradient(ellipse at 85% 90%,color-mix(in srgb,var(--ac) 12%,transparent),transparent 50%)}
 .z-stage{min-height:100svh;display:grid;place-items:center;padding:12px}
-.z-calc{width:min(100%,390px);min-width:0;background:linear-gradient(135deg,#ffffff0c,transparent 55%),#151419dc}
+.z-calc{width:min(100%,390px);min-width:0;background:var(--panel)}
 .z-calc header{display:flex;align-items:center;gap:9px;margin:0 2px 18px;font-size:14px;font-weight:550}
 .z-calc header:before{content:'';width:8px;height:8px;background:var(--ac);border-radius:50%;box-shadow:0 0 14px var(--ac)}
-.z-calc header span{margin-left:auto;color:var(--ac);font:600 11px system-ui;letter-spacing:2px}
-.z-screen{text-align:right;background:#050507a8;box-shadow:inset 0 3px 9px #0004;
+.z-calc header span{margin-left:auto;color:var(--tinta);font:600 11px system-ui;letter-spacing:2px}
+.z-screen{text-align:right;background:var(--campo);box-shadow:inset 0 3px 9px #0004;
 padding:14px 16px;border-radius:18px;border:1px solid #fff2;margin-bottom:16px}
-.z-screen small{display:block;height:20px;color:#ccc8d0;overflow:hidden;white-space:nowrap}
+.z-screen small{display:block;height:20px;color:var(--texto);opacity:.75;overflow:hidden;white-space:nowrap}
 #z-out{display:block;font:450 clamp(26px,8vw,40px) system-ui;overflow:auto;font-variant-numeric:tabular-nums}
 .z-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:clamp(6px,1.5vw,10px)}
 .z-grid button{height:clamp(44px,7.2svh,62px);font-size:18px}

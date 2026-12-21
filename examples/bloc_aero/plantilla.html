@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bloc de notas · Aero azul</title>
+<style>
+/*z-kit*/
+*{box-sizing:border-box}
+body{margin:0;min-height:100svh;color:#edf8ff;background:radial-gradient(ellipse at 25% -15%,#4097d9,transparent 49%),radial-gradient(ellipse at 95% 95%,#204ec3,transparent 51%),#020e27;font:15px 'Segoe UI',system-ui,sans-serif;display:grid;place-items:center;padding:clamp(10px,3vw,42px);isolation:isolate}
+body:before,body:after{content:"";position:fixed;inset:18% -25% auto;height:46vh;transform:rotate(-14deg);border-radius:50%;background:linear-gradient(170deg,#25e5ff50,transparent 36%);box-shadow:0 -3px 40px #3eafff99,inset 0 2px 2px #86edff99;z-index:-1;pointer-events:none}
+body:after{inset:64% -20% auto;transform:rotate(12deg);background:linear-gradient(175deg,#47adff99,transparent 45%);box-shadow:0 -12px 65px #148dff88,inset 0 1px 2px #b1edff}
+main.z-panel{width:min(1140px,100%);min-width:0;background:linear-gradient(130deg,#caedff1c,#499aff09 52%,#82b5ff22),#031633ae;box-shadow:0 24px 80px #0006,inset 0 1px 1px #e6faff66;border-color:#aedfff55;padding:clamp(12px,2.4vw,28px);display:flex;flex-direction:column;min-height:88svh}
+header,nav,footer,.bar,.row,.group,.title{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+header,footer,.bar{justify-content:space-between}
+header{padding-bottom:22px}
+.title{gap:14px;min-width:0;flex:1;flex-wrap:nowrap}
+.title div{min-width:0}.title small{font-size:11px;letter-spacing:.19em;color:#a8ddff;font-weight:650}
+h1{font-size:clamp(18px,2.1vw,24px);margin:3px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-.025em}
+.logo{border-radius:15px;flex:none;background:linear-gradient(155deg,#92eeff,#258dff 65%,#3354b8);width:48px;height:48px;display:grid;place-items:center;box-shadow:inset 0 1px 1px #fff9,0 4px 22px #50b2ff50}
+svg{height:18px;width:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.logo svg{height:28px;width:28px}
+.z-btn,.z-input,.z-select{border-radius:12px;min-height:40px;font-size:14px}
+.z-btn{display:inline-flex;justify-content:center;align-items:center;gap:8px;padding:0 15px}
+.bar{padding:14px 0;border-top:1px solid #b6daff35}
+.bar .group{gap:7px}.z-select,.z-input{background-color:#03142caa}
+label{display:flex;gap:9px;align-items:center;font-size:14px}
+#find{padding:4px 0 14px}#find[hidden]{display:none}
+#find input{flex:1 1 140px}
+#editor{display:block;padding:clamp(20px,3vw,38px);resize:none;width:100%;flex:1;min-height:42vh;outline-offset:2px;border-radius:18px;border:1px solid #a4d3ff35;background:#020d21ba;color:#f4faff;font:18px/1.7 'Segoe UI',sans-serif;box-shadow:inset 0 3px 18px #02071770;caret-color:#88edff;tab-size:4}
+#editor::selection{background:#1363b8}#editor::placeholder{color:#b4cde099}
+footer{font-size:13px;color:#bfdaf3;padding:16px 4px 0;gap:12px}
+#statsDisplay{font-variant-numeric:tabular-nums}
+.dot{width:8px;height:8px;border-radius:100%;background:#89efff;box-shadow:0 0 10px #5dccff}
+#message{color:var(--ac)}dialog{background:#0a2040!important;max-width:min(92%,430px)}dialog::backdrop{background:#0007}
+@media(max-width:740px){.title{flex-basis:100%}nav{margin-top:8px}.bar .group{flex-wrap:wrap}.z-btn{padding:0 10px}#fontFamily{max-width:48vw}header{padding-bottom:14px}.bar{gap:12px}main.z-panel{min-height:96svh}footer{font-size:12px}}
+</style></head><body>
+<main class="z-panel">
+<header>
+<div class="title"><div class="logo"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="15" height="18" rx="3"/><path d="M3 8h4M3 12h4M3 16h4M11 8h5M11 12h5M11 16h3"/></svg></div>
+<div><small>BLOC DE NOTAS</small><h1 id="filename">Sin título.txt</h1></div></div>
+<nav aria-label="Archivo">
+<button class="z-btn" id="newNote"><svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>Nuevo</button>
+<button class="z-btn" id="openTxt"><svg viewBox="0 0 24 24"><path d="M3 19V5h6l2 3h9v3M3 19l2-8h17l-2 8Z"/></svg>Abrir</button>
+<input type="file" accept=".txt,text/plain" id="file" hidden>
+<button class="z-btn z-main" id="saveTxt" title="Guardar copia (Ctrl+S)"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Guardar</button>
+</nav></header>
+<div class="bar">
+<div class="group">
+<select class="z-select" aria-label="Fuente" id="fontFamily"><option>Segoe UI</option><option>Georgia</option><option>Consolas</option><option>Arial</option><option>Verdana</option><option>Courier New</option></select>
+<select class="z-select" aria-label="Tamaño de fuente" id="fontSize"></select>
+</div>
+<div class="group"><label><input class="z-switch" id="lineAdjustmentSwitch" type="checkbox" role="switch" checked>Ajustar líneas</label></div>
+<button class="z-btn" id="showFind" aria-expanded="false" aria-controls="find" title="Buscar y reemplazar (Ctrl+F)"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>Buscar</button>
+</div>
+<div class="row" hidden id="find">
+<input class="z-input" id="searchText" aria-label="Buscar texto" placeholder="Buscar">
+<input class="z-input" id="replacement" aria-label="Reemplazo" placeholder="Reemplazar por">
+<button class="z-btn" id="next">Siguiente</button><button class="z-btn z-alt" id="replaceText">Reemplazar todo</button>
+<button class="z-btn" id="closeFind" aria-label="Cerrar búsqueda">✕</button></div>
+<textarea id="editor" aria-label="Documento" placeholder="Empieza a escribir…" autofocus spellcheck="true"></textarea>
+<footer><span class="row"><span class="dot"></span><span id="statsDisplay" aria-live="polite"></span></span>
+<span id="message" role="status"></span><span id="cursor"></span><span>UTF-8</span></footer></main>
+<dialog class="z-panel" id="confirm"><h2>Cambios sin guardar</h2><p>¿Quieres descartar los cambios de esta nota?</p>
+<div class="row"><button class="z-btn" id="keep">Cancelar</button><button class="z-btn z-danger" id="discard">Descartar</button></div></dialog>
+<script>
+const $=id=>document.getElementById(id), editor=$('editor');
+let dirty=false,name='Sin título.txt',timer,serial=0,pending;
+const message=s=>$('message').textContent=s;
+function title(){ $('filename').textContent=(dirty?'• ':'')+name; document.title=$('filename').textContent+' · Bloc Aero'; }
+function position(){const lines=editor.value.slice(0,editor.selectionStart).split('\n');$('cursor').textContent='Lín. '+lines.length+'   ·   Col. '+(Array.from(lines.at(-1)).length+1)}
+function stats(){
+ clearTimeout(timer);const id=++serial;
+ timer=setTimeout(async()=>{
+  const text=editor.value;
+  let data,mode='Rust';
+  try{
+   if(location.protocol==='file:'||new Blob([text]).size>2097152)throw Error();
+   const r=await fetch('/stats',{method:'POST',body:text,signal:AbortSignal.timeout(3000)});
+   if(!r.ok)throw Error();data=await r.json();
+  }catch{mode='Local';data={words:(text.match(/\S+/gu)||[]).length,chars:Array.from(text).length,lines:text?text.replace(/\n$/,'').split('\n').length:0}}
+  if(id===serial)$('statsDisplay').textContent=data.words+' palabras  ·  '+data.chars+' caracteres  ·  '+data.lines+' líneas  ·  '+mode;
+ },160);
+}
+function changed(){dirty=true;message('');title();position();stats()}
+editor.oninput=changed;editor.onselect=editor.onkeyup=editor.onclick=position;
+function load(filename,text){name=filename;editor.value=text;dirty=false;title();editor.focus();editor.setSelectionRange(0,0);position();stats();message('')}
+function ask(fn){if(!dirty)return fn();pending=fn;$('confirm').showModal()}
+$('keep').onclick=()=>$('confirm').close();
+$('discard').onclick=()=>{$('confirm').close();pending()};
+$('newNote').onclick=()=>ask(()=>load('Sin título.txt',''));
+$('openTxt').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+ const file=e.target.files[0];if(!file)return;e.target.value='';
+ if(file.size>2097152)return message('El archivo supera 2 MiB');
+ try{const text=await file.text();ask(()=>load(file.name,text))}catch{message('No se pudo abrir el archivo')}
+};
+function save(){
+ const blob=new Blob([editor.value],{type:'text/plain;charset=utf-8'});
+ const url=URL.createObjectURL(blob),a=document.createElement('a');
+ a.href=url;a.download=/\.txt$/i.test(name)?name:name+'.txt';a.click();
+ setTimeout(()=>URL.revokeObjectURL(url),3000);dirty=false;title();message('Descarga solicitada');
+}
+$('saveTxt').onclick=save;
+for(const n of [12,14,16,18,20,22,24,28,32,40])$('fontSize').add(new Option(n+' px',n,false,n===18));
+$('fontSize').onchange=e=>editor.style.fontSize=e.target.value+'px';
+$('fontFamily').onchange=e=>editor.style.fontFamily=e.target.value;
+$('lineAdjustmentSwitch').onchange=e=>editor.wrap=e.target.checked?'soft':'off';
+function show(open){$('find').hidden=!open;$('showFind').setAttribute('aria-expanded',String(open));if(open){$('searchText').focus();$('searchText').select()}else editor.focus()}
+$('showFind').onclick=()=>show($('find').hidden);$('closeFind').onclick=()=>show(false);
+function next(){
+ const key=$('searchText').value;if(!key)return;
+ let i=editor.value.indexOf(key,editor.selectionEnd);if(i<0)i=editor.value.indexOf(key);
+ if(i<0)return message('Sin coincidencias');editor.focus();editor.setSelectionRange(i,i+key.length);message('Coincidencia encontrada');position()
+}
+$('next').onclick=next;$('searchText').onkeydown=e=>{if(e.key==='Enter')next()};
+$('replaceText').onclick=()=>{
+ const key=$('searchText').value;if(!key)return;
+ const parts=editor.value.split(key);if(parts.length===1)return message('Sin coincidencias');
+ editor.value=parts.join($('replacement').value);changed();message((parts.length-1)+' reemplazos')
+};
+document.addEventListener('keydown',e=>{
+ if($('confirm').open)return;
+ if(e.key==='Escape')show(false);
+ if(!(e.ctrlKey||e.metaKey)||e.altKey)return;
+ const action={s:save,f:()=>show(true),o:()=>$('file').click()}[e.key.toLowerCase()];
+ if(action){e.preventDefault();action()}
+});
+window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=true}});
+title();position();stats();
+</script></body></html>
