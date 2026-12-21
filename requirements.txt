@@ -28,6 +28,7 @@ httpx
 rank_bm25
 fastembed
 playwright
+wasmtime>=30
 windnd; sys_platform == "win32"
 PySide6-Essentials
 python-pptx
