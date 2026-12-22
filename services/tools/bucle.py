@@ -2991,6 +2991,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     pidio_plan = bool(p.items)
     enfocar_modulos = False
     intentos_modulo = {}
+    borradores_modulo = {}
     ultimo_paso_con_progreso = 0
     evidencias_vistas = set()
     lecturas_sin_novedad = 0
@@ -3078,7 +3079,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             from services.tools import modulos_web
             from utils.workspace import ruta_base
             pendientes_web = modulos_web.pendientes(ruta_base(), archivos_tocados, peticion_actual)
-            modulo = next((n for n in pendientes_web if intentos_modulo.get(n, 0) < 2
+            orden = sorted(pendientes_web, key=lambda n: (n not in borradores_modulo, Path(n).suffix == ".rs"))
+            modulo = next((n for n in orden if intentos_modulo.get(n, 0) < 2
                            and (permite_tests or not archivo_pruebas(n))), "")
             if modulo:
                 intentos_modulo[modulo] = intentos_modulo.get(modulo, 0) + 1
@@ -3089,7 +3091,9 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                 break
             try:
                 if modulo:
-                    texto = alterno_medido(modulos_web.solicitud(modulo, pendientes_web[modulo], peticion_actual))
+                    texto = alterno_medido(modulos_web.solicitud(
+                        modulo, pendientes_web[modulo], peticion_actual,
+                        borradores_modulo.get(modulo), intentos_modulo[modulo] > 1))
                 else:
                     texto = generar_medido(scratch, origen="bucle")
                 if texto is None:
@@ -3223,29 +3227,46 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             correccion_argumentos.append({"role": "system", "content": str(exc) + ". No se ejecutó nada. " + accion})
             continue
         if modulo:
-            # La respuesta enfocada solo puede crear el destino ausente mediante
-            # la ruta normal de permisos, registro, validación y reparación.
-            codigo = ""
+            bloques = []
             if len(llamadas) == 1 and llamadas[0]["nombre"] == "crear":
                 datos_modulo = llamadas[0]["params"]
-                if datos_modulo.get("nombre") == modulo:
-                    codigo = str(datos_modulo.get("contenido") or "")
+                destino = datos_modulo.get("nombre")
+                if isinstance(destino, str) and destino in pendientes_web:
+                    bloques = [(Path(destino).suffix[1:], str(datos_modulo.get("contenido") or ""))]
             elif not llamadas and "[TOOL" not in texto.upper():
                 bloques = _bloques_codigo(texto, incluir_incompletos=False)
-                if len(bloques) == 1:
-                    lang, cuerpo = bloques[0]
-                    if not lang or _EXT_POR_LENGUAJE.get(lang, "." + lang) == Path(modulo).suffix:
-                        codigo = cuerpo
-                elif not bloques and "```" not in texto:
-                    codigo = texto.strip()
-            if (not codigo.strip() or len(codigo) > _MAX_CHARS_CANDIDATO
-                    or getattr(texto, "incompleto", False)
-                    or re.match(r"\s*(?:<!doctype|<html\b)", codigo, re.I)
-                    or _archivo_del_plan(modulo, [])):
-                tr.aviso(f"Descarté una propuesta incompleta o distinta de {modulo}.", paso)
+                if not bloques and "```" not in texto and not getattr(texto, "incompleto", False):
+                    bloques = [("", texto.strip())]
+            llamadas = []
+            propuestas = modulos_web.asignar(modulo, pendientes_web, bloques, peticion_actual)
+            for destino, codigo in propuestas.items():
+                if (not codigo.strip() or len(codigo) > _MAX_CHARS_CANDIDATO
+                        or re.match(r"\s*(?:<!doctype|<html\b)", codigo, re.I)
+                        or _cumple(debe_detenerse)):
+                    continue
+                anterior = _leer_texto_ws(destino) if _archivo_del_plan(destino, []) else None
+                if anterior is not None and not (
+                        destino.endswith(".rs") and modulos_web.saludo_rust(anterior, peticion_actual)):
+                    continue
+                if destino.endswith(".rs") and (anterior is not None or destino != modulo or destino in borradores_modulo):
+                    error = modulos_web.validar_rust(codigo)
+                    if error:
+                        borradores_modulo[destino] = (codigo, error)
+                        tr.aviso(f"Conservé el borrador de {destino} para corregirlo. {error[:220]}", paso)
+                        continue
+                if destino != modulo:
+                    tr.aviso(f"Recuperé código para {destino}. Aún falta {modulo}.", paso)
+                if anterior is None:
+                    accion = "crear"
+                    parametros = {"nombre": destino, "contenido": codigo, "sobrescribir": False}
+                else:
+                    accion = "editar"
+                    parametros = {"nombre": destino, "anterior": anterior, "nuevo": codigo}
+                llamadas.append({"nombre": accion, "params": parametros, "crudo": str(texto)})
+            if not llamadas:
+                if not borradores_modulo:
+                    tr.aviso(f"No encontré una implementación completa para {modulo}.", paso)
                 continue
-            llamadas = [{"nombre": "crear", "params": {"nombre": modulo, "contenido": codigo},
-                         "crudo": str(texto)}]
         if not llamadas:
             # Llamada INTENTADA pero incompleta (el modelo la cortó o no la
             # cerró: sin ']' ni [/TOOL]): se le pide reenvío completo en
@@ -3527,7 +3548,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             # reparar/sugerir nombres de archivo con contexto.
             if nombre in ("crear", "agregar", "editar"):
                 params["_objetivo"] = objetivo
-            if nombre in ("crear", "editar") and (ll.get("id") or ll.get("nombre") in
+            if nombre in ("crear", "editar") and (modulo or ll.get("id") or ll.get("nombre") in
                                                     ("escribir_archivo", "editar_archivo")):
                 params["_literal"] = True
             if vigilancia is not None:
@@ -3653,6 +3674,14 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             antes = (_leer_texto_ws(nombre_archivo)
                      if nombre in ("crear", "editar", "agregar") else "")
             if nombre in ("crear","editar") and nombre_archivo:
+                if antes and str(nombre_archivo).endswith(".rs"):
+                    from services.tools.modulos_web import saludo_rust
+                    propuesta = str(params.get("contenido") or params.get("nuevo") or "")
+                    if saludo_rust(propuesta, peticion_actual) and not saludo_rust(antes, peticion_actual):
+                        motivo = "El ejemplo de saludo sustituiría la implementación. Conservé el código anterior."
+                        resultados.append(f"[{nombre}] ERROR: {motivo}")
+                        tr.tool_fin(nombre, False, motivo, 0.0, paso)
+                        continue
                 firma_edicion = (nombre_archivo, str(params.get("lineas")), str(params.get("anterior")),
                                  None if params.get("lineas") else str(params.get("nuevo")), hash(antes or ""))
                 if nombre == "editar" and firma_edicion in errores_edicion:

@@ -2498,7 +2498,17 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
     from services.hybrid import RutaHibrida
     ruta = RutaHibrida(config, objetivo_contextual)
 
+    def preparar_objetivo(msgs):
+        # El módulo ya incluye su propio objetivo y lenguaje. Evitar que la
+        # compactación vuelva a insertar la petición completa del proyecto.
+        if msgs and msgs[0].get("_modulo_aislado"):
+            inicio = dict(msgs[0])
+            inicio.pop("_modulo_aislado")
+            return [inicio, *msgs[1:]], ""
+        return msgs, objetivo_contextual
+
     def _generar(msgs):
+        msgs, objetivo_envio = preparar_objetivo(msgs)
         api_cfg = obtener_config_api(rol_tools) if es_api else {}
         context = (gestor_contexto.politica.ventana if gestor_contexto
                    else api_cfg.get('context_window', 32768)) if es_api else ajustes['codigo_ctx']
@@ -2568,12 +2578,12 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
         if gestor_contexto is not None:
             msgs = gestor_contexto.preparar(
                 msgs, tools=llm_turno.tools if es_api else None,  # format es gramática, no texto del prompt
-                objetivo=objetivo_contextual,
+                objetivo=objetivo_envio,
                 **({"forzar": True} if formato_herramientas.get() == "bloques" else {}))
         else:
             msgs = preparar_contexto(msgs, context, output,
                                      tools=llm_turno.tools if es_api else None,
-                                     objetivo=objetivo_contextual)
+                                     objetivo=objetivo_envio)
         lc = msgs if es_api else [_dict_a_langchain(x) for x in msgs]
         def complete(result):
             if guided:
@@ -2617,15 +2627,16 @@ def _invocar_con_tools(llm, mensajes, es_tecnico, on_token, config,
     def _generar_alterno(msgs):
         if llm_alterno is None:
             return _generar(msgs)
+        msgs, objetivo_envio = preparar_objetivo(msgs)
         api_cfg = obtener_config_api(rol_tools) if es_api else {}
         context = api_cfg.get('context_window', 32768) if es_api else ajustes['codigo_ctx']
         output = (llm.max_tokens or 8192) if es_api else ajustes['codigo_salida']
         if gestor_contexto is not None:
             msgs = gestor_contexto.preparar(
                 msgs, tools=llm.tools if es_api else None,
-                objetivo=objetivo_contextual)
+                objetivo=objetivo_envio)
         else:
-            msgs = preparar_contexto(msgs, context, output, tools=llm.tools if es_api else None, objetivo=objetivo_contextual)
+            msgs = preparar_contexto(msgs, context, output, tools=llm.tools if es_api else None, objetivo=objetivo_envio)
         lc = msgs if es_api else [_dict_a_langchain(x) for x in msgs]
         t0_paso = time.monotonic()
         cortar = threading.Event()
