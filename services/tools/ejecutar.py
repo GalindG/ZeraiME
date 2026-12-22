@@ -362,13 +362,43 @@ def _python_proyecto(raiz):
     return resolver_python("python", raiz).strip('"')
 
 
+def _script_navegador(comando, ruta, interprete):
+    """Reconoce un script directo con argumentos sin reinterpretar el comando."""
+    import ast
+    import shlex
+    if re.search(r"[;|<>`$\r\n&]", re.sub(r"^\s*&\s+", "", comando)):
+        return None
+    try:
+        partes = shlex.split(re.sub(r"^\s*&\s+", "", comando), posix=False)
+        if interprete != "python":
+            if not partes or not re.fullmatch(r"(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?",
+                    Path(partes.pop(0).strip("\"'")).name, re.I):
+                return None
+        if not partes:
+            return None
+        archivo = Path(ruta) / partes[0].strip("\"'")
+        if archivo.suffix.lower() != ".py":
+            return None
+        destino, _ = resolver_seguro(str(archivo), permitir_raices=True)
+        if not destino or Path(destino).stat().st_size > 512_000:
+            return None
+        nodos = list(ast.walk(ast.parse(Path(destino).read_bytes())))
+        importa = any(isinstance(n, ast.ImportFrom) and n.module in
+                      ("playwright.sync_api", "playwright.async_api") for n in nodos)
+        acciones = {n.func.attr for n in nodos if isinstance(n, ast.Call)
+                    and isinstance(n.func, ast.Attribute)}
+        if importa and acciones & {"launch", "launch_persistent_context", "connect_over_cdp"} and acciones & {
+                "goto", "set_content"}:
+            return str(destino)
+    except (OSError, ValueError, SyntaxError, RuntimeError):
+        return None
+
+
 def _validar_playwright(python, ruta, entorno):
     sonda = (
         "import os, sys\n"
         "try:\n from playwright.sync_api import sync_playwright\n"
         "except ImportError:\n sys.exit(2)\n"
-        "with sync_playwright() as p:\n"
-        " sys.exit(0 if os.path.isfile(p.chromium.executable_path) else 3)\n"
     )
     try:
         res = subprocess.run([python, "-X", "utf8", "-c", sonda], cwd=ruta,
@@ -378,8 +408,6 @@ def _validar_playwright(python, ruta, entorno):
         return f"No se pudo comprobar Playwright: {exc}."
     if res.returncode == 2:
         return f'Falta Playwright. Instálalo con "{python}" -m pip install playwright.'
-    if res.returncode == 3:
-        return f'Falta Chromium. Instálalo con "{python}" -m playwright install chromium.'
     if res.returncode != 0:
         return f"No se pudo comprobar Playwright: {_decodificar(res.stderr).strip()}"
     return ""
@@ -410,7 +438,11 @@ def ejecutar_sync(comando: str, cwd: str | None = None,
                                      {"timeout": timeout, "entorno": entorno or {}})
     if not autorizar("ejecutar", detalles, obligatoria=bool(riesgo.get("critico"))):
         return {**res, "permiso_denegado": True, "error": "El usuario no autorizó el comando."}
-    if verificacion == "playwright" and interprete != "python":
+    script = _script_navegador(comando, ruta, interprete)
+    if script:
+        res["script"] = script
+        verificacion = "playwright"
+    if verificacion == "playwright" and interprete != "python" and not script:
         return {**res, "error": "Para verificar Playwright usa el intérprete python y la ruta del script."}
     if interprete != "python":
         return _ejecutar_proceso(_argv(comando, interprete), {**res, "verificacion": verificacion},
@@ -422,14 +454,16 @@ def ejecutar_sync(comando: str, cwd: str | None = None,
         if not proyecto or not Path(proyecto).is_file():
             return {**res, "error": "El script Python no existe o sale de las raíces permitidas."}
     if verificacion == "playwright":
-        if not proyecto:
+        if not proyecto and not script:
             return {**res, "error": "Guarda el script Playwright con crear e indica su ruta en comando."}
         error = _validar_playwright(python, ruta, entorno)
         if error:
             return {**res, "error": error}
-    if proyecto:
-        return _ejecutar_proceso([python, "-X", "utf8", proyecto],
-                                 {**res, "script": proyecto, "verificacion": verificacion},
+    if proyecto or script:
+        import shlex
+        argumentos = [s.strip("\"'") for s in shlex.split(comando, posix=False)[1:]] if not proyecto else []
+        return _ejecutar_proceso([python, "-X", "utf8", proyecto or script, *argumentos],
+                                 {**res, "script": proyecto or script, "verificacion": verificacion},
                                  timeout, entorno)
     with tempfile.TemporaryDirectory(prefix="zerai-python-") as carpeta:
         archivo = Path(carpeta) / "script.py"
@@ -976,4 +1010,8 @@ def resolver_python(comando, raiz):
         return comando
     candidates = [os.path.join(raiz, rel) for rel in ('.venv/Scripts/python.exe', 'venv/Scripts/python.exe', '.venv/bin/python', 'venv/bin/python')]
     interpreter = next((p for p in candidates if os.path.isfile(p)), sys.executable)
+    if Path(interpreter).name.lower() == "pythonw.exe":
+        consola = Path(interpreter).with_name("python.exe")
+        if consola.is_file():
+            interpreter = str(consola)
     return '"' + interpreter + '"' + comando[match.end():]

@@ -1683,7 +1683,7 @@ def _chequear_completitud(archivos: list) -> list:
     for nombre in archivos or []:
         nombre = str(nombre)
         ext = os.path.splitext(nombre)[1].lower()
-        if ext not in (".js", ".py", ".css", ".html", ".htm", ".java", ".ts"):
+        if ext not in (".js", ".py", ".css", ".html", ".htm", ".java", ".ts", ".rs", ".go", ".cpp", ".c"):
             continue
         texto = _leer_texto_ws(nombre)
         if not texto.strip():
@@ -1691,7 +1691,7 @@ def _chequear_completitud(archivos: list) -> list:
                 problemas.append(f'{nombre}: archivo vacío; falta la implementación.')
             continue
         # 1) marcadores de "aquí falta código" en comentarios
-        if ext == '.js':
+        if ext in ('.js', '.rs', '.go', '.cpp', '.c'):
             body = re.sub(r'/\*.*?\*/', '', texto, flags=re.S)
             body = re.sub(r'(?m)^\s*//.*$', '', body).strip()
             if not body:

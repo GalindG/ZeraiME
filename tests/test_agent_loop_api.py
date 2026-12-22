@@ -191,8 +191,9 @@ def sync_playwright(): return Navegador()
                     "services.tools.ejecutar._validar_playwright", return_value=""), patch(
                     "services.tools.bucle._puerta_de_calidad", return_value=[]), patch(
                     "services.tools.control_equipo.os.startfile", create=True) as abrir:
+                objetivo = OBJETIVO + " Crea y ejecuta pruebas con Playwright."
                 resultado = bucle.ejecutar_tarea(
-                    [{"role": "user", "content": OBJETIVO}], cliente, objetivo=OBJETIVO,
+                    [{"role": "user", "content": objetivo}], cliente, objetivo=objetivo,
                     plan=plan, max_pasos=29, es_api=True, es_codigo=True,
                     pedir_permiso=lambda *_: True)
             self.assertLess(resultado["pasos"], 30)

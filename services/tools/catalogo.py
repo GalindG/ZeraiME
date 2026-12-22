@@ -304,6 +304,14 @@ def _reparar_nombre_archivo(nombre: str, contenido: str,
     return nombre_desde_objetivo(objetivo, ext, contenido_nuevo=texto_nuevo)
 
 
+def _solo_marcador(texto):
+    import re
+    return bool(re.fullmatch(
+        r"(?:[/#*]+|<!--)\s*(?:tu c[oó]digo\b.*?aqu[ií]|your code\b.*?here|"
+        r"aqu[ií] va (?:el |tu )?c[oó]digo|implementar aqu[ií])[\s.*/>-]*",
+        (texto or "").strip(), re.I))
+
+
 def _h_crear(p):
     from utils.workspace import crear_archivo_ws, crear_pdf_ws
     nombre = p.get("nombre", "") or ""
@@ -324,6 +332,8 @@ def _h_crear(p):
     from services.tools import protocolo as _proto
     if not p.get("_literal"):
         contenido = _proto.quitar_numeros_de_linea(contenido)
+        if _solo_marcador(contenido):
+            return "ERROR: solo enviaste un comentario de relleno. Escribe la implementación completa."
     nombre_original = nombre.strip()
     if not nombre_original or "\n" in nombre_original:
         nombre = _reparar_nombre_archivo(nombre, contenido, objetivo)
@@ -467,6 +477,8 @@ def _h_editar(p):
     if not p.get('_literal'):
         anterior = _proto.quitar_numeros_de_linea(anterior)
         nuevo = _proto.quitar_numeros_de_linea(nuevo)
+        if _solo_marcador(nuevo):
+            return "ERROR: cambio descartado. Sustituye el comentario de relleno por código funcional."
     if _es_placeholder(nuevo) or _es_placeholder(anterior):
         return ("ERROR: enviaste un marcador de posiciÃ³n (<...>) copiado del "
                 "ejemplo en vez de código real. Escribe el código REAL que "

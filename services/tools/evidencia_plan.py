@@ -158,6 +158,10 @@ class EvidenciasPlan:
                 if "playwright" in item["texto"].casefold() and datos["modo"] != "playwright":
                     continue
                 return datos, ""
+            if "playwright" in item["texto"].casefold():
+                return None, ("Falta evidencia Playwright vigente. Usa ejecutar con interprete=python, "
+                              "verificacion=playwright y comando con la ruta del script guardado. "
+                              "Imprime los resultados y termina con exit 0 solo si las comprobaciones pasan.")
             return None, "Falta ejecutar la prueba del paso después del último cambio relevante."
         if tipo == "apertura":
             for datos in reversed(self.aperturas):
