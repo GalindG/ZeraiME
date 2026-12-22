@@ -1779,6 +1779,12 @@ def _puerta_de_calidad(archivos: list, tr, paso, generar=None,
     else:
         problemas = []
     problemas += _chequear_consistencia_proyecto(archivos)
+    if not es_api and any(str(a).lower().endswith((".html", ".htm")) for a in archivos):
+        from services.tools.modulos_web import pendientes
+        from utils.workspace import ruta_base
+        for faltante in pendientes(ruta_base(), archivos, objetivo.split("Petición actual:\n")[-1]):
+            if not any(faltante in mensaje for mensaje in problemas):
+                problemas.append(f"Falta implementar {faltante} para completar el proyecto solicitado.")
     for item in (cache_proyecto.cargar_plan_dict() or {}).get('items', []):
         for name in _archivos_en_paso(item.get('texto', '')):
             if not _archivo_del_plan(name, archivos):
@@ -2983,6 +2989,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
     reintentos_compactacion = 0
     correcciones_consistencia = 0
     pidio_plan = bool(p.items)
+    enfocar_modulos = False
+    intentos_modulo = {}
     ultimo_paso_con_progreso = 0
     evidencias_vistas = set()
     lecturas_sin_novedad = 0
@@ -3063,12 +3071,27 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
         texto = None
         ultimo_error_gen = None
         interrumpido = False
+        modulo = ""
+        if ((enfocar_modulos or (p.items and not es_seguimiento and not plan_proporcionado))
+                and es_construccion and not es_api and not solo_edicion and not carpeta_activa
+                and archivos_tocados and sum(intentos_modulo.values()) < 8):
+            from services.tools import modulos_web
+            from utils.workspace import ruta_base
+            pendientes_web = modulos_web.pendientes(ruta_base(), archivos_tocados, peticion_actual)
+            modulo = next((n for n in pendientes_web if intentos_modulo.get(n, 0) < 2
+                           and (permite_tests or not archivo_pruebas(n))), "")
+            if modulo:
+                intentos_modulo[modulo] = intentos_modulo.get(modulo, 0) + 1
+                tr.aviso(f"Falta {modulo}. Generando solo ese archivo.", paso)
         for intento_gen in range(1, 4):
             if _cumple(debe_detenerse):
                 interrumpido = True
                 break
             try:
-                texto = generar_medido(scratch, origen="bucle")
+                if modulo:
+                    texto = alterno_medido(modulos_web.solicitud(modulo, pendientes_web[modulo], peticion_actual))
+                else:
+                    texto = generar_medido(scratch, origen="bucle")
                 if texto is None:
                     texto = ""
                 ultimo_error_gen = None
@@ -3199,6 +3222,30 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                     "Datos de mi operación rechazada, sin ejecutar: " + exc.evidencia()})
             correccion_argumentos.append({"role": "system", "content": str(exc) + ". No se ejecutó nada. " + accion})
             continue
+        if modulo:
+            # La respuesta enfocada solo puede crear el destino ausente mediante
+            # la ruta normal de permisos, registro, validación y reparación.
+            codigo = ""
+            if len(llamadas) == 1 and llamadas[0]["nombre"] == "crear":
+                datos_modulo = llamadas[0]["params"]
+                if datos_modulo.get("nombre") == modulo:
+                    codigo = str(datos_modulo.get("contenido") or "")
+            elif not llamadas and "[TOOL" not in texto.upper():
+                bloques = _bloques_codigo(texto, incluir_incompletos=False)
+                if len(bloques) == 1:
+                    lang, cuerpo = bloques[0]
+                    if not lang or _EXT_POR_LENGUAJE.get(lang, "." + lang) == Path(modulo).suffix:
+                        codigo = cuerpo
+                elif not bloques and "```" not in texto:
+                    codigo = texto.strip()
+            if (not codigo.strip() or len(codigo) > _MAX_CHARS_CANDIDATO
+                    or getattr(texto, "incompleto", False)
+                    or re.match(r"\s*(?:<!doctype|<html\b)", codigo, re.I)
+                    or _archivo_del_plan(modulo, [])):
+                tr.aviso(f"Descarté una propuesta incompleta o distinta de {modulo}.", paso)
+                continue
+            llamadas = [{"nombre": "crear", "params": {"nombre": modulo, "contenido": codigo},
+                         "crudo": str(texto)}]
         if not llamadas:
             # Llamada INTENTADA pero incompleta (el modelo la cortó o no la
             # cerró: sin ']' ni [/TOOL]): se le pide reenvío completo en
@@ -3623,6 +3670,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                              not re.search(r"\b(copia|duplica|copias|duplicate)\b",objetivo,re.I))) and
                             hashlib.sha256(_leer_texto_ws(previo).encode()).digest()==revision):
                         motivo = f"Ya se guardó {previo}. No repitas la escritura ni inventes otro nombre. Verifica y finaliza."
+                        enfocar_modulos = True
                         repeticion_bloqueada = True
                         resultados.append("[crear] "+motivo)
                         tr.tool_fin(nombre,False,motivo,0.0,paso)
@@ -3989,6 +4037,8 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
             # El plan vive en el bucle (checklist visible + persistido en cache).
             if nombre == "plan":
                 items = params.get("items") or params.get("pasos") or ""
+                if p.items and archivos_tocados:
+                    enfocar_modulos = True
                 accion = str(params.get("accion") or "").strip().lower()
                 if accion in ("eliminar", "borrar", "clear", "delete"):
                     p.eliminar()
