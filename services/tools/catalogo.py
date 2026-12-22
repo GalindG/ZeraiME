@@ -348,17 +348,11 @@ def _h_crear(p):
     else:
         sobrescribir = True if sobrescribir is None else bool(sobrescribir)
     if nombre.lower().endswith((".html", ".htm")):
-        from services.documento_web import validar, aplicar
-        try:
-            validar(contenido)
-        except ValueError as exc:
-            return f"ERROR: {exc}"
-        if objetivo and not p.get("_literal"):
-            contenido = aplicar(contenido, objetivo)
-        elif not p.get("_literal") or "/*z-kit*/" in contenido:
+        if not objetivo and not p.get("_literal"):
             from services.banco_visual import insertar
             contenido = insertar(contenido, objetivo)
-    if nombre.lower().endswith(".pdf"):
+        res = crear_archivo_ws(nombre, contenido, sobrescribir=sobrescribir, objetivo=objetivo)
+    elif nombre.lower().endswith(".pdf"):
         res = crear_pdf_ws(nombre, "", contenido)
     else:
         res = crear_archivo_ws(nombre, contenido, sobrescribir=sobrescribir)

@@ -84,28 +84,51 @@ def validar(html, original="", preservar=False):
             )
 
 
-def aplicar(html, pedido, forzar=False, root=None):
+def diseno_propio(pedido):
     s = normalizar(pedido)
-    if PROPIO.search(s):
+    return bool(PROPIO.search(s) or re.search(
+        r"\b(?:sin diseno|html puro|sin formato|tal cual|literalmente|"
+        r"(?:mi|mis|este|esta|el siguiente|la siguiente) (?:propio |propia )?(?:diseno|plantilla|css|estilos?)|"
+        r"(?:diseno|plantilla|estilos?|css) (?:adjunt[oa]s?|proporcionad[oa]s?|original|que te (?:di|pase))|"
+        r"(?:no (?:cambies|modifiques|toques)|respeta|manten) (?:el |los |mi )?(?:diseno|estilos?|css))\b", s)
+        or re.search(r"<(?:style|html)\b|(?:^|\n)\s*```(?:css|html)\b", pedido or "", re.I))
+
+
+def con_cabecera(html):
+    if not re.search(r"<head\b", html, re.IGNORECASE):
+        # HTML permite omitir head y body. Conservar el orden de sus metadatos.
+        if re.search(r"<body\b", html, re.I):
+            html = re.sub(r"<body\b", "<head></head>\\g<0>", html, count=1, flags=re.I)
+        elif re.search(r"<html\b|<!doctype\s+html\b", html, re.I):
+            html = re.sub(r"(<html\b[^>]*>|<!doctype\s+html\s*>(?!\s*<html\b))",
+                          r"\1<head></head>", html, count=1, flags=re.I)
+    return html
+
+
+def aplicar(html, pedido, forzar=False, root=None, colores=()):
+    if PROPIO.search(normalizar(pedido)) or (not forzar and diseno_propio(pedido)):
         return html
-    if not re.search(r"<head\b", html, re.IGNORECASE) and re.search(r"<html\b", html, re.IGNORECASE):
-        html = re.sub(r"<body\b", "<head></head>\\g<0>", html, count=1, flags=re.IGNORECASE)
+    html = con_cabecera(html)
     if not re.search(r"</head\s*>", html, re.IGNORECASE):
         return html
     if not forzar and ('id="zeraime-visual"' in html or "--esquema:" in html):
         return html
     html = MARCA.sub("", html)
-    valores = tema(pedido, html)
-    # Un diseño propio conserva su composición. El banco aporta clases y variables.
-    propio = bool(
-        re.search(
-            r"<link\b[^>]*stylesheet|(?:linear-gradient|radial-gradient|@media|display\s*:\s*grid)",
-            html,
-            re.IGNORECASE,
-        )
-    )
+    valores = tema(pedido, html, colores)
+    # Mantener la geometría generada. Una cuadrícula o una hoja enlazada
+    # no implica que el usuario haya aportado un diseño.
+    compuesto = re.search(r"<link\b[^>]*stylesheet|@media|display\s*:\s*grid", html, re.I)
     estilo = css(valores)
-    if forzar or not propio:
+    if compuesto and not forzar:
+        estilo += """
+body{color-scheme:var(--esquema);font-family:system-ui,sans-serif;color:var(--texto);
+background:radial-gradient(ellipse at 12% 0%,color-mix(in srgb,var(--ac2) 28%,transparent),transparent 60%),var(--campo)}
+:where(main,article,.container,.wrapper){color:var(--texto);background:var(--panel);backdrop-filter:var(--blur);border-radius:var(--radio);box-shadow:var(--brillo)}
+body :where(button,input:not([type=checkbox],[type=radio],[type=range],[type=color]),select,textarea){color:var(--texto);background:var(--campo);border:1px solid var(--borde);border-radius:var(--radio);box-shadow:var(--brillo)}
+body button:where(:not(.z-btn)){background:var(--boton);cursor:pointer}
+:focus-visible{outline:2px solid var(--ac);outline-offset:3px}
+"""
+    else:
         estilo += """
 :where(body){font-family:system-ui,sans-serif}
 body{margin:0;color:var(--texto);background:radial-gradient(ellipse at 10% 0%,color-mix(in srgb,var(--ac2) 38%,transparent),transparent 58%),radial-gradient(ellipse at 95% 80%,color-mix(in srgb,var(--ac) 18%,transparent),transparent 50%),var(--campo);background-attachment:fixed;min-height:100svh;color-scheme:var(--esquema)}

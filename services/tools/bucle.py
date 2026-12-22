@@ -1070,7 +1070,7 @@ def _rescatar_codigo(texto: str, objetivo: str, tr, paso: int,
         if (carpeta_activa and nombre and "/" not in nombre
                 and "\\" not in nombre):
             nombre = carpeta_activa.rstrip("/") + "/" + nombre
-        res = crear_archivo_ws(nombre, codigo, sobrescribir=False)
+        res = crear_archivo_ws(nombre, codigo, sobrescribir=False, objetivo=objetivo)
         if not res.get("ok"):
             continue
         rel = (res.get("rel") or nombre).replace("\\", "/")
@@ -4155,7 +4155,7 @@ def ejecutar_tarea(mensajes: list, generar, *, emitir=None, max_pasos: int = MAX
                         objetivo, ext_rescate, contenido_nuevo=codigo)
                 except Exception:
                     nombre_sugerido = _nombre_unico("archivo.txt")
-                res = crear_archivo_ws(nombre_sugerido, codigo, sobrescribir=False)
+                res = crear_archivo_ws(nombre_sugerido, codigo, sobrescribir=False, objetivo=objetivo)
                 if res.get("ok"):
                     rel = res.get("rel") or nombre_sugerido
                     rescatados.append(rel)

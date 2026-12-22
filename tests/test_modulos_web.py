@@ -29,7 +29,10 @@ class ModulosWebTests(unittest.TestCase):
             resultado = bucle.ejecutar_tarea(
                 [{"role": "user", "content": objetivo}], FakeModelClient(elegir),
                 objetivo=objetivo, es_api=False, es_codigo=True, max_pasos=9, pedir_permiso=lambda *_: True)
-            self.assertEqual((Path(td) / "index.html").read_text("utf8").strip(), html)
+            from services.documento_web import MARCA
+            guardado = (Path(td) / "index.html").read_text("utf8")
+            self.assertEqual(guardado.count('id="zeraime-visual"'), 1)
+            self.assertEqual(MARCA.sub("", guardado).strip(), html)
             for nombre in ("contador.js", "main.rs"):
                 self.assertTrue((Path(td) / nombre).is_file(), resultado["respuesta"])
 

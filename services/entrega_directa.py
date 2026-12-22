@@ -390,11 +390,11 @@ def intentar(texto, config, permiso, generar, traza):
                 if traza:
                     traza({"tipo":"aviso", "texto":aviso})
                 fuente = banco_texto.editor(texto, propuesta, colores)
-        if material or colores:
+        if material and re.search(r"<(?:html|style)\b", material, re.I) and not web.diseno_propio(texto):
             from services.banco_visual import insertar
             fuente = insertar(fuente,texto,colores)
         else:
-            fuente = web.aplicar(fuente,texto,root=root)
+            fuente = web.aplicar(fuente,texto,root=root,colores=colores)
         if ("calculadora" in s and "cientific" in s and "sin componentes" not in s
                 and (not all(k in fuente for k in ("keydown", "sin", "sqrt", "Enter", "Escape"))
                      or re.search(r"\b(?:eval|Function)\s*\(", fuente))):

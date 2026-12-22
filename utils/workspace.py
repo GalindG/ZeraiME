@@ -168,24 +168,34 @@ def leer_archivo_ws(nombre: str, max_caracteres: int = MAX_CARACTERES_LECTURA) -
     }
 
 
-def _revisar_html(ruta, texto, previo=None):
+def _revisar_html(ruta, texto, previo=None, objetivo=""):
     if not ruta.lower().endswith((".html", ".htm")):
         return texto
-    from services.documento_web import validar, ESTILO, normalizar
+    from services.documento_web import aplicar, con_cabecera, diseno_propio, validar, ESTILO, MARCA, normalizar
     from services.run_context import actual
     from services.banco_visual import insertar
     contexto = actual()
-    objetivo = contexto.config.get("_objetivo_actual", "") if contexto else ""
+    objetivo = objetivo or (contexto.config.get("_objetivo_actual", "") if contexto else "")
     if previo is None and os.path.isfile(ruta):
         with open(ruta, encoding="utf8") as f:
             previo = f.read()
     validar(texto,previo or "",bool(ESTILO.search(normalizar(objetivo))))
+    if diseno_propio(objetivo):
+        return texto
+    if previo and not MARCA.search(texto) and "--esquema:" not in texto:
+        banco = MARCA.search(previo)
+        if banco:
+            texto = con_cabecera(texto)
+            return re.sub(r"</head\s*>", lambda m: banco[0] + m[0],
+                          texto.replace("/*z-kit*/", ""), count=1, flags=re.I)
+    if objetivo and previo is None:
+        return aplicar(texto, objetivo)
     if "/*z-kit*/" in texto:
         return insertar(texto,objetivo)
     return texto
 
 
-def crear_archivo_ws(nombre: str, contenido: str, sobrescribir: bool = False) -> dict:
+def crear_archivo_ws(nombre: str, contenido: str, sobrescribir: bool = False, *, objetivo="") -> dict:
     """Crea (o guarda) un archivo dentro de la carpeta de trabajo.
 
     Si el archivo ya existe y ``sobrescribir`` es False, no lo toca y avisa.
@@ -209,7 +219,7 @@ def crear_archivo_ws(nombre: str, contenido: str, sobrescribir: bool = False) ->
 
     texto = contenido if contenido is not None else ""
     try:
-        texto = _revisar_html(ruta,texto)
+        texto = _revisar_html(ruta,texto,objetivo=objetivo)
         crudo = texto.encode("utf-8")
         escribir_texto(ruta, texto)
     except (OSError, ValueError) as e:
